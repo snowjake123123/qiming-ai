@@ -41,11 +41,32 @@ public class ZeroOrderClassificationMigration implements ApplicationRunner {
         createGiftLedger();
         int migratedGift = migratePaidZeroOrdersToGift();
         int migratedPending = migrateUnpaidZeroOrdersToPending();
+        int synced = syncPricingModeStatus();
         int ledgerRows = backfillGiftLedger();
-        if (migratedGift + migratedPending + ledgerRows > 0) {
-            log.info("zero order classification migration: gift={}, pending={}, ledger={}",
-                    migratedGift, migratedPending, ledgerRows);
+        if (migratedGift + migratedPending + synced + ledgerRows > 0) {
+            log.info("zero order classification migration: gift={}, pending={}, synced={}, ledger={}",
+                    migratedGift, migratedPending, synced, ledgerRows);
         }
+    }
+
+    /**
+     * 状态与定价方式对齐：历史路径（网报商城 / 手工补录）会出现
+     * 「pricing_mode=PENDING_PRICING 但 status=UNPAID」或「GIFT 但状态仍是待补录」，
+     * 导致待补录页签漏单 / 赠课审批入口不出现，这里按定价方式回写状态（幂等）
+     */
+    private int syncPricingModeStatus() {
+        int rows = 0;
+        try {
+            rows += jdbcTemplate.update("UPDATE edu_order SET status = 'PENDING_PRICING' "
+                    + "WHERE pricing_mode = 'PENDING_PRICING' "
+                    + "AND status IN ('UNPAID', 'PARTIAL') AND COALESCE(paid, 0) = 0");
+            rows += jdbcTemplate.update("UPDATE edu_order SET status = 'PENDING_GIFT' "
+                    + "WHERE pricing_mode = 'GIFT' AND status = 'PENDING_PRICING' "
+                    + "AND gift_approved_at IS NULL");
+        } catch (Exception e) {
+            log.warn("pricing mode status sync skipped: {}", e.getMessage());
+        }
+        return rows;
     }
 
     private int migratePaidZeroOrdersToGift() {

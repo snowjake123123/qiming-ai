@@ -62,6 +62,11 @@
           <input v-model.number="orgForm.unitPrice" type="number" min="0" step="1" class="input" />
         </div>
         <div class="field">
+          <label>1对1 单价（元 / 单位，留空按 {{ orgForm.oneOnOneCoefficient || 1.5 }} 倍）</label>
+          <input v-model.number="orgForm.oneOnOneUnitPrice" type="number" min="0" step="1" class="input"
+                 placeholder="留空按默认系数换算" />
+        </div>
+        <div class="field">
           <label>生效月份（可空，留空立即生效）</label>
           <input v-model="orgForm.effectiveFrom" type="month" class="input" />
         </div>
@@ -100,6 +105,11 @@
         <div class="field">
           <label>单价（元 / 单位）</label>
           <input v-model.number="teacherForm.unitPrice" type="number" min="0" step="1" class="input"
+                 :disabled="!overrideTeacherId" />
+        </div>
+        <div class="field">
+          <label>1对1 单价（留空按默认系数）</label>
+          <input v-model.number="teacherForm.oneOnOneUnitPrice" type="number" min="0" step="1" class="input"
                  :disabled="!overrideTeacherId" />
         </div>
         <div class="field">
@@ -229,8 +239,8 @@ const month = ref(currentMonth())
 const items = ref([])
 const summary = ref({})
 const teachers = ref([])
-const orgForm = reactive({ ruleType: 'LESSON', unitPrice: 100, effectiveFrom: '' })
-const teacherForm = reactive({ ruleType: 'LESSON', unitPrice: 100, effectiveFrom: '' })
+const orgForm = reactive({ ruleType: 'LESSON', unitPrice: 100, oneOnOneUnitPrice: null, oneOnOneCoefficient: 1.5, effectiveFrom: '' })
+const teacherForm = reactive({ ruleType: 'LESSON', unitPrice: 100, oneOnOneUnitPrice: null, oneOnOneCoefficient: 1.5, effectiveFrom: '' })
 const overrideTeacherId = ref('')
 const teacherRule = ref(null)
 const generating = ref(false)
@@ -259,6 +269,8 @@ const applyRule = (form, rule) => {
   if (!rule) return
   form.ruleType = rule.ruleType || 'LESSON'
   form.unitPrice = Number(rule.unitPrice ?? 0)
+  form.oneOnOneUnitPrice = rule.oneOnOneUnitPrice == null ? null : Number(rule.oneOnOneUnitPrice)
+  form.oneOnOneCoefficient = Number(rule.oneOnOneCoefficient || 1.5)
   form.effectiveFrom = rule.effectiveFrom || ''
 }
 
@@ -310,6 +322,8 @@ const saveRule = async (teacherId) => {
     const data = await payrollApi.saveRules(teacherId || undefined, {
       ruleType: form.ruleType,
       unitPrice: form.unitPrice,
+      oneOnOneUnitPrice: form.oneOnOneUnitPrice === null || form.oneOnOneUnitPrice === ''
+        ? null : form.oneOnOneUnitPrice,
       effectiveFrom: form.effectiveFrom || null
     })
     if (teacherId) {

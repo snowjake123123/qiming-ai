@@ -564,6 +564,27 @@
       </div>
     </Drawer>
 
+    <Drawer :open="resignOpen" :title="'重签合同 · ' + (resignTarget?.title || '')" @close="resignOpen = false">
+      <div class="stack" v-if="resignTarget">
+        <div class="info-line">
+          当前版本 v{{ resignTarget.version || 1 }} · {{ resignTarget.statusLabel || resignTarget.status }}<br />
+          重签会作废当前版本并生成新版本草稿，原因会写入合同作废留痕。
+        </div>
+        <div class="field">
+          <label>重签原因（必填）</label>
+          <textarea v-model.trim="resignForm.reason" class="input" rows="3" maxlength="200"
+                    required aria-required="true" placeholder="如 课时 / 金额调整、家长要求变更"></textarea>
+        </div>
+        <div class="row">
+          <button class="btn" @click="resignOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving" @click="submitResign">
+            {{ saving ? '提交中…' : '确认重签' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
     <Drawer :open="refundDetailOpen" :title="'退费详情 · ' + (refundDetail?.studentName || '')" @close="refundDetailOpen = false">
       <div class="stack" v-if="refundDetail">
         <div class="info-line">
@@ -689,7 +710,7 @@
               <button v-if="canCreateOrder && c.status === 'DRAFT'" class="btn btn-sm btn-primary"
                       :disabled="saving" @click="submitContract(c)">提交签署</button>
               <button v-if="canCreateOrder && c.status !== 'VOID' && c.status !== 'DRAFT'" class="btn btn-sm"
-                      :disabled="saving" @click="resignContract(c)">重签</button>
+                      :disabled="saving" @click="openResign(c)">重签</button>
               <button v-if="canCreateOrder && c.status !== 'VOID'" class="btn btn-sm"
                       :disabled="saving" @click="voidContract(c)">作废</button>
             </div>
@@ -949,14 +970,27 @@ const submitContract = async (contract) => {
   }
 }
 
-// 重签：旧版自动 VOID，生成新版 v+1，版本链保留
-const resignContract = async (contract) => {
-  const reason = window.prompt('重签原因', '合同内容变更')
-  if (reason === null) return
+// 重签：旧版自动 VOID，生成新版 v+1，版本链保留；原因走页面内表单，便于留痕与自动化
+const resignOpen = ref(false)
+const resignTarget = ref(null)
+const resignForm = reactive({ reason: '合同内容变更' })
+
+const openResign = (contract) => {
+  resignTarget.value = contract
+  resignForm.reason = '合同内容变更'
+  resignOpen.value = true
+}
+
+const submitResign = async () => {
+  if (!resignTarget.value || !resignForm.reason) {
+    notify('请填写重签原因')
+    return
+  }
   saving.value = true
   try {
-    await contractApi.resign(contract.id, reason)
+    await contractApi.resign(resignTarget.value.id, resignForm.reason)
     await loadContracts(detailOrder.value.id)
+    resignOpen.value = false
     notify('已生成新版本合同，旧版已作废留痕')
   } catch (e) {
     notify(e.message)

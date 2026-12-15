@@ -3,6 +3,7 @@ package com.qiming.ai.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.*;
@@ -205,15 +206,19 @@ public class AcademicController {
         BigDecimal received = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         BigDecimal discountTotal = BigDecimal.ZERO;
-        BigDecimal refunded = refundedByOrder.values().stream()
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal refunded = BigDecimal.ZERO;
         List<Map<String, Object>> items = new ArrayList<>();
         for (EduOrder order : orders) {
             BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
             BigDecimal paid = nzMoney(order.getPaid());
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, refundedByOrder.get(order.getId()));
+            BigDecimal orderReceived = RevenueMath.receivedOf(order, refundedByOrder.get(order.getId()));
+            if (!"CANCELLED".equals(order.getStatus())) {
+                refunded = refunded.add(orderRefunded);
+                received = received.add(orderReceived);
+            }
             if (!"REFUNDED".equals(order.getStatus()) && !"CANCELLED".equals(order.getStatus())) {
                 receivable = receivable.add(net);
-                received = received.add(paid);
                 discountTotal = discountTotal.add(nzMoney(order.getDiscount()));
                 unpaid = unpaid.add(net.subtract(paid).max(BigDecimal.ZERO));
             }
@@ -236,10 +241,9 @@ public class AcademicController {
             item.put("promotionName", apply == null ? null : apply.getPromotionName());
             item.put("giftDesc", apply == null ? null : apply.getGiftDesc());
             item.put("paid", paid);
-            BigDecimal orderRefunded = refundedByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
             item.put("refunded", orderRefunded);
-            // 实收口径统一为「收款 − 退款」：整单退费的订单详情显示 0，不再残留历史 1.00
-            item.put("received", paid.subtract(orderRefunded).max(BigDecimal.ZERO));
+            // 实收口径统一为「收款 − 退款」：整单退费的订单详情显示 0，部分退费显示剩余实收
+            item.put("received", orderReceived);
             item.put("unpaid", net.subtract(paid).max(BigDecimal.ZERO));
             item.put("payMethod", order.getPayMethod());
             item.put("status", order.getStatus());
@@ -1681,6 +1685,7 @@ public class AcademicController {
                 .le(EduOrder::getCreatedAt, end.atTime(23, 59, 59)));
         BigDecimal receivable = BigDecimal.ZERO;
         BigDecimal received = BigDecimal.ZERO;
+        BigDecimal grossReceived = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         // 优惠口径：原价（应收 + 优惠）= 优惠 + 应收，报表按「应收 / 实收 / 优惠」三分展示
         BigDecimal discountTotal = BigDecimal.ZERO;
@@ -1691,22 +1696,26 @@ public class AcademicController {
                 .eq(EduRefund::getOrgId, UserContext.orgId())
                 .eq(EduRefund::getStatus, "DONE")
                 .in(EduRefund::getOrderId, orderIds));
-        BigDecimal refunded = doneRefunds.stream()
-                .map(r -> nzMoney(r.getAmount()))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        Set<Long> refundedOrderIds = doneRefunds.stream().map(EduRefund::getOrderId).collect(Collectors.toSet());
+        BigDecimal refunded = BigDecimal.ZERO;
+        Map<Long, BigDecimal> recordedRefund = new HashMap<>();
+        for (EduRefund refund : doneRefunds) {
+            recordedRefund.merge(refund.getOrderId(), nzMoney(refund.getAmount()), BigDecimal::add);
+        }
         int orderCount = 0;
         for (EduOrder order : orders) {
             BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
-            if ("REFUNDED".equals(order.getStatus())) {
-                // 历史数据可能只有订单状态没有退费单，避免漏统计
-                if (!refundedOrderIds.contains(order.getId())) {
-                    refunded = refunded.add(net);
-                }
-            } else if (!"CANCELLED".equals(order.getStatus())) {
+            if ("CANCELLED".equals(order.getStatus())) {
+                continue;
+            }
+            BigDecimal recorded = recordedRefund.get(order.getId());
+            // 三端统一口径：毛实收按订单实收累加，退款额按退费单（历史整单退按实收兜底），
+            // 净营收 = 毛实收 − 退费，与移动报表 / 收费单完全一致
+            grossReceived = grossReceived.add(nzMoney(order.getPaid()));
+            refunded = refunded.add(RevenueMath.refundedOf(order, recorded));
+            received = received.add(RevenueMath.receivedOf(order, recorded));
+            if (!"REFUNDED".equals(order.getStatus())) {
                 orderCount++;
                 receivable = receivable.add(net);
-                received = received.add(nzMoney(order.getPaid()));
                 unpaid = unpaid.add(net.subtract(nzMoney(order.getPaid())).max(BigDecimal.ZERO));
                 if (nzMoney(order.getDiscount()).compareTo(BigDecimal.ZERO) > 0) {
                     discountTotal = discountTotal.add(nzMoney(order.getDiscount()));
@@ -1807,6 +1816,7 @@ public class AcademicController {
         revenue.put("discount", discountTotal.setScale(2, RoundingMode.HALF_UP));
         revenue.put("promotionOrderCount", promotionOrderCount);
         revenue.put("receivable", receivable.setScale(2, RoundingMode.HALF_UP));
+        revenue.put("grossReceived", grossReceived.setScale(2, RoundingMode.HALF_UP));
         revenue.put("received", received.setScale(2, RoundingMode.HALF_UP));
         revenue.put("unpaid", unpaid.setScale(2, RoundingMode.HALF_UP));
         revenue.put("refunded", refunded.setScale(2, RoundingMode.HALF_UP));

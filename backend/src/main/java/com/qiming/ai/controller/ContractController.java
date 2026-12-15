@@ -102,7 +102,7 @@ public class ContractController {
     @PostMapping("/{id}/resign")
     public Result<Map<String, Object>> resign(@PathVariable Long id,
                                               @RequestBody(required = false) Map<String, Object> body) {
-        requireSchoolSide();
+        requireContractManager("重签合同");
         requireContractAccess(id);
         String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
         return Result.ok(contractService.resign(id, reason));
@@ -113,7 +113,7 @@ public class ContractController {
      */
     @PostMapping("/{id}/void")
     public Result<Map<String, Object>> voidPost(@PathVariable Long id) {
-        requireSchoolSide();
+        requireContractManager("作废合同");
         requireContractAccess(id);
         return Result.ok(contractService.voidContract(id));
     }
@@ -143,6 +143,17 @@ public class ContractController {
     private void requireSchoolSide() {
         if (scopeService.isParent()) {
             throw new BizException(403, "合同由校区管理，家长只负责签署");
+        }
+    }
+
+    /**
+     * 作废 / 重签属于合同变更：只允许校长、平台管理员与财务角色操作，
+     * 老师与招生顾问即使能看到学员也不能改合同
+     */
+    private void requireContractManager(String action) {
+        String role = scopeService.role() == null ? "" : scopeService.role().toUpperCase();
+        if (!java.util.List.of("BOSS", "PLATFORM_ADMIN", "FINANCE").contains(role)) {
+            throw new BizException(403, "仅校长、平台管理员或财务可" + action);
         }
     }
 

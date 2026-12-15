@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.*;
@@ -125,7 +126,8 @@ public class ReportController {
             if (campusId == null) {
                 continue;
             }
-            BigDecimal refunded = refundByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
+            BigDecimal recorded = refundByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
+            BigDecimal refunded = RevenueMath.refundedOf(order, recorded);
             grossByCampus.merge(campusId, nz(order.getPaid()), BigDecimal::add);
             refundByCampus.merge(campusId, refunded, BigDecimal::add);
             // 有效订单与 PC 报表同口径：取消、整单退费都不算有效订单
@@ -198,19 +200,28 @@ public class ReportController {
                     : Math.round(attendance[0] * 1000.0 / attendance[1]) / 10.0);
             rows.add(row);
         }
-        BigDecimal totalGross = rows.stream()
-                .map(r -> new BigDecimal(String.valueOf(r.get("grossReceived"))))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal totalRefund = rows.stream()
-                .map(r -> new BigDecimal(String.valueOf(r.get("refunded"))))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal totalReceived = rows.stream()
-                .map(r -> new BigDecimal(String.valueOf(r.get("received"))))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalGross = BigDecimal.ZERO;
+        BigDecimal totalRefund = BigDecimal.ZERO;
+        BigDecimal totalReceived = BigDecimal.ZERO;
+        long validOrderCount = 0;
+        // 合计直接按订单口径算，不依赖「按校区分组」的结果：
+        // 未绑定校区的订单也要计入总量，否则移动端净营收会和 PC 报表差出一截
+        for (EduOrder order : orders) {
+            if ("CANCELLED".equals(order.getStatus())) {
+                continue;
+            }
+            BigDecimal recorded = refundByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
+            BigDecimal refunded = RevenueMath.refundedOf(order, recorded);
+            totalGross = totalGross.add(nz(order.getPaid()));
+            totalRefund = totalRefund.add(refunded);
+            totalReceived = totalReceived.add(RevenueMath.receivedOf(order, recorded));
+            if (!"REFUNDED".equals(order.getStatus())) {
+                validOrderCount++;
+            }
+        }
         long totalStudents = rows.stream().mapToLong(r -> ((Number) r.get("students")).longValue()).sum();
         long totalLeads = rows.stream().mapToLong(r -> ((Number) r.get("newLeads")).longValue()).sum();
         long totalTrials = rows.stream().mapToLong(r -> ((Number) r.get("trials")).longValue()).sum();
-        long validOrderCount = rows.stream().mapToLong(r -> ((Number) r.get("orderCount")).longValue()).sum();
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("campusCount", campuses.size());
         summary.put("students", totalStudents);

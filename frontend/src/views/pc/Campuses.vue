@@ -70,8 +70,9 @@
     <Drawer :open="campusOpen" :title="campusForm.id ? '编辑校区' : '新增校区'" @close="campusOpen = false">
       <div class="stack">
         <div class="field">
-          <label>校区名称</label>
-          <input v-model.trim="campusForm.name" class="input" placeholder="如 城东校区" />
+          <label>校区名称（必填）</label>
+          <input v-model.trim="campusForm.name" class="input" required aria-required="true"
+                 placeholder="如 城东校区" />
         </div>
         <div class="row" style="gap: 10px">
           <div class="field" style="flex: 1">
@@ -85,7 +86,8 @@
         </div>
         <div class="field">
           <label>校区地址（必填）</label>
-          <input v-model.trim="campusForm.address" class="input" placeholder="详细地址，用于合同与上课提醒" />
+          <input v-model.trim="campusForm.address" class="input" required aria-required="true"
+                 placeholder="详细地址，用于合同与上课提醒" />
         </div>
         <div class="field">
           <label>校区负责人</label>

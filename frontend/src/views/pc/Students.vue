@@ -3,7 +3,9 @@
     <div class="page-head">
       <div>
         <div class="page-title">学员档案</div>
-        <div class="page-sub">共 {{ visibleItems.length }} 名学员（在读 {{ activeCount }}）</div>
+        <div class="page-sub">
+          共 {{ visibleItems.length }} 名学员（在读 {{ activeCount }}<template v-if="lostCount > 0">，含流失 {{ lostCount }} 人</template>）
+        </div>
       </div>
       <div class="page-actions">
         <select v-model="classId" class="select" style="width: 150px" @change="load">
@@ -493,6 +495,8 @@ const visibleItems = computed(() => {
 // 列表包含已流失学员，页头必须区分「全部学员」与「在读」：
 // 在读只统计 ACTIVE，LOST 等状态不再混进在读人数
 const activeCount = computed(() => visibleItems.value.filter((s) => s.status === 'ACTIVE').length)
+// 列表默认包含已流失学员：页头单独标出流失人数，避免「在读」被误读成全部
+const lostCount = computed(() => visibleItems.value.filter((s) => s.status === 'LOST').length)
 const openFlag = ref(false)
 const detail = ref(null)
 const parentText = ref('')

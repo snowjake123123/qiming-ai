@@ -65,13 +65,14 @@ public class LessonStatusJob {
     }
 
     /**
-     * 只扫描今天与昨天未结课的课次，避免全表扫描；返回值便于排障与手动调用
+     * 扫描今天及以前所有未结课课次：只按「今天/昨天」扫描会让历史课次一直停在待上课，
+     * 现在已经过点的课次必须继续推进到进行中 / 待点名 / 已结束未点名
      */
     public int advance() {
         LocalDate today = LocalDate.now();
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
-                .between(Lesson::getLessonDate, today.minusDays(1), today)
-                .notIn(Lesson::getStatus, List.of("FINISHED", "CANCELED", "MISSED")));
+                .le(Lesson::getLessonDate, today)
+                .in(Lesson::getStatus, List.of("PLANNED", STATUS_ONGOING, STATUS_PENDING_ROLLCALL)));
         if (lessons.isEmpty()) {
             return 0;
         }

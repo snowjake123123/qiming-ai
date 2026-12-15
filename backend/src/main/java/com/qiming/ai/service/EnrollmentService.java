@@ -608,7 +608,8 @@ public class EnrollmentService {
      * 执行退费：扣回课时、作废课包与订单，并把关联的续费任务退回待跟进
      */
     @Transactional
-    public void executeRefund(EduOrder order, int refundLessons, BigDecimal refundAmount, String reason) {
+    public void executeRefund(EduOrder order, int refundLessons, BigDecimal refundAmount,
+                              BigDecimal cumulativeRefunded, String reason) {
         HourPackage pkg = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
                 .eq(HourPackage::getOrgId, UserContext.orgId())
                 .eq(HourPackage::getOrderId, order.getId())
@@ -618,15 +619,17 @@ public class EnrollmentService {
         int pkgTotal = pkg == null ? nz(order.getLessons()) : nz(pkg.getTotalHours());
         int pkgUsed = pkg == null ? 0 : nz(pkg.getUsedHours());
         int originalRemaining = Math.max(0, pkgTotal - pkgUsed);
-        // 退款金额已覆盖全部实收时同样属于整单退费：不能因为只退 1 节课时
-        // 就把订单留在 PAID，否则实收仍显示原金额，和退费台账差一笔
-        boolean amountFullRefund = nz(refundAmount).compareTo(nz(order.getPaid())) >= 0
-                && nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0;
-        // 只退部分剩余课时时订单仍有效，全部退完（或金额退完）才把订单置为已退费
-        boolean fullRefund = amountFullRefund || !granted || refundLessons <= 0
-                || refundLessons >= originalRemaining;
-        // 整单退费时把剩余课时一并退掉，避免订单已 REFUNDED、课包还在 ACTIVE 的矛盾状态
-        int lessonsToRevoke = fullRefund && granted ? originalRemaining : refundLessons;
+        BigDecimal paid = nz(order.getPaid());
+        BigDecimal totalRefunded = nz(cumulativeRefunded).max(nz(refundAmount));
+        // 全额退费只看「累计退款金额是否覆盖全部实收」：退 200 / 实收 1000 属于部分退费，
+        // 不能因为退的课时碰巧等于剩余课时就把整单置为已退费，否则剩余 800 会从账上消失
+        boolean fullRefund = paid.compareTo(BigDecimal.ZERO) > 0
+                ? totalRefunded.compareTo(paid) >= 0
+                // 0 元单没有金额可对：退完全部剩余课时才算整单退
+                : refundLessons > 0 && refundLessons >= originalRemaining;
+        // 部分退费按入参课时扣减，但不能扣超过剩余课时；整单退才把剩余课时一次退完
+        int lessonsToRevoke = fullRefund ? originalRemaining
+                : Math.min(Math.max(refundLessons, 0), originalRemaining);
         if (fullRefund) {
             order.setStatus("REFUNDED");
         }
@@ -655,15 +658,10 @@ public class EnrollmentService {
             int used = nz(pkg.getUsedHours());
             int total = Math.max(used, nz(pkg.getTotalHours()) - lessonsToRevoke);
             pkg.setTotalHours(total);
-            if (lessonsToRevoke >= originalRemaining) {
-                // 剩余课时全部退掉：课包作废
-                pkg.setStatus(used >= total ? "EXHAUSTED" : "REFUNDED");
-            } else {
-                // 部分退费：剩余课时继续有效
-                pkg.setStatus("ACTIVE");
-            }
+            pkg.setStatus(fullRefund ? (used >= total ? "EXHAUSTED" : "REFUNDED") : "ACTIVE");
             packageMapper.updateById(pkg);
-        } else if (pkg != null && !"REFUNDED".equals(pkg.getStatus())) {
+        } else if (pkg != null && fullRefund && !"REFUNDED".equals(pkg.getStatus())) {
+            // 只有整单退费才把课包整体作废；部分退费课包继续有效
             pkg.setStatus("REFUNDED");
             packageMapper.updateById(pkg);
         }

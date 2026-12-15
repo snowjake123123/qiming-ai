@@ -57,7 +57,17 @@ public class ZeroOrderService {
     @Transactional
     public Map<String, Object> applyGift(Long orderId, BigDecimal standardUnitPrice, String remark) {
         EduOrder order = requireOrder(orderId);
-        if (STATUS_PENDING_GIFT.equals(order.getStatus()) || "GIFT".equals(order.getPricingMode())) {
+        if (STATUS_PENDING_GIFT.equals(order.getStatus()) && "GIFT".equals(order.getPricingMode())) {
+            return result(order);
+        }
+        // 历史脏数据：pricing_mode 已是 GIFT 但状态还停在 PENDING_PRICING（商城 0 元单等路径），
+        // 这里直接修复状态，避免 apply 返回 200 却不流转、review 又报「不在赠课待审批状态」
+        if ("GIFT".equals(order.getPricingMode()) && !STATUS_PENDING_GIFT.equals(order.getStatus())) {
+            if ("REFUNDED".equals(order.getStatus()) || "CANCELLED".equals(order.getStatus())) {
+                throw new BizException("已退费或已取消的订单不能转为赠课");
+            }
+            order.setStatus(STATUS_PENDING_GIFT);
+            orderMapper.updateById(order);
             return result(order);
         }
         if (nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0 || nz(order.getAmount()).compareTo(BigDecimal.ZERO) > 0) {

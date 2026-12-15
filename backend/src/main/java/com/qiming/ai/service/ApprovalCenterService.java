@@ -351,7 +351,23 @@ public class ApprovalCenterService {
         refund.setApprovedAmount(finalAmount);
         refund.setLessons(finalLessons);
         refundMapper.updateById(refund);
-        enrollmentService.executeRefund(order, finalLessons, finalAmount, refund.getReason());
+        // 累计退款金额 = 本单之前已完成的退费 + 本单，用于判断是否整单退费：
+        // 实收 1000 只退 200 时必须保持订单有效，剩余 800 仍可继续退
+        BigDecimal refundedAmountBefore = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+                        .eq(EduRefund::getOrgId, UserContext.orgId())
+                        .eq(EduRefund::getOrderId, order.getId())
+                        .eq(EduRefund::getStatus, "DONE")
+                        .ne(EduRefund::getId, refund.getId()))
+                .stream()
+                .map(r -> nzMoney(r.getAmount()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal cumulativeRefunded = refundedAmountBefore.add(finalAmount);
+        if (cumulativeRefunded.compareTo(nzMoney(order.getPaid())) > 0) {
+            throw new BizException("累计退款 " + cumulativeRefunded + " 元已超过订单实收 "
+                    + nzMoney(order.getPaid()) + " 元，请核对退款金额");
+        }
+        enrollmentService.executeRefund(order, finalLessons, finalAmount,
+                cumulativeRefunded, refund.getReason());
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", refund.getId());

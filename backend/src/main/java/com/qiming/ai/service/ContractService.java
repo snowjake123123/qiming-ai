@@ -204,7 +204,27 @@ public class ContractService {
         if (STATUS_DRAFT.equals(old.getStatus())) {
             throw new BizException("草稿合同请直接修改后提交，无需重签");
         }
-        int nextVersion = nzVersion(old.getVersion()) + 1;
+        if (!List.of(STATUS_SIGNED, STATUS_PENDING_SIGN).contains(old.getStatus())) {
+            throw new BizException(403, "只有已签署 / 待签署的合同可以重签，"
+                    + statusLabel(old.getStatus()) + "的版本不能再签");
+        }
+        // 版本链：同一 parentContractId + 同一合同类型，版本号取链上最大值 +1，
+        // 且只允许对链上最新一版重签，避免对已作废的 v1 再签出一个重复的 v2
+        Long rootId = parentOf(old);
+        String type = old.getContractType() == null ? TYPE_MAIN : old.getContractType();
+        List<EduContract> chain = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, old.getOrgId())
+                .eq(EduContract::getContractType, type)
+                .and(w -> w.eq(EduContract::getId, rootId).or().eq(EduContract::getParentContractId, rootId))
+                .orderByDesc(EduContract::getVersion)
+                .orderByDesc(EduContract::getId));
+        int maxVersion = chain.stream().mapToInt(c -> nzVersion(c.getVersion())).max().orElse(nzVersion(old.getVersion()));
+        EduContract latest = chain.isEmpty() ? old : chain.get(0);
+        if (!Objects.equals(latest.getId(), old.getId())) {
+            throw new BizException(403, "只能对最新版本（v" + nzVersion(latest.getVersion())
+                    + "）重签，历史版本已作废");
+        }
+        int nextVersion = maxVersion + 1;
         EduContract fresh = new EduContract();
         fresh.setOrgId(old.getOrgId());
         fresh.setOrderId(old.getOrderId());
@@ -212,9 +232,9 @@ public class ContractService {
         fresh.setTitle(old.getTitle());
         fresh.setContentHtml(old.getContentHtml());
         fresh.setStatus(STATUS_DRAFT);
-        fresh.setContractType(old.getContractType() == null ? TYPE_MAIN : old.getContractType());
+        fresh.setContractType(type);
         fresh.setVersion(nextVersion);
-        fresh.setParentContractId(parentOf(old));
+        fresh.setParentContractId(rootId);
         fresh.setExpireAt(LocalDateTime.now().plusDays(30));
         fresh.setCreatedAt(LocalDateTime.now());
         fresh.setUpdatedAt(LocalDateTime.now());

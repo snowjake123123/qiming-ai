@@ -75,6 +75,8 @@ public class PayrollService {
     public static final String LESSON_ONE_ON_ONE = "ONE_ON_ONE";
 
     private static final BigDecimal DEFAULT_UNIT_PRICE = new BigDecimal("100");
+    /** 1对1 未单独配置单价时的默认系数：1对1 人效成本高于班级课 */
+    private static final BigDecimal DEFAULT_ONE_ON_ONE_COEFFICIENT = new BigDecimal("1.5");
     private static final BigDecimal MAX_UNIT_PRICE = new BigDecimal("100000");
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("10000000");
 
@@ -85,8 +87,9 @@ public class PayrollService {
     private final SysUserMapper userMapper;
     private final ObjectMapper objectMapper;
 
-    /** 规则内容：计费口径、单价与生效月份（yyyy-MM） */
-    public record Rule(String ruleType, BigDecimal unitPrice, String effectiveFrom) {
+    /** 规则内容：计费口径、单价、1对1 单价（可空）与生效月份（yyyy-MM） */
+    public record Rule(String ruleType, BigDecimal unitPrice, BigDecimal oneOnOneUnitPrice,
+                       String effectiveFrom) {
     }
 
     /**
@@ -106,11 +109,11 @@ public class PayrollService {
      */
     public Map<String, Object> saveRules(Long orgId, Long teacherId, Map<String, Object> body) {
         // 空对象不能当成「恢复默认」静默写入，避免误操作把计酬规则重置
-        if (body == null || (!body.containsKey("ruleType") && !body.containsKey("unitPrice"))) {
+        if (body == null || (!body.containsKey("ruleType") && !body.containsKey("unitPrice")
+                && !body.containsKey("oneOnOneUnitPrice"))) {
             throw new BizException("请填写计酬口径或单价");
         }
-        Rule rule = normalizeRule(body);
-        String key = teacherId == null ? KEY_ORG_RULE : KEY_TEACHER_RULE_PREFIX + teacherId;
+        Rule rule = normalizeRule(body);        String key = teacherId == null ? KEY_ORG_RULE : KEY_TEACHER_RULE_PREFIX + teacherId;
         settingService.saveValue(orgId, key, toJson(rule));
         return rules(orgId, teacherId);
     }
@@ -161,7 +164,7 @@ public class PayrollService {
             }
             int lessonCount = groupLessons.size();
             int consumedCount = consumedPairs.size();
-            Rule rule = effectiveRule(orgId, teacherId, ym);
+            Rule rule = effectiveRule(orgId, teacherId, ym, lessonType);
             int base = baseCount(rule.ruleType(), lessonCount, consumedCount, attendanceCount);
             BigDecimal amount = rule.unitPrice().multiply(BigDecimal.valueOf(base))
                     .setScale(2, RoundingMode.HALF_UP);
@@ -172,10 +175,15 @@ public class PayrollService {
                         "该月已发放，不能覆盖重算；如需更正请走「冲正 + 补发」"));
                 continue;
             }
-            boolean createNewVersion = latest != null
-                    && (STATUS_CONFIRMED.equals(latest.getStatus()) || STATUS_VOID.equals(latest.getStatus()));
+            if (latest != null && STATUS_VOID.equals(latest.getStatus())) {
+                // 已作废的版本是审计留痕，重算不能再覆盖成「已被替代」
+                skipped.add(skipItem(teacherId, names, lessonType,
+                        "该月课酬已作废，重算不覆盖作废记录；如需恢复请重新生成或走补发"));
+                continue;
+            }
+            boolean createNewVersion = latest != null && STATUS_CONFIRMED.equals(latest.getStatus());
             if (createNewVersion) {
-                // 已确认 / 已作废的版本不覆盖：生成新版本，旧版置 SUPERSEDED
+                // 已确认的版本不覆盖：生成新版本，旧版置 SUPERSEDED
                 EduTeacherPayroll version = new EduTeacherPayroll();
                 version.setOrgId(orgId);
                 version.setTeacherId(teacherId);
@@ -741,12 +749,18 @@ public class PayrollService {
     private Map<String, Object> ruleView(Rule rule) {
         // 未配置机构默认规则时展示内置默认值，避免设置页/课酬页因 null 规则报服务异常
         if (rule == null) {
-            rule = new Rule(RULE_LESSON, DEFAULT_UNIT_PRICE, null);
+            rule = new Rule(RULE_LESSON, DEFAULT_UNIT_PRICE, null, null);
         }
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("ruleType", rule.ruleType());
         item.put("ruleTypeLabel", ruleLabel(rule.ruleType()));
         item.put("unitPrice", rule.unitPrice());
+        // 留空时前端提示按 1.5 倍换算，实际生效单价在生成课酬时落库
+        item.put("oneOnOneUnitPrice", rule.oneOnOneUnitPrice());
+        item.put("oneOnOneEffectivePrice", rule.oneOnOneUnitPrice() == null
+                ? rule.unitPrice().multiply(DEFAULT_ONE_ON_ONE_COEFFICIENT).setScale(2, RoundingMode.HALF_UP)
+                : rule.oneOnOneUnitPrice());
+        item.put("oneOnOneCoefficient", DEFAULT_ONE_ON_ONE_COEFFICIENT);
         item.put("effectiveFrom", rule.effectiveFrom());
         return item;
     }
@@ -775,6 +789,22 @@ public class PayrollService {
     }
 
     /**
+     * 生效规则：老师覆盖优先（需已到生效月份），其次机构默认，最后内置默认。
+     * 1对1 与班级课分开定价：配置了 1对1 单价就用它，否则按默认系数换算。
+     */
+    private Rule effectiveRule(Long orgId, Long teacherId, YearMonth month, String lessonType) {
+        Rule base = effectiveRule(orgId, teacherId, month);
+        if (!LESSON_ONE_ON_ONE.equals(lessonType)) {
+            return base;
+        }
+        BigDecimal oneOnOne = base.oneOnOneUnitPrice() != null
+                ? base.oneOnOneUnitPrice()
+                : base.unitPrice().multiply(DEFAULT_ONE_ON_ONE_COEFFICIENT);
+        return new Rule(base.ruleType(), oneOnOne.setScale(2, RoundingMode.HALF_UP),
+                base.oneOnOneUnitPrice(), base.effectiveFrom());
+    }
+
+    /**
      * 生效规则：老师覆盖优先（需已到生效月份），其次机构默认，最后内置默认
      */
     private Rule effectiveRule(Long orgId, Long teacherId, YearMonth month) {
@@ -786,7 +816,7 @@ public class PayrollService {
         if (org != null && isEffective(org, month)) {
             return org;
         }
-        return new Rule(RULE_LESSON, DEFAULT_UNIT_PRICE, null);
+        return new Rule(RULE_LESSON, DEFAULT_UNIT_PRICE, null, null);
     }
 
     private Rule orgRule(Long orgId) {
@@ -838,7 +868,19 @@ public class PayrollService {
             // 非法计酬口径不能静默回落成按课时，否则一次误传就把机构规则改掉
             throw new BizException("计酬口径不合法，可选：" + String.join(" / ", RULE_TYPES));
         }
-        return new Rule(ruleType, parseUnitPrice(body.get("unitPrice")), normalizeMonth(text(body.get("effectiveFrom"))));
+        return new Rule(ruleType, parseUnitPrice(body.get("unitPrice")),
+                parseOptionalUnitPrice(body.get("oneOnOneUnitPrice")),
+                normalizeMonth(text(body.get("effectiveFrom"))));
+    }
+
+    /**
+     * 1对1 单价可以留空：留空表示按默认系数换算，不能强制要求填写
+     */
+    private BigDecimal parseOptionalUnitPrice(Object raw) {
+        if (raw == null || text(raw).isBlank()) {
+            return null;
+        }
+        return parseUnitPrice(raw);
     }
 
     private BigDecimal parseUnitPrice(Object raw) {

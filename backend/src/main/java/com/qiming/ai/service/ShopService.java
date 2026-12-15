@@ -12,9 +12,9 @@ import com.qiming.ai.entity.Course;
 import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.EduPayment;
+import com.qiming.ai.entity.HourPackage;
 import com.qiming.ai.entity.Lead;
-import com.qiming.ai.entity.Org;
-import com.qiming.ai.entity.OrgSetting;
+import com.qiming.ai.entity.Org;import com.qiming.ai.entity.OrgSetting;
 import com.qiming.ai.entity.Student;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.CourseMapper;
@@ -88,6 +88,7 @@ public class ShopService {
     private final LeadMapper leadMapper;
     private final EduOrderMapper orderMapper;
     private final EduPaymentMapper paymentMapper;
+    private final com.qiming.ai.mapper.HourPackageMapper packageMapper;
     private final SysUserMapper userMapper;
     private final SettingService settingService;
     private final PromotionService promotionService;
@@ -581,10 +582,28 @@ public class ShopService {
             if (pendingPricing) {
                 // 课时冻结：订单上保留应发课时，供后续确认价格 / 取消时回收，但不写进学员课时账户
                 order.setLessons(lessons);
-                // 待定价不是已结清，保持 UNPAID，家长端才能看到自助取消入口
-                order.setStatus("UNPAID");
+                // 待定价不是已结清，状态同步为 PENDING_PRICING，才能进入「报名单待补录」页签
+                order.setStatus("PENDING_PRICING");
+            } else if ("GIFT".equals(pricingMode)) {
+                // 0 元赠课单必须走审批：先挂 PENDING_GIFT，审批通过后才发课时
+                order.setStatus("PENDING_GIFT");
+            } else if ("DISCOUNT".equals(pricingMode)) {
+                // 折扣减到 0 等价于全额减免：保留原价与减免额，直接结清并发课时
+                order.setPricingMode("WAIVER");
+                order.setStatus("PAID");
+                String key = "PENDING";
+                HourPackage placeholder = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
+                        .eq(HourPackage::getOrderId, order.getId())
+                        .eq(HourPackage::getStatus, "PENDING")
+                        .last("limit 1"));
+                if (placeholder != null) {
+                    packageMapper.deleteById(placeholder.getId());
+                }
+                if (lessons > 0) {
+                    enrollmentService.grantHours(order, student, lessons);
+                }
             }
-            order.setPricingMode(pricingMode);
+            order.setPricingMode(("DISCOUNT".equals(pricingMode)) ? "WAIVER" : pricingMode);
             orderMapper.updateById(order);
 
             // 线索：来源统一标记「网报商城」，老线索只补记报名动作与学员关联，不重复建档
