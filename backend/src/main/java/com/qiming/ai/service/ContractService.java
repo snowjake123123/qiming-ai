@@ -439,6 +439,14 @@ public class ContractService {
      */
     @Transactional
     public int voidByOrder(Long orgId, Long orderId) {
+        return voidByOrder(orgId, orderId, "订单整单退费自动作废");
+    }
+
+    /**
+     * 整单作废并写明原因：赠课撤销必须与退费区分，合同上不能出现「退费」字样
+     */
+    @Transactional
+    public int voidByOrder(Long orgId, Long orderId, String reason) {
         if (orgId == null || orderId == null) {
             return 0;
         }
@@ -448,8 +456,69 @@ public class ContractService {
                 .ne(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getVoidedAt, LocalDateTime.now())
-                .set(EduContract::getVoidReason, "订单整单退费自动作废")
+                .set(EduContract::getVoidReason, clip(reason == null || reason.isBlank()
+                        ? "订单整单退费自动作废" : reason, 200))
                 .set(EduContract::getUpdatedAt, LocalDateTime.now()));
+    }
+
+    /**
+     * 赠课撤销的合同联动：
+     * 整单撤销且主合同已签署 → 主合同 VOID（原因区分“赠课撤销”）+ 补充协议 SUPERSEDED；
+     * 部分撤销且主合同已签署 → 生成补充协议（按撤销后课时渲染）并自动提交待签署；
+     * 主合同仍是草稿 / 待签署 → 不静默跳过，生成「合同需重新生成」待办。
+     */
+    @Transactional
+    public Map<String, Object> giftRevokeContract(EduOrder order, boolean fullRevoke, int revokeLessons,
+                                                  int remainingLessons) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        EduContract main = contractMapper.selectOne(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, order.getOrgId())
+                .eq(EduContract::getOrderId, order.getId())
+                .eq(EduContract::getContractType, TYPE_MAIN)
+                .in(EduContract::getStatus, List.of(STATUS_DRAFT, STATUS_PENDING_SIGN, STATUS_SIGNED))
+                .orderByDesc(EduContract::getVersion)
+                .last("limit 1"));
+        if (main == null) {
+            result.put("action", "NONE");
+            return result;
+        }
+        if (STATUS_SIGNED.equals(main.getStatus())) {
+            if (fullRevoke) {
+                int updated = contractMapper.update(null, new LambdaUpdateWrapper<EduContract>()
+                        .eq(EduContract::getId, main.getId())
+                        .eq(EduContract::getStatus, STATUS_SIGNED)
+                        .set(EduContract::getStatus, STATUS_VOID)
+                        .set(EduContract::getVoidedAt, LocalDateTime.now())
+                        .set(EduContract::getVoidReason, "赠课撤销（非退费）")
+                        .set(EduContract::getUpdatedAt, LocalDateTime.now()));
+                if (updated == 0) {
+                    throw new BizException("主合同状态已变化，请刷新后重试");
+                }
+                int superseded = supersedeSupplements(order.getId(), main.getId());
+                result.put("action", "VOID");
+                result.put("contractId", main.getId());
+                result.put("superseded", superseded);
+                return result;
+            }
+            Map<String, Object> supplement = createSupplement(order.getId(),
+                    "赠课撤销 " + revokeLessons + " 课时（剩余 " + remainingLessons + " 课时）");
+            result.put("action", "SUPPLEMENT");
+            result.put("contractId", supplement.get("id"));
+            result.put("supplementStatus", supplement.get("status"));
+            result.put("created", supplement.get("created"));
+            return result;
+        }
+        // 草稿 / 待签署：合同内容与撤销后订单不一致，必须提示重新生成
+        Long assignee = order.getSalesId() == null ? UserContext.userId() : order.getSalesId();
+        todoService.createIfAbsent(order.getOrgId(), order.getCampusId(), "CONTRACT_REGENERATE",
+                "赠课撤销后合同需重新生成：" + order.getOrderNo(),
+                "订单 " + order.getOrderNo() + " 已撤销 " + revokeLessons + " 课时（剩余 "
+                        + remainingLessons + " 课时），当前主合同为 " + statusLabel(main.getStatus())
+                        + "，请重新生成后再签署。",
+                "ORDER", order.getId(), assignee, LocalDateTime.now().plusDays(3));
+        result.put("action", "NONE");
+        result.put("contractId", main.getId());
+        return result;
     }
 
     /**

@@ -27,4 +27,11 @@ public class EduGiftLedger {
     private Long approvedBy;
     private String remark;
     private LocalDateTime createdAt;
+    // ===== 撤销冲销：保留原发放行，累加冲销课时与成本，不插负数行 =====
+    private Integer revokedLessons;
+    private BigDecimal revokedCost;
+    private LocalDateTime revokedAt;
+    private Long revokedBy;
+    private String revokeReason;
+    private Long lastRevokeId;
 }

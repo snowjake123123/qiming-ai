@@ -88,6 +88,7 @@ public class ApprovalCenterService {
     private final PromotionService promotionService;
     private final InvoiceService invoiceService;
     private final ContractService contractService;
+    private final MonthCloseService monthCloseService;
 
     // ==================== 列表 ====================
 
@@ -371,6 +372,8 @@ public class ApprovalCenterService {
             }
         }
         validateRefundAmountWithLessons(refundableLessons, finalLessons, remainingPaid, finalAmount);
+        // 归属期在审批时最终确认：申请后该月可能已月结，审批时改走调整期入账
+        MonthCloseService.RefundAttribution attribution = monthCloseService.resolveRefundAttribution(order);
         // 条件更新退费单：状态必须仍是 PENDING，影响行数 0 说明已被其他请求处理，直接返回不再执行退款
         int updated = refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
                 .eq(EduRefund::getId, refund.getId())
@@ -380,6 +383,9 @@ public class ApprovalCenterService {
                 .set(EduRefund::getReviewerId, UserContext.userId())
                 .set(EduRefund::getReviewedAt, LocalDateTime.now())
                 .set(EduRefund::getReviewRemark, reviewRemark)
+                .set(EduRefund::getSourceMonth, attribution.sourceMonth())
+                .set(EduRefund::getEntryMonth, attribution.entryMonth())
+                .set(EduRefund::getIsAdjustment, attribution.adjustment() ? 1 : 0)
                 .set(EduRefund::getRefundMethod, finalMethod.isBlank() ? refund.getRefundMethod() : finalMethod)
                 .set(EduRefund::getRefundNo, finalNo.isBlank() ? refund.getRefundNo() : finalNo)
                 .set(EduRefund::getAppliedAmount,

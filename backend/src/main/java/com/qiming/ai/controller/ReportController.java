@@ -53,6 +53,7 @@ public class ReportController {
     private final ScopeService scopeService;
     private final ReportExportService reportExportService;
     private final PermissionService permissionService;
+    private final EduGiftLedgerMapper giftLedgerMapper;
 
     private record Range(LocalDate start, LocalDate end) {
     }
@@ -100,16 +101,40 @@ public class ReportController {
                 .ge(EduOrder::getCreatedAt, range.start().atStartOfDay())
                 .le(EduOrder::getCreatedAt, range.end().atTime(23, 59, 59)));
         List<Long> orderIds = orders.stream().map(EduOrder::getId).toList();
-        // 退费按已完成的退费单汇总：移动端营收必须和 PC 一样按「毛实收 − 退费」，
-        // 否则只加订单实收会把区间退费漏掉，两端差出一个退费金额
-        List<EduRefund> doneRefunds = orderIds.isEmpty() ? List.of()
-                : refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+        // 退费按归属期（entry_month）归集：锁定月之后的退费进入调整期，不再回改历史月；
+        // 这样移动端净营收与 PC 报表在跨月退费时也保持一致
+        String fromMonth = java.time.YearMonth.from(range.start()).toString();
+        String toMonth = java.time.YearMonth.from(range.end()).toString();
+        List<EduRefund> doneRefunds = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
                 .eq(EduRefund::getOrgId, orgId)
                 .eq(EduRefund::getStatus, "DONE")
-                .in(EduRefund::getOrderId, orderIds));
+                .ge(EduRefund::getEntryMonth, fromMonth)
+                .le(EduRefund::getEntryMonth, toMonth));
         Map<Long, BigDecimal> refundByOrder = new HashMap<>();
+        Map<Long, BigDecimal> adjustmentByOrder = new HashMap<>();
+        BigDecimal adjustmentTotal = BigDecimal.ZERO;
         for (EduRefund refund : doneRefunds) {
-            refundByOrder.merge(refund.getOrderId(), nz(refund.getAmount()), BigDecimal::add);
+            boolean adjustment = refund.getIsAdjustment() != null && refund.getIsAdjustment() == 1;
+            if (adjustment) {
+                adjustmentByOrder.merge(refund.getOrderId(), nz(refund.getAmount()), BigDecimal::add);
+                adjustmentTotal = adjustmentTotal.add(nz(refund.getAmount()));
+            } else {
+                refundByOrder.merge(refund.getOrderId(), nz(refund.getAmount()), BigDecimal::add);
+            }
+        }
+        // 调整期退费可能来自区间外的订单，需要补查订单拿校区
+        Set<Long> missingOrderIds = adjustmentByOrder.keySet().stream()
+                .filter(id -> orders.stream().noneMatch(o -> Objects.equals(o.getId(), id)))
+                .collect(Collectors.toSet());
+        Map<Long, Long> extraOrderCampus = new HashMap<>();
+        if (!missingOrderIds.isEmpty()) {
+            for (EduOrder extra : orderMapper.selectBatchIds(missingOrderIds)) {
+                Long campusId = extra.getCampusId() != null ? extra.getCampusId()
+                        : (extra.getStudentId() == null ? null : studentCampus.get(extra.getStudentId()));
+                if (campusId != null) {
+                    extraOrderCampus.put(extra.getId(), campusId);
+                }
+            }
         }
         Map<Long, BigDecimal> grossByCampus = new HashMap<>();
         Map<Long, BigDecimal> refundByCampus = new HashMap<>();
@@ -133,6 +158,19 @@ public class ReportController {
             // 有效订单与 PC 报表同口径：取消、整单退费都不算有效订单
             if (!"REFUNDED".equals(order.getStatus())) {
                 orderCountByCampus.merge(campusId, 1L, Long::sum);
+            }
+        }
+        // 调整期退费按 entry_month 计入本期，校区口径同步扣减
+        for (Map.Entry<Long, BigDecimal> entry : adjustmentByOrder.entrySet()) {
+            Long campusId = extraOrderCampus.get(entry.getKey());
+            if (campusId == null) {
+                campusId = orders.stream().filter(o -> Objects.equals(o.getId(), entry.getKey()))
+                        .map(o -> o.getCampusId() != null ? o.getCampusId()
+                                : (o.getStudentId() == null ? null : studentCampus.get(o.getStudentId())))
+                        .filter(Objects::nonNull).findFirst().orElse(null);
+            }
+            if (campusId != null) {
+                refundByCampus.merge(campusId, entry.getValue(), BigDecimal::add);
             }
         }
 
@@ -219,6 +257,9 @@ public class ReportController {
                 validOrderCount++;
             }
         }
+        // 调整期净额：本期业务净营收 − 调整退费，与教务报表「合计」一致
+        totalRefund = totalRefund.add(adjustmentTotal);
+        totalReceived = totalReceived.subtract(adjustmentTotal);
         long totalStudents = rows.stream().mapToLong(r -> ((Number) r.get("students")).longValue()).sum();
         long totalLeads = rows.stream().mapToLong(r -> ((Number) r.get("newLeads")).longValue()).sum();
         long totalTrials = rows.stream().mapToLong(r -> ((Number) r.get("trials")).longValue()).sum();
@@ -230,6 +271,7 @@ public class ReportController {
         summary.put("received", money(totalReceived));
         summary.put("grossReceived", money(totalGross));
         summary.put("refunded", money(totalRefund));
+        summary.put("adjustmentTotal", money(adjustmentTotal.negate()));
         summary.put("orderCount", validOrderCount);
         summary.put("totalOrderCount", totalOrderCount);
         summary.put("avgRevenuePerStudent", totalStudents == 0 ? BigDecimal.ZERO
@@ -611,6 +653,73 @@ public class ReportController {
                 .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.fileName() + "\"")
                 .body(file.content());
+    }
+
+    /**
+     * 赠课成本：原赠按发放月、已撤销按撤销月归集，净成本允许为负（跨月撤销往期赠课）
+     */
+    @GetMapping("/gift-cost")
+    public Result<Map<String, Object>> giftCost(@RequestParam(required = false) String from,
+                                                @RequestParam(required = false) String to,
+                                                @RequestParam(required = false) Long campusId) {
+        requireManager();
+        Range range = range(from, to);
+        Long orgId = UserContext.orgId();
+        List<EduGiftLedger> rows = giftLedgerMapper.selectList(new LambdaQueryWrapper<EduGiftLedger>()
+                .eq(EduGiftLedger::getOrgId, orgId)
+                .eq(campusId != null, EduGiftLedger::getCampusId, campusId)
+                .orderByDesc(EduGiftLedger::getId));
+        BigDecimal originalCost = BigDecimal.ZERO;
+        BigDecimal revokedCost = BigDecimal.ZERO;
+        int originalLessons = 0;
+        int revokedLessons = 0;
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EduGiftLedger row : rows) {
+            boolean issuedInRange = row.getCreatedAt() != null
+                    && !row.getCreatedAt().toLocalDate().isBefore(range.start())
+                    && !row.getCreatedAt().toLocalDate().isAfter(range.end());
+            boolean revokedInRange = row.getRevokedAt() != null
+                    && !row.getRevokedAt().toLocalDate().isBefore(range.start())
+                    && !row.getRevokedAt().toLocalDate().isAfter(range.end());
+            if (!issuedInRange && !revokedInRange) {
+                continue;
+            }
+            BigDecimal cost = row.getCostAmount() == null ? BigDecimal.ZERO : row.getCostAmount();
+            BigDecimal revoked = row.getRevokedCost() == null ? BigDecimal.ZERO : row.getRevokedCost();
+            int lessons = row.getLessons() == null ? 0 : row.getLessons();
+            int revokedCount = row.getRevokedLessons() == null ? 0 : row.getRevokedLessons();
+            if (issuedInRange) {
+                originalCost = originalCost.add(cost);
+                originalLessons += lessons;
+            }
+            if (revokedInRange) {
+                revokedCost = revokedCost.add(revoked);
+                revokedLessons += revokedCount;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("orderId", row.getOrderId());
+            item.put("studentId", row.getStudentId());
+            item.put("lessons", lessons);
+            item.put("standardUnitPrice", row.getStandardUnitPrice());
+            item.put("costAmount", money(cost));
+            item.put("revokedLessons", revokedCount);
+            item.put("revokedCost", money(revoked));
+            item.put("netCost", money(cost.subtract(revoked)));
+            item.put("revokedAt", row.getRevokedAt());
+            item.put("revokeReason", row.getRevokeReason());
+            items.add(item);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("from", range.start().toString());
+        result.put("to", range.end().toString());
+        result.put("originalCost", money(originalCost));
+        result.put("revokedCost", money(revokedCost));
+        result.put("netCost", money(originalCost.subtract(revokedCost)));
+        result.put("originalLessons", originalLessons);
+        result.put("revokedLessons", revokedLessons);
+        result.put("netLessons", originalLessons - revokedLessons);
+        result.put("items", items);
+        return Result.ok(result);
     }
 
     private void requireManager() {

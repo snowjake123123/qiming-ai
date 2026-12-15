@@ -40,4 +40,11 @@ public class EduRefund {
     private String reviewRemark;
     private LocalDateTime reviewedAt;
     private LocalDateTime createdAt;
+    // ===== 月结归属期：锁定月退费走调整期入账 =====
+    /** 入账月（正常=业务归属月；调整期=发生月） */
+    private String entryMonth;
+    /** 业务归属月（订单创建月） */
+    private String sourceMonth;
+    /** 1=调整期入账（原月已锁定） */
+    private Integer isAdjustment;
 }

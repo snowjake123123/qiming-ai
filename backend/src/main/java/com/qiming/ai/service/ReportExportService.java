@@ -126,12 +126,23 @@ public class ReportExportService {
                 .eq(campusId != null, EduOrder::getCampusId, campusId)
                 .ge(EduOrder::getCreatedAt, range.start().atStartOfDay())
                 .le(EduOrder::getCreatedAt, range.end().atTime(23, 59, 59)));
-        List<Long> orderIds = orders.stream().map(EduOrder::getId).toList();
-        List<EduRefund> doneRefunds = orderIds.isEmpty() ? List.of()
-                : refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+        // 退费按归属期（entry_month）归集；调整期单单独统计，不回改历史月
+        String fromMonth = java.time.YearMonth.from(range.start()).toString();
+        String toMonth = java.time.YearMonth.from(range.end()).toString();
+        List<EduRefund> attributedRefunds = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
                 .eq(EduRefund::getOrgId, orgId)
                 .eq(EduRefund::getStatus, "DONE")
-                .in(EduRefund::getOrderId, orderIds));
+                .ge(EduRefund::getEntryMonth, fromMonth)
+                .le(EduRefund::getEntryMonth, toMonth));
+        BigDecimal adjustmentTotal = BigDecimal.ZERO;
+        List<EduRefund> doneRefunds = new ArrayList<>();
+        for (EduRefund refund : attributedRefunds) {
+            if (refund.getIsAdjustment() != null && refund.getIsAdjustment() == 1) {
+                adjustmentTotal = adjustmentTotal.add(nz(refund.getAmount()));
+            } else {
+                doneRefunds.add(refund);
+            }
+        }
         Set<Long> refundedOrderIds = doneRefunds.stream().map(EduRefund::getOrderId).collect(Collectors.toSet());
         BigDecimal refunded = doneRefunds.stream().map(item -> nz(item.getAmount()))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -220,6 +231,8 @@ public class ReportExportService {
         lines.add(row("实收金额(元)", money(received)));
         lines.add(row("欠费金额(元)", money(unpaid)));
         lines.add(row("退费金额(元)", money(refunded)));
+        lines.add(row("调整期净额(元)", money(adjustmentTotal.negate())));
+        lines.add(row("合计净营收(元)", money(received.subtract(adjustmentTotal))));
         lines.add(row("有效订单数", orderCount));
         lines.add(row("全部订单数", orders.size()));
         lines.add(row("排课节次", lessons.size()));

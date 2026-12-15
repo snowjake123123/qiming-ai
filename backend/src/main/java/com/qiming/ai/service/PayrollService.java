@@ -89,6 +89,7 @@ public class PayrollService {
     private final SysUserMapper userMapper;
     private final EduMakeupLessonMapper makeupLessonMapper;
     private final ObjectMapper objectMapper;
+    private final MonthCloseService monthCloseService;
 
     /** 规则内容：计费口径、单价、1对1 单价（可空）与生效月份（yyyy-MM） */
     public record Rule(String ruleType, BigDecimal unitPrice, BigDecimal oneOnOneUnitPrice,
@@ -127,6 +128,8 @@ public class PayrollService {
     public Map<String, Object> generate(Long orgId, Long userId, String month) {
         YearMonth ym = parseMonth(month);
         String monthKey = ym.toString();
+        // 月结后锁定月不能再生成 / 覆盖课酬，更正只能走冲正 + 补发
+        monthCloseService.assertPayrollWritable(monthKey, "生成课酬");
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                 .eq(Lesson::getOrgId, orgId)
                 .eq(Lesson::getStatus, "FINISHED")
@@ -460,6 +463,10 @@ public class PayrollService {
             if (!STATUSES.contains(status)) {
                 throw new BizException("状态不合法，可选：" + String.join(" / ", STATUSES));
             }
+            // 锁定月禁止确认 / 发放 / 作废课酬
+            if (List.of(STATUS_CONFIRMED, STATUS_PAID, STATUS_VOID).contains(status)) {
+                monthCloseService.assertPayrollWritable(record.getPayMonth(), "确认课酬");
+            }
             applyTransition(record, status);
         }
         record.setUpdatedBy(userId);
@@ -537,6 +544,7 @@ public class PayrollService {
     @Transactional
     public Map<String, Object> pay(Long orgId, Long userId, Long id) {
         EduTeacherPayroll record = requireRecord(orgId, id);
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "发放课酬");
         if (!STATUS_CONFIRMED.equals(record.getStatus())) {
             throw new BizException("只有已确认的课酬可以发放");
         }

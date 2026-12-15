@@ -551,6 +551,36 @@ public class EnrollmentService {
     }
 
     /**
+     * 赠课撤销回收课时：负向写课时流水（GIFT_REVOKE），课包总量同步扣减，归零置 EXHAUSTED
+     */
+    @Transactional
+    public void revokeGiftHours(EduOrder order, int lessons, String reason) {
+        if (lessons <= 0) {
+            throw new BizException(400, "撤销课时必须大于 0");
+        }
+        Student student = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
+        if (student == null) {
+            throw new BizException("赠课学员不存在，无法回收课时");
+        }
+        applyHours(student, -lessons, "GIFT_REVOKE",
+                "赠课撤销 " + lessons + " 课时（订单 " + order.getOrderNo() + "）"
+                        + (reason == null || reason.isBlank() ? "" : "：" + reason), null);
+        HourPackage pkg = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
+                .eq(HourPackage::getOrgId, UserContext.orgId())
+                .eq(HourPackage::getOrderId, order.getId())
+                .orderByDesc(HourPackage::getId).last("limit 1"));
+        if (pkg != null) {
+            int used = nz(pkg.getUsedHours());
+            int total = Math.max(used, nz(pkg.getTotalHours()) - lessons);
+            pkg.setTotalHours(total);
+            if (total <= 0 || used >= total) {
+                pkg.setStatus("EXHAUSTED");
+            }
+            packageMapper.updateById(pkg);
+        }
+    }
+
+    /**
      * 退费试算：按「课时均价 × 剩余课时」给出建议退款金额，不超过实收
      */
     public Map<String, Object> refundQuote(EduOrder order) {
