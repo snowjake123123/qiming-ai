@@ -559,15 +559,18 @@ public class AcademicController {
         BigDecimal paid = nzMoney(order.getPaid());
         BigDecimal amount = request.amount() == null
                 ? (BigDecimal) quote.get("suggestedAmount") : nzMoney(request.amount());
-        if (amount.compareTo(BigDecimal.ZERO) < 0) {
-            throw new BizException("退款金额不能为负");
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException(400, "退款金额必须大于 0");
         }
         if (amount.compareTo(paid) > 0) {
             throw new BizException("退款金额不能超过实收金额 " + paid + " 元");
         }
         int lessons = request.refundLessons() == null
                 ? ((Number) quote.get("remainingLessons")).intValue()
-                : Math.max(0, request.refundLessons());
+                : request.refundLessons();
+        if (lessons < 0) {
+            throw new BizException(400, "退费课时不能为负");
+        }
 
         EduRefund refund = new EduRefund();
         refund.setOrgId(UserContext.orgId());

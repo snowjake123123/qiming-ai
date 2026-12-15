@@ -324,12 +324,14 @@ public class ApprovalCenterService {
         BigDecimal refundedBefore = nzMoney(order.getRefunded());
         BigDecimal remainingPaid = nzMoney(order.getPaid()).subtract(refundedBefore);
         BigDecimal finalAmount = amount == null ? nzMoney(refund.getAmount()) : nzMoney(amount);
+        // 退款金额必须是正数：负数会反向冲减 refunded，0 元退款没有业务含义，一律在审批入口拦截
+        if (finalAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException(400, "退款金额必须大于 0");
+        }
         if (remainingPaid.compareTo(BigDecimal.ZERO) <= 0) {
-            // 0 元单 / 已退完金额的订单只允许退课时，不允许再退钱
-            if (finalAmount.compareTo(BigDecimal.ZERO) > 0) {
-                throw new BizException("该订单已无剩余实收可退（累计已退 " + refundedBefore + " 元）");
-            }
-        } else if (finalAmount.compareTo(remainingPaid) > 0) {
+            throw new BizException("该订单已无剩余实收可退（累计已退 " + refundedBefore + " 元）");
+        }
+        if (finalAmount.compareTo(remainingPaid) > 0) {
             throw new BizException("退款金额不能超过剩余实收金额 " + remainingPaid + " 元");
         }
         // 退款方式与凭证号按方式条件必填：电子渠道必须有凭证号，现金至少要有方式；
@@ -347,7 +349,11 @@ public class ApprovalCenterService {
                 throw new BizException("退款方式为 " + finalMethod + " 时，必须填写退款凭证号 / 流水号");
             }
         }
-        int finalLessons = refundLessons == null ? nz(refund.getLessons()) : Math.max(0, refundLessons);
+        int finalLessons = refundLessons == null ? nz(refund.getLessons()) : refundLessons;
+        // 课时入参同样不能为负：负数会让课包反向加课时
+        if (finalLessons < 0) {
+            throw new BizException(400, "退费课时不能为负");
+        }
         // 订单课时随退费递减，所以订单上的课时就是剩余可退课时
         int refundableLessons = Math.max(0, nz(order.getLessons()));
         if (finalLessons > refundableLessons) {

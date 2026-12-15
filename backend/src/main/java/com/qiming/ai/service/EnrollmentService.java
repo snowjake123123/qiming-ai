@@ -610,6 +610,10 @@ public class EnrollmentService {
     @Transactional
     public void executeRefund(EduOrder order, int refundLessons, BigDecimal refundAmount,
                               BigDecimal cumulativeRefunded, String reason) {
+        // 兜底：退款金额 / 课时为负会反向冲减退款额、反向加课时，任何调用方都不允许
+        if (nz(refundAmount).compareTo(BigDecimal.ZERO) < 0 || refundLessons < 0) {
+            throw new BizException(400, "退款金额与退费课时不能为负");
+        }
         HourPackage pkg = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
                 .eq(HourPackage::getOrgId, UserContext.orgId())
                 .eq(HourPackage::getOrderId, order.getId())
