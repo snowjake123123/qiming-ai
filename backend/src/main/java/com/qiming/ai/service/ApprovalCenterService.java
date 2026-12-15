@@ -365,6 +365,10 @@ public class ApprovalCenterService {
             if (reasonText.isBlank()) {
                 throw new BizException(400, "纯金额退费必须填写退款原因");
             }
+            // 纯金额退满实收会被判定整单退并回收全部剩余课时，必须走显式的「整单退费（退课时）」路径
+            if (finalAmount.compareTo(remainingPaid) == 0) {
+                throw new BizException(400, "退款金额已等于剩余实收，请改走整单退费（将回收剩余课时）");
+            }
         }
         validateRefundAmountWithLessons(refundableLessons, finalLessons, remainingPaid, finalAmount);
         // 条件更新退费单：状态必须仍是 PENDING，影响行数 0 说明已被其他请求处理，直接返回不再执行退款

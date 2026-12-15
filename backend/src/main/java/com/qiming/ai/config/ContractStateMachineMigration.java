@@ -50,29 +50,57 @@ public class ContractStateMachineMigration implements ApplicationRunner {
     }
 
     /**
-     * 唯一索引幂等创建：已存在直接跳过（不刷告警），创建失败才提示清理重复数据
+     * 唯一索引幂等创建：已存在只打 INFO；真正因重复数据建不上才 WARN 并给出排查 SQL。
+     * MySQL 的索引入口是 information_schema.statistics，H2 是 information_schema.indexes，两套都试。
      */
     private void ensureUniqueIndex(String name, String table, String columns) {
-        try {
-            Integer exists = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM information_schema.indexes WHERE index_name = ?",
-                    Integer.class, name);
-            if (exists != null && exists > 0) {
-                log.info("unique index {} already exists", name);
-                return;
-            }
-        } catch (Exception e) {
-            log.debug("index existence check failed: {}", e.getMessage());
+        String source = indexSource(name, table);
+        if (source != null) {
+            log.info("unique index {} already exists ({})", name, source);
+            return;
         }
         try {
             jdbcTemplate.execute("CREATE UNIQUE INDEX " + name + " ON " + table + " " + columns);
             log.info("unique index {} created", name);
         } catch (Exception e) {
+            if (alreadyExists(e)) {
+                // 并发 / 连接池慢半拍：索引其实已建好，按 INFO 处理，不误导成重复数据
+                log.info("unique index {} already exists（create 返回已存在）", name);
+                return;
+            }
             log.warn("unique index {} 创建失败，通常是存在重复版本数据；请先执行 "
                     + "SELECT org_id, parent_contract_id, contract_type, version, COUNT(*) FROM " + table
                     + " GROUP BY org_id, parent_contract_id, contract_type, version HAVING COUNT(*) > 1 "
                     + "清理后再重启：{}", name, e.getMessage());
         }
+    }
+
+    /**
+     * 两个元数据视图依次探测，返回命中的来源名；都查不到返回 null
+     */
+    private String indexSource(String name, String table) {
+        String[][] probes = {
+                {"statistics", "SELECT COUNT(*) FROM information_schema.statistics "
+                        + "WHERE index_name = ? AND table_name = ?"},
+                {"indexes", "SELECT COUNT(*) FROM information_schema.indexes "
+                        + "WHERE index_name = ? AND table_name = ?"}};
+        for (String[] probe : probes) {
+            try {
+                Integer exists = jdbcTemplate.queryForObject(probe[1], Integer.class, name, table);
+                if (exists != null && exists > 0) {
+                    return probe[0];
+                }
+                return null;
+            } catch (Exception e) {
+                log.debug("index probe {} unavailable: {}", probe[0], e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private boolean alreadyExists(Exception e) {
+        String message = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+        return message.contains("already exists") || message.contains("1061") || message.contains("duplicate");
     }
 
     private void addColumn(String column, String type) {
