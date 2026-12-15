@@ -571,6 +571,9 @@ public class AcademicController {
         if (lessons < 0) {
             throw new BizException(400, "退费课时不能为负");
         }
+        if (lessons == 0 && (request.reason() == null || request.reason().isBlank())) {
+            throw new BizException(400, "纯金额退费必须填写退款原因");
+        }
 
         EduRefund refund = new EduRefund();
         refund.setOrgId(UserContext.orgId());

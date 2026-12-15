@@ -46,11 +46,33 @@ public class PayrollStateMachineMigration implements ApplicationRunner {
             log.debug("payroll composite index exists");
         }
         // 幂等键：同一老师 + 月 + 课型的版本号唯一，生成 / 补发都不会写出两条同号记录
+        ensureUniqueIndex("uk_payroll_version", "edu_teacher_payroll",
+                "(org_id, teacher_id, `month`, lesson_type, version)");
+    }
+
+    /**
+     * 唯一索引幂等创建：已存在直接跳过（不刷告警），创建失败才提示清理重复数据
+     */
+    private void ensureUniqueIndex(String name, String table, String columns) {
         try {
-            jdbcTemplate.execute("CREATE UNIQUE INDEX uk_payroll_version "
-                    + "ON edu_teacher_payroll (org_id, teacher_id, `month`, lesson_type, version)");
+            Integer exists = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.indexes WHERE index_name = ?",
+                    Integer.class, name);
+            if (exists != null && exists > 0) {
+                log.info("unique index {} already exists", name);
+                return;
+            }
         } catch (Exception e) {
-            log.warn("payroll unique version index skipped: {}", e.getMessage());
+            log.debug("index existence check failed: {}", e.getMessage());
+        }
+        try {
+            jdbcTemplate.execute("CREATE UNIQUE INDEX " + name + " ON " + table + " " + columns);
+            log.info("unique index {} created", name);
+        } catch (Exception e) {
+            log.warn("unique index {} 创建失败，通常是存在重复版本数据；请先执行 "
+                    + "SELECT org_id, teacher_id, `month`, lesson_type, version, COUNT(*) FROM " + table
+                    + " GROUP BY org_id, teacher_id, `month`, lesson_type, version HAVING COUNT(*) > 1 "
+                    + "清理后再重启：{}", name, e.getMessage());
         }
     }
 

@@ -45,11 +45,33 @@ public class ContractStateMachineMigration implements ApplicationRunner {
             log.debug("contract parent backfill skipped: {}", e.getMessage());
         }
         // 幂等键：同一版本链 + 合同类型的版本号唯一，重签 / 补充协议不会生成重复版本
+        ensureUniqueIndex("uk_contract_version", "edu_contract",
+                "(org_id, parent_contract_id, contract_type, version)");
+    }
+
+    /**
+     * 唯一索引幂等创建：已存在直接跳过（不刷告警），创建失败才提示清理重复数据
+     */
+    private void ensureUniqueIndex(String name, String table, String columns) {
         try {
-            jdbcTemplate.execute("CREATE UNIQUE INDEX uk_contract_version "
-                    + "ON edu_contract (org_id, parent_contract_id, contract_type, version)");
+            Integer exists = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.indexes WHERE index_name = ?",
+                    Integer.class, name);
+            if (exists != null && exists > 0) {
+                log.info("unique index {} already exists", name);
+                return;
+            }
         } catch (Exception e) {
-            log.warn("contract unique version index skipped: {}", e.getMessage());
+            log.debug("index existence check failed: {}", e.getMessage());
+        }
+        try {
+            jdbcTemplate.execute("CREATE UNIQUE INDEX " + name + " ON " + table + " " + columns);
+            log.info("unique index {} created", name);
+        } catch (Exception e) {
+            log.warn("unique index {} 创建失败，通常是存在重复版本数据；请先执行 "
+                    + "SELECT org_id, parent_contract_id, contract_type, version, COUNT(*) FROM " + table
+                    + " GROUP BY org_id, parent_contract_id, contract_type, version HAVING COUNT(*) > 1 "
+                    + "清理后再重启：{}", name, e.getMessage());
         }
     }
 

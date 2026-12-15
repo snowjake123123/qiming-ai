@@ -605,6 +605,27 @@ public class EnrollmentService {
     }
 
     /**
+     * 可退课时上限：已发放课包按「total − used」算剩余，未发放（PENDING/REFUNDED）视为 0；
+     * 没有课包的历史订单回落到订单课时。审批与试算共用同一口径，避免把已消课时再退一次。
+     */
+    public int refundableLessons(EduOrder order) {
+        if (order == null) {
+            return 0;
+        }
+        HourPackage pkg = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
+                .eq(HourPackage::getOrgId, UserContext.orgId())
+                .eq(HourPackage::getOrderId, order.getId())
+                .orderByDesc(HourPackage::getId).last("limit 1"));
+        if (pkg == null) {
+            return Math.max(0, nz(order.getLessons()));
+        }
+        if ("PENDING".equals(pkg.getStatus()) || "REFUNDED".equals(pkg.getStatus())) {
+            return 0;
+        }
+        return Math.max(0, nz(pkg.getTotalHours()) - nz(pkg.getUsedHours()));
+    }
+
+    /**
      * 执行退费：扣回课时、作废课包与订单，并把关联的续费任务退回待跟进
      */
     @Transactional

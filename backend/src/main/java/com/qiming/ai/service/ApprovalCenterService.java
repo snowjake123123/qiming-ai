@@ -354,10 +354,17 @@ public class ApprovalCenterService {
         if (finalLessons < 0) {
             throw new BizException(400, "退费课时不能为负");
         }
-        // 订单课时随退费递减，所以订单上的课时就是剩余可退课时
-        int refundableLessons = Math.max(0, nz(order.getLessons()));
+        // 可退课时上限 = 课包剩余（total − used），已消课时不能重复退；没有课包才回落到订单课时
+        int refundableLessons = enrollmentService.refundableLessons(order);
         if (finalLessons > refundableLessons) {
             throw new BizException("退费课时不能超过剩余可退课时（最多 " + refundableLessons + " 节）");
+        }
+        if (finalLessons == 0) {
+            // 纯金额退费：不受 400 元容差封顶，但必须填写退款原因并走审批留痕
+            String reasonText = safe(refund.getReason()).isBlank() ? safe(reviewRemark) : safe(refund.getReason());
+            if (reasonText.isBlank()) {
+                throw new BizException(400, "纯金额退费必须填写退款原因");
+            }
         }
         validateRefundAmountWithLessons(refundableLessons, finalLessons, remainingPaid, finalAmount);
         // 条件更新退费单：状态必须仍是 PENDING，影响行数 0 说明已被其他请求处理，直接返回不再执行退款
@@ -434,6 +441,11 @@ public class ApprovalCenterService {
             return;
         }
         if (refundableLessons <= 0) {
+            // 没有可退课时（纯金额退费 / 零售单）：只校验金额上限，不看课时比例
+            return;
+        }
+        if (refundLessons <= 0) {
+            // 纯金额退费：金额上限只需不超过剩余实收，不再用 400 元容差封顶
             return;
         }
         if (refundLessons >= refundableLessons) {
