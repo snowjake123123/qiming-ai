@@ -177,11 +177,12 @@ const lessonStatusLabel = (s) => ({
   ONGOING: '进行中',
   PENDING_ROLLCALL: '待点名',
   MISSED: '已结束未点名',
+  PENDING_FINISH: '已点名待结课',
   FINISHED: '已上',
   CANCELED: '已取消'
 }[s] || '待上')
 const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
-  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' ? 'tag-amber'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
     : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 
 const upcomingDays = computed(() => (schedule.value.days || [])
@@ -189,7 +190,7 @@ const upcomingDays = computed(() => (schedule.value.days || [])
   .slice(0, 8))
 
 const upcomingLessons = computed(() => upcomingDays.value.flatMap((day) => day.lessons
-  .filter((l) => !['FINISHED', 'MISSED', 'CANCELED'].includes(l.status))
+  .filter((l) => !['FINISHED', 'MISSED', 'PENDING_FINISH', 'CANCELED'].includes(l.status))
   .map((l) => ({ ...l, date: day.date }))))
 
 // 到校 / 签退：把有考勤时间的课次挑出来（含已上课次），家长能看到孩子几点到、几点走以及点名照片

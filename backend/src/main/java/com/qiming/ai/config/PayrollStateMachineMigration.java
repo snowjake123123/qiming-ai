@@ -45,6 +45,13 @@ public class PayrollStateMachineMigration implements ApplicationRunner {
         } catch (Exception e) {
             log.debug("payroll composite index exists");
         }
+        // 幂等键：同一老师 + 月 + 课型的版本号唯一，生成 / 补发都不会写出两条同号记录
+        try {
+            jdbcTemplate.execute("CREATE UNIQUE INDEX uk_payroll_version "
+                    + "ON edu_teacher_payroll (org_id, teacher_id, `month`, lesson_type, version)");
+        } catch (Exception e) {
+            log.warn("payroll unique version index skipped: {}", e.getMessage());
+        }
     }
 
     private void dropUniqueTeacherMonth() {

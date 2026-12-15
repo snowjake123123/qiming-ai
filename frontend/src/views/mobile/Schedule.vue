@@ -118,13 +118,14 @@ const statusLabel = (lesson) => {
     ONGOING: '进行中',
     PENDING_ROLLCALL: '待点名',
     MISSED: '已结束未点名',
+    PENDING_FINISH: '已点名待结课',
     CANCELED: '已取消'
   }[lesson.status] || '待上课'
 }
 const statusTone = (lesson) => {
   if (lesson.isTrial) return 'tag-cinnabar'
   if (lesson.status === 'MISSED') return 'tag-cinnabar'
-  if (lesson.status === 'ONGOING' || lesson.status === 'PENDING_ROLLCALL') return 'tag-amber'
+  if (lesson.status === 'ONGOING' || lesson.status === 'PENDING_ROLLCALL' || lesson.status === 'PENDING_FINISH') return 'tag-amber'
   return isDone(lesson) ? 'tag-plain' : 'tag-jade'
 }
 

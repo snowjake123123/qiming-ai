@@ -93,6 +93,7 @@ public class ShopService {
     private final SettingService settingService;
     private final PromotionService promotionService;
     private final EnrollmentService enrollmentService;
+    private final com.qiming.ai.service.ZeroOrderService zeroOrderService;
     private final PaymentService paymentService;
     private final ParentAccountService parentAccountService;
     private final ObjectMapper objectMapper;
@@ -586,7 +587,19 @@ public class ShopService {
                 order.setStatus("PENDING_PRICING");
             } else if ("GIFT".equals(pricingMode)) {
                 // 0 元赠课单必须走审批：先挂 PENDING_GIFT，审批通过后才发课时
-                order.setStatus("PENDING_GIFT");
+                BigDecimal standardPrice = course.getUnitPrice();
+                if (standardPrice == null || standardPrice.compareTo(BigDecimal.ZERO) <= 0) {
+                    // 课程没配标准价：先转待定价，校区补录标准价后再赠课审批，避免台账成本为 0
+                    order.setPricingMode("PENDING_PRICING");
+                    order.setStatus("PENDING_PRICING");
+                    order.setPricingNote("商城赠课报名，课程标准价未配置，待校区补录标准课时单价");
+                    enrollmentService.ensureAmountPendingTodo(order, student);
+                } else {
+                    order.setPricingMode("GIFT");
+                    order.setStatus("PENDING_GIFT");
+                    order.setStandardUnitPrice(standardPrice.setScale(2, java.math.RoundingMode.HALF_UP));
+                    zeroOrderService.ensureGiftTodo(order);
+                }
             } else if ("DISCOUNT".equals(pricingMode)) {
                 // 折扣减到 0 等价于全额减免：保留原价与减免额，直接结清并发课时
                 order.setPricingMode("WAIVER");
@@ -603,7 +616,9 @@ public class ShopService {
                     enrollmentService.grantHours(order, student, lessons);
                 }
             }
-            order.setPricingMode(("DISCOUNT".equals(pricingMode)) ? "WAIVER" : pricingMode);
+            // 分支里可能把赠课降级为待定价（课程标准价缺失），这里不能再用原始 pricingMode 覆盖
+            order.setPricingMode("DISCOUNT".equals(pricingMode) ? "WAIVER"
+                    : order.getPricingMode() == null ? pricingMode : order.getPricingMode());
             orderMapper.updateById(order);
 
             // 线索：来源统一标记「网报商城」，老线索只补记报名动作与学员关联，不重复建档

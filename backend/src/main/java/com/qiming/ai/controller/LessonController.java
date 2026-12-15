@@ -574,6 +574,11 @@ public class LessonController {
         }
         lesson.setStatus("FINISHED");
         lessonMapper.updateById(lesson);
+        // 结课后关闭「未点名 / 已点名待结课」提醒，避免红标与待办残留
+        todoService.closePendingByRef(lesson.getOrgId(), com.qiming.ai.job.LessonStatusJob.TODO_TYPE,
+                "LESSON", lesson.getId(), UserContext.userId());
+        todoService.closePendingByRef(lesson.getOrgId(), com.qiming.ai.job.LessonStatusJob.TODO_FINISH_TYPE,
+                "LESSON", lesson.getId(), UserContext.userId());
 
         int deducted = 0;
         int lateCount = 0;

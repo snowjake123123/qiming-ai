@@ -210,7 +210,7 @@ public class EnrollmentService {
     /**
      * 待补录金额待办：同一学员只保留一条，补录收款到齐后在 activateOrderIfPaid 里关闭
      */
-    private void ensureAmountPendingTodo(EduOrder order, Student student) {
+    public void ensureAmountPendingTodo(EduOrder order, Student student) {
         if (order == null || student == null) {
             return;
         }
@@ -620,7 +620,8 @@ public class EnrollmentService {
         int pkgUsed = pkg == null ? 0 : nz(pkg.getUsedHours());
         int originalRemaining = Math.max(0, pkgTotal - pkgUsed);
         BigDecimal paid = nz(order.getPaid());
-        BigDecimal totalRefunded = nz(cumulativeRefunded).max(nz(refundAmount));
+        // 累计已退金额以订单上的 refunded 为准（审批时已原子累加），参数仅作兜底
+        BigDecimal totalRefunded = nz(order.getRefunded()).max(nz(cumulativeRefunded));
         // 全额退费只看「累计退款金额是否覆盖全部实收」：退 200 / 实收 1000 属于部分退费，
         // 不能因为退的课时碰巧等于剩余课时就把整单置为已退费，否则剩余 800 会从账上消失
         boolean fullRefund = paid.compareTo(BigDecimal.ZERO) > 0
@@ -633,6 +634,8 @@ public class EnrollmentService {
         if (fullRefund) {
             order.setStatus("REFUNDED");
         }
+        // 订单课时随退费递减：订单详情、合同与课包读到的是同一份剩余课时
+        order.setLessons(Math.max(0, nz(order.getLessons()) - lessonsToRevoke));
         // 退费后不能再保留「未收款，请补录金额与课时」这类收款提示，
         // 否则同一条备注里会同时出现「请补录」和「退费退款」，前后矛盾
         String originRemark = order.getRemark();
@@ -658,7 +661,14 @@ public class EnrollmentService {
             int used = nz(pkg.getUsedHours());
             int total = Math.max(used, nz(pkg.getTotalHours()) - lessonsToRevoke);
             pkg.setTotalHours(total);
-            pkg.setStatus(fullRefund ? (used >= total ? "EXHAUSTED" : "REFUNDED") : "ACTIVE");
+            // 课时扣到 0 的课包不能继续 ACTIVE：整单退为 REFUNDED，部分退到 0 为 EXHAUSTED
+            if (fullRefund) {
+                pkg.setStatus(used >= total ? "EXHAUSTED" : "REFUNDED");
+            } else if (total <= used || total <= 0) {
+                pkg.setStatus("EXHAUSTED");
+            } else {
+                pkg.setStatus("ACTIVE");
+            }
             packageMapper.updateById(pkg);
         } else if (pkg != null && fullRefund && !"REFUNDED".equals(pkg.getStatus())) {
             // 只有整单退费才把课包整体作废；部分退费课包继续有效

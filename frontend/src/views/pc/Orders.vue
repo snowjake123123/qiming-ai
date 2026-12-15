@@ -105,7 +105,7 @@
               <td>
                 <div class="row" style="gap: 4px">
                   <button class="btn btn-sm btn-ghost" @click="openDetail(o)">详情</button>
-                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || o.status === 'PENDING_PRICING' || Number(o.netAmount) === 0)"
+                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || o.status === 'PENDING_PRICING')"
                           class="btn btn-sm btn-ghost" @click="openEdit(o)">补录</button>
                   <button v-if="canCreateOrder && o.status === 'PENDING_PRICING'"
                           class="btn btn-sm btn-ghost" @click="applyGift(o)">转赠课</button>
@@ -399,6 +399,12 @@
             待定价单不会把课时加到学员账户，确认价格或家长取消时再处理。
           </div>
         </div>
+        <div v-if="orderForm.type !== 'RETAIL' && orderForm.lessons > 0 && orderNet === 0 && orderForm.pricingMode === 'GIFT'" class="field">
+          <label>赠课标准课时单价（元/课时）</label>
+          <input v-model.number="orderForm.standardUnitPrice" type="number" min="0" class="input"
+                 placeholder="留空取课程标准价；课程未配置标准价时必填，否则成本为 0 无法开单" />
+          <div class="small muted" style="margin-top: 4px">赠课成本 = 标准单价 × 课时，审批通过后写入赠送台账。</div>
+        </div>
         <div class="field-row">
           <div class="field"><label>本次实收</label><input v-model.number="orderForm.paid" type="number" min="0" class="input" /></div>
           <div class="field">
@@ -581,6 +587,27 @@
           <button class="btn btn-primary" :disabled="saving" @click="submitResign">
             {{ saving ? '提交中…' : '确认重签' }}
           </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="formOpen" :title="formTitle" @close="cancelForm">
+      <div class="stack">
+        <div v-for="f in formFields" :key="f.key" class="field">
+          <label>{{ f.label }}<span v-if="f.required" style="color: var(--cinnabar)"> *</span></label>
+          <select v-if="f.type === 'select'" v-model="formValues[f.key]" class="select">
+            <option v-for="opt in f.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          </select>
+          <textarea v-else-if="f.type === 'textarea'" v-model="formValues[f.key]" class="input" rows="3"
+                    :maxlength="f.maxlength || 200" :placeholder="f.placeholder || ''"></textarea>
+          <input v-else v-model="formValues[f.key]" :type="f.type === 'number' ? 'number' : 'text'"
+                 class="input" :placeholder="f.placeholder || ''" />
+          <div v-if="f.hint" class="small muted" style="margin-top: 4px">{{ f.hint }}</div>
+        </div>
+        <div class="row">
+          <button class="btn" @click="cancelForm">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="formInvalid" @click="submitForm">确认</button>
         </div>
       </div>
     </Drawer>
@@ -819,7 +846,7 @@ const orderOpen = ref(false)
 const orderForm = reactive({
   studentId: null, courseId: null, type: 'ENROLL', lessons: 96,
   amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
-  pricingMode: ''
+  pricingMode: '', standardUnitPrice: null
 })
 // 建议价 = 课时 × 课程单价；手改金额后标记 MANUAL，不再被自动重算覆盖，可一键恢复
 const orderPriceSource = ref('AUTO')
@@ -975,6 +1002,35 @@ const resignOpen = ref(false)
 const resignTarget = ref(null)
 const resignForm = reactive({ reason: '合同内容变更' })
 
+// 通用页面内表单：替换 window.prompt，字段声明式配置，必填项未填时禁用提交
+const formOpen = ref(false)
+const formTitle = ref('')
+const formFields = ref([])
+const formValues = reactive({})
+let formResolver = null
+const formInvalid = computed(() => formFields.value.some((f) => f.required
+  && (formValues[f.key] === '' || formValues[f.key] === null || formValues[f.key] === undefined)))
+const askForm = (title, fields) => new Promise((resolve) => {
+  formTitle.value = title
+  formFields.value = fields
+  Object.keys(formValues).forEach((key) => delete formValues[key])
+  fields.forEach((f) => { formValues[f.key] = f.value == null ? '' : f.value })
+  formResolver = resolve
+  formOpen.value = true
+})
+const submitForm = () => {
+  formOpen.value = false
+  const resolver = formResolver
+  formResolver = null
+  if (resolver) resolver({ ...formValues })
+}
+const cancelForm = () => {
+  formOpen.value = false
+  const resolver = formResolver
+  formResolver = null
+  if (resolver) resolver(null)
+}
+
 const openResign = (contract) => {
   resignTarget.value = contract
   resignForm.reason = '合同内容变更'
@@ -1074,11 +1130,14 @@ const submitIssue = async () => {
 }
 
 const rejectInvoice = async (invoice) => {
-  const remark = window.prompt('请填写驳回原因（家长端可见）', '开票信息有误，请联系校区核对后再申请')
-  if (remark === null) return
+  const values = await askForm('驳回开票申请', [
+    { key: 'remark', label: '驳回原因（家长端可见）', type: 'textarea', required: true,
+      value: '开票信息有误，请联系校区核对后再申请' }
+  ])
+  if (!values) return
   saving.value = true
   try {
-    await invoiceApi.reject(invoice.id, remark)
+    await invoiceApi.reject(invoice.id, values.remark)
     await loadInvoices(detailOrder.value.id)
     notify('已驳回该开票申请')
   } catch (e) {
@@ -1230,7 +1289,7 @@ const openCreateOrder = async () => {
   Object.assign(orderForm, {
     studentId: activeStudentId.value, courseId: null, type: 'ENROLL', lessons: 96,
     amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
-    pricingMode: ''
+    pricingMode: '', standardUnitPrice: null
   })
   orderPriceSource.value = 'AUTO'
   orderPreview.value = []
@@ -1287,7 +1346,9 @@ const submitOrder = async () => {
       remark: orderForm.remark,
       addLessons: orderForm.type !== 'RETAIL' && orderForm.addLessons,
       promotionId: orderForm.promotionId || null,
-      pricingMode: orderNet.value === 0 && lessons > 0 ? orderForm.pricingMode : 'NORMAL'
+      pricingMode: orderNet.value === 0 && lessons > 0 ? orderForm.pricingMode : 'NORMAL',
+      standardUnitPrice: orderNet.value === 0 && orderForm.pricingMode === 'GIFT'
+        ? (Number(orderForm.standardUnitPrice) || null) : null
     }
     const result = await api.createOrder(payload)
     notify(`已开单 ${result.orderNo}`)
@@ -1314,10 +1375,17 @@ const openEdit = (order) => {
 
 // 0 元单三分类：补录 / 转赠课审批 / 全额减免，禁止直接改金额为 0
 const applyGift = async (order) => {
-  const price = window.prompt('赠课按标准价记成本，请输入标准课时单价（留空按课程标准价）', order.standardUnitPrice || '')
-  if (price === null) return
+  const values = await askForm('转赠课审批', [
+    { key: 'price', label: '标准课时单价（元/课时）', type: 'number', value: order.standardUnitPrice || '',
+      hint: '留空取课程标准价；课程未配置标准价时必填，赠课成本 = 标准价 × 课时' },
+    { key: 'remark', label: '申请说明', type: 'text', value: '转为赠课' }
+  ])
+  if (!values) return
   try {
-    await api.applyGift(order.id, { standardUnitPrice: price === '' ? null : Number(price), remark: '转为赠课' })
+    await api.applyGift(order.id, {
+      standardUnitPrice: values.price === '' ? null : Number(values.price),
+      remark: values.remark || '转为赠课'
+    })
     notify('已提交赠课审批')
     await loadOrders()
   } catch (e) {
@@ -1326,10 +1394,13 @@ const applyGift = async (order) => {
 }
 
 const reviewGift = async (order, approved) => {
-  const remark = window.prompt(approved ? '通过赠课审批（可填备注）' : '驳回原因', approved ? '' : '不符合赠课条件')
-  if (remark === null) return
+  const values = await askForm(approved ? '通过赠课审批' : '驳回赠课申请', [
+    { key: 'remark', label: approved ? '审批备注' : '驳回原因', type: 'textarea', required: !approved,
+      value: approved ? '' : '不符合赠课条件' }
+  ])
+  if (!values) return
   try {
-    await api.reviewGift(order.id, { approved, remark })
+    await api.reviewGift(order.id, { approved, remark: values.remark })
     notify(approved ? '赠课已通过，课时已发放' : '已驳回赠课申请')
     await loadOrders()
   } catch (e) {
@@ -1338,14 +1409,17 @@ const reviewGift = async (order, approved) => {
 }
 
 const waiveOrder = async (order) => {
-  const amount = window.prompt('转为全额减免，请输入原价（减免额 = 原价）', order.amount || '')
-  if (amount === null) return
-  if (!Number(amount)) {
+  const values = await askForm('转为全额减免', [
+    { key: 'amount', label: '减免前原价（元）', type: 'number', required: true, value: order.amount || '',
+      hint: '减免额 = 原价，家长实付 0 元，课时正常发放' }
+  ])
+  if (!values) return
+  if (!Number(values.amount)) {
     notify('请填写大于 0 的原价')
     return
   }
   try {
-    await api.waiveOrder(order.id, { amount: Number(amount), remark: '转为全额减免' })
+    await api.waiveOrder(order.id, { amount: Number(values.amount), remark: '转为全额减免' })
     notify('已转为全额减免，课时已发放')
     await loadOrders()
   } catch (e) {
@@ -1473,15 +1547,24 @@ const submitRefund = async () => {
 const methodLabel = (m) => (payMethods.find((x) => x.value === m) || {}).label || m
 
 // 历史退费单缺退款方式 / 凭证号：财务在这里回填后才允许日结
+const REFUND_METHODS = [
+  { value: 'WECHAT', label: '微信' }, { value: 'ALIPAY', label: '支付宝' },
+  { value: 'CASH', label: '现金' }, { value: 'CARD', label: '刷卡' }, { value: 'TRANSFER', label: '转账' }
+]
 const backfillRefundRow = async (row) => {
-  const method = window.prompt('退款方式：WECHAT / ALIPAY / CASH / CARD / TRANSFER', row.refundMethod || 'WECHAT')
-  if (method == null) return
-  const normalized = method.trim().toUpperCase()
+  const values = await askForm('回填退款信息', [
+    { key: 'refundMethod', label: '退款方式', type: 'select', required: true,
+      value: row.refundMethod || 'WECHAT', options: REFUND_METHODS },
+    { key: 'refundNo', label: '退款凭证号 / 流水号', type: 'text', value: row.refundNo || '',
+      hint: '现金可不填，电子渠道必须填写' }
+  ])
+  if (!values) return
+  const normalized = String(values.refundMethod || '').trim().toUpperCase()
   if (!['WECHAT', 'ALIPAY', 'CASH', 'CARD', 'TRANSFER'].includes(normalized)) {
     notify('退款方式不合法')
     return
   }
-  const refundNo = normalized === 'CASH' ? '' : window.prompt('请输入退款凭证号 / 流水号', row.refundNo || '')
+  const refundNo = normalized === 'CASH' ? '' : String(values.refundNo || '').trim()
   if (normalized !== 'CASH' && !refundNo) {
     notify('电子渠道必须填写退款凭证号')
     return

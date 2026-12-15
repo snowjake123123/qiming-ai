@@ -627,10 +627,10 @@ function weekLabel(date) {
 }
 const lessonLabel = (s) => ({
   PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
-  MISSED: '已结束未点名', FINISHED: '已结束', CANCELED: '已取消'
+  MISSED: '已结束未点名', PENDING_FINISH: '已点名待结课', FINISHED: '已结束', CANCELED: '已取消'
 }[s] || s)
 const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
-  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' ? 'tag-amber'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
     : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 const roomName = (id) => rooms.value.find((r) => r.id === id)?.name || ''
 

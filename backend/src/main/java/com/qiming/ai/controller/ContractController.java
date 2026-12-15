@@ -91,7 +91,7 @@ public class ContractController {
      */
     @PostMapping("/{id}/submit")
     public Result<Map<String, Object>> submit(@PathVariable Long id) {
-        requireSchoolSide();
+        requireContractManager("提交合同签署");
         requireContractAccess(id);
         return Result.ok(contractService.submit(id));
     }
@@ -124,7 +124,7 @@ public class ContractController {
     @PostMapping("/supplement")
     public Result<Map<String, Object>> supplement(@RequestParam Long orderId,
                                                   @RequestBody(required = false) Map<String, Object> body) {
-        requireSchoolSide();
+        requireContractManager("生成补充协议");
         requireOrderAccess(orderId);
         String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
         return Result.ok(contractService.createSupplement(orderId, reason));

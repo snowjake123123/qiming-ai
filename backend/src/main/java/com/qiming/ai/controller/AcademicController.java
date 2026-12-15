@@ -209,10 +209,12 @@ public class AcademicController {
         BigDecimal refunded = BigDecimal.ZERO;
         List<Map<String, Object>> items = new ArrayList<>();
         for (EduOrder order : orders) {
-            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
             BigDecimal paid = nzMoney(order.getPaid());
             BigDecimal orderRefunded = RevenueMath.refundedOf(order, refundedByOrder.get(order.getId()));
             BigDecimal orderReceived = RevenueMath.receivedOf(order, refundedByOrder.get(order.getId()));
+            // 应收口径：应收 = 原价 − 优惠 − 退费，保证「应收 − 实收 = 欠费」恒等
+            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
             if (!"CANCELLED".equals(order.getStatus())) {
                 refunded = refunded.add(orderRefunded);
                 received = received.add(orderReceived);
@@ -220,7 +222,7 @@ public class AcademicController {
             if (!"REFUNDED".equals(order.getStatus()) && !"CANCELLED".equals(order.getStatus())) {
                 receivable = receivable.add(net);
                 discountTotal = discountTotal.add(nzMoney(order.getDiscount()));
-                unpaid = unpaid.add(net.subtract(paid).max(BigDecimal.ZERO));
+                unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
             }
             Student student = students.get(order.getStudentId());
             Map<String, Object> item = new LinkedHashMap<>();
@@ -244,7 +246,7 @@ public class AcademicController {
             item.put("refunded", orderRefunded);
             // 实收口径统一为「收款 − 退款」：整单退费的订单详情显示 0，部分退费显示剩余实收
             item.put("received", orderReceived);
-            item.put("unpaid", net.subtract(paid).max(BigDecimal.ZERO));
+            item.put("unpaid", net.subtract(orderReceived).max(BigDecimal.ZERO));
             item.put("payMethod", order.getPayMethod());
             item.put("status", order.getStatus());
             item.put("pricingMode", order.getPricingMode());
@@ -319,7 +321,7 @@ public class AcademicController {
     public record OrderRequest(Long studentId, Long courseId, String type, Integer lessons,
                                BigDecimal amount, BigDecimal discount, BigDecimal paid,
                                String payMethod, String remark, Boolean addLessons, Long promotionId,
-                               String pricingMode) {
+                               String pricingMode, BigDecimal standardUnitPrice) {
     }
 
     @Transactional
@@ -377,9 +379,10 @@ public class AcademicController {
             order.setStatus("PENDING_PRICING");
             order.setPricingMode("PENDING_PRICING");
         } else if (giftOrder) {
-            // 赠课先挂待审批，审批通过后才发课时
+            // 赠课先挂待审批，审批通过后才发课时；开单时就要把标准价落库，台账成本不能为 0
             order.setStatus("PENDING_GIFT");
             order.setPricingMode("GIFT");
+            order.setStandardUnitPrice(resolveGiftUnitPrice(request.standardUnitPrice(), order.getCourseId()));
         } else if (waiverOrder) {
             // 全额减免：保留原价与减免额，直接结清并发课时
             order.setStatus("PAID");
@@ -398,6 +401,7 @@ public class AcademicController {
             if (pendingPackages == null || pendingPackages == 0) {
                 enrollmentService.createPackageForOrder(order, student, lessons, "PENDING");
             }
+            zeroOrderService.ensureGiftTodo(order);
         } else if (waiverOrder && lessons > 0) {
             // 减免单需要立即发课时：先移除冻结占位包，再按正常发课时
             packageMapper.delete(new LambdaQueryWrapper<HourPackage>()
@@ -408,6 +412,21 @@ public class AcademicController {
         return Result.ok(Map.of("id", order.getId(), "orderNo", order.getOrderNo(),
                 "discount", nzMoney(order.getDiscount()), "pricingMode", order.getPricingMode(),
                 "status", order.getStatus()));
+    }
+
+    /**
+     * 赠课标准价：优先人工填写，其次取课程标准价；都取不到直接拒绝开单，避免成本为 0
+     */
+    private BigDecimal resolveGiftUnitPrice(BigDecimal explicit, Long courseId) {
+        if (explicit != null && explicit.compareTo(BigDecimal.ZERO) > 0) {
+            return explicit.setScale(2, RoundingMode.HALF_UP);
+        }
+        Course course = courseId == null ? null : courseMapper.selectById(courseId);
+        if (course != null && course.getUnitPrice() != null
+                && course.getUnitPrice().compareTo(BigDecimal.ZERO) > 0) {
+            return course.getUnitPrice().setScale(2, RoundingMode.HALF_UP);
+        }
+        throw new BizException(400, "赠课需填写标准课时单价（课程标准价未配置时必填）");
     }
 
     /**
@@ -1703,20 +1722,24 @@ public class AcademicController {
         }
         int orderCount = 0;
         for (EduOrder order : orders) {
-            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
             if ("CANCELLED".equals(order.getStatus())) {
                 continue;
             }
             BigDecimal recorded = recordedRefund.get(order.getId());
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, recorded);
+            BigDecimal orderReceived = RevenueMath.receivedOf(order, recorded);
+            // 应收 = 原价 − 优惠 − 退费，欠费 = 应收 − 实收（实收为退款后的净额）
+            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
             // 三端统一口径：毛实收按订单实收累加，退款额按退费单（历史整单退按实收兜底），
             // 净营收 = 毛实收 − 退费，与移动报表 / 收费单完全一致
             grossReceived = grossReceived.add(nzMoney(order.getPaid()));
-            refunded = refunded.add(RevenueMath.refundedOf(order, recorded));
-            received = received.add(RevenueMath.receivedOf(order, recorded));
+            refunded = refunded.add(orderRefunded);
+            received = received.add(orderReceived);
             if (!"REFUNDED".equals(order.getStatus())) {
                 orderCount++;
                 receivable = receivable.add(net);
-                unpaid = unpaid.add(net.subtract(nzMoney(order.getPaid())).max(BigDecimal.ZERO));
+                unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
                 if (nzMoney(order.getDiscount()).compareTo(BigDecimal.ZERO) > 0) {
                     discountTotal = discountTotal.add(nzMoney(order.getDiscount()));
                     promotionOrderCount++;

@@ -2,6 +2,7 @@ package com.qiming.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.entity.Attendance;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.Checkin;
@@ -134,22 +135,30 @@ public class ReportExportService {
         Set<Long> refundedOrderIds = doneRefunds.stream().map(EduRefund::getOrderId).collect(Collectors.toSet());
         BigDecimal refunded = doneRefunds.stream().map(item -> nz(item.getAmount()))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        Map<Long, BigDecimal> recordedRefund = new java.util.HashMap<>();
+        for (EduRefund refund : doneRefunds) {
+            recordedRefund.merge(refund.getOrderId(), nz(refund.getAmount()), BigDecimal::add);
+        }
         BigDecimal receivable = BigDecimal.ZERO;
         BigDecimal received = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         int orderCount = 0;
         for (EduOrder order : orders) {
-            BigDecimal net = nz(order.getAmount()).subtract(nz(order.getDiscount()));
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, recordedRefund.get(order.getId()));
+            // 应收 = 原价 − 优惠 − 退费，实收为退款后净额，应收 − 实收 = 欠费
+            BigDecimal net = nz(order.getAmount()).subtract(nz(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
             if ("REFUNDED".equals(order.getStatus())) {
                 // 历史数据可能只有订单状态没有退费单，避免漏统计
                 if (!refundedOrderIds.contains(order.getId())) {
                     refunded = refunded.add(net);
                 }
             } else if (!"CANCELLED".equals(order.getStatus())) {
+                BigDecimal orderReceived = RevenueMath.receivedOf(order, recordedRefund.get(order.getId()));
                 orderCount++;
                 receivable = receivable.add(net);
-                received = received.add(nz(order.getPaid()));
-                unpaid = unpaid.add(net.subtract(nz(order.getPaid())).max(BigDecimal.ZERO));
+                received = received.add(orderReceived);
+                unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
             }
         }
 

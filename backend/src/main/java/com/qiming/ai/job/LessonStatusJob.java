@@ -38,9 +38,14 @@ public class LessonStatusJob {
     public static final String STATUS_ONGOING = "ONGOING";
     public static final String STATUS_PENDING_ROLLCALL = "PENDING_ROLLCALL";
     public static final String STATUS_MISSED = "MISSED";
+    /** 已点名但老师迟迟没点「结束课程」：超过 24 小时不再停留在进行中 */
+    public static final String STATUS_PENDING_FINISH = "PENDING_FINISH";
     public static final String TODO_TYPE = "LESSON_ROLLCALL_MISSED";
+    public static final String TODO_FINISH_TYPE = "LESSON_FINISH_PENDING";
     /** 下课后给老师的点名宽限期（分钟） */
     private static final int ROLLCALL_GRACE_MINUTES = 30;
+    /** 已点名未结课的兜底时限：超过后转为「已点名待结课」并生成待办 */
+    private static final int FINISH_GRACE_HOURS = 24;
 
     private final LessonMapper lessonMapper;
     private final AttendanceMapper attendanceMapper;
@@ -72,13 +77,15 @@ public class LessonStatusJob {
         LocalDate today = LocalDate.now();
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                 .le(Lesson::getLessonDate, today)
-                .in(Lesson::getStatus, List.of("PLANNED", STATUS_ONGOING, STATUS_PENDING_ROLLCALL)));
+                .in(Lesson::getStatus, List.of("PLANNED", STATUS_ONGOING, STATUS_PENDING_ROLLCALL,
+                        STATUS_MISSED, STATUS_PENDING_FINISH)));
         if (lessons.isEmpty()) {
             return 0;
         }
         LocalDateTime now = LocalDateTime.now();
         int changed = 0;
         for (Lesson lesson : lessons) {
+            String previous = lesson.getStatus();
             String next = nextStatus(lesson, now);
             if (next == null || Objects.equals(next, lesson.getStatus())) {
                 continue;
@@ -88,6 +95,12 @@ public class LessonStatusJob {
             changed++;
             if (STATUS_MISSED.equals(next)) {
                 createMissedTodo(lesson);
+            } else if (STATUS_PENDING_FINISH.equals(next)) {
+                createFinishTodo(lesson);
+            }
+            if (STATUS_MISSED.equals(previous) && STATUS_ONGOING.equals(next)) {
+                // 补点名后从「已结束未点名」恢复：关闭未点名待办，避免遗留红标
+                todoService.closePendingByRef(lesson.getOrgId(), TODO_TYPE, "LESSON", lesson.getId(), null);
             }
         }
         if (changed > 0) {
@@ -117,9 +130,11 @@ public class LessonStatusJob {
         if (now.isBefore(endAt)) {
             return STATUS_ONGOING;
         }
-        // 已点名但老师还没点「结束课程」：保持进行中，不自动结课扣课时
+        // 已点名但老师还没点「结束课程」：当天保持进行中可继续补点；
+        // 超过兜底时限不再永久停在 ONGOING，转为「已点名待结课」并提醒老师结课
         if (rolledCall) {
-            return STATUS_ONGOING;
+            return now.isAfter(endAt.plusHours(FINISH_GRACE_HOURS))
+                    ? STATUS_PENDING_FINISH : STATUS_ONGOING;
         }
         if (now.isBefore(endAt.plusMinutes(ROLLCALL_GRACE_MINUTES))) {
             return STATUS_PENDING_ROLLCALL;
@@ -147,6 +162,20 @@ public class LessonStatusJob {
         todoService.createIfAbsent(lesson.getOrgId(), lesson.getCampusId(), TODO_TYPE,
                 "课次未点名：" + timeText,
                 "课次 " + timeText + " 已结束但还没有点名，家长端会显示「已结束未点名」，请尽快补点名并结课。",
+                "LESSON", lesson.getId(), lesson.getTeacherId(), LocalDateTime.now().plusDays(1));
+    }
+
+    /**
+     * 已点名未结课待办：提醒老师尽快结课，同课次只保留一条
+     */
+    private void createFinishTodo(Lesson lesson) {
+        if (lesson.getTeacherId() == null) {
+            return;
+        }
+        String timeText = lesson.getLessonDate() + " " + lesson.getStartTime() + "-" + lesson.getEndTime();
+        todoService.createIfAbsent(lesson.getOrgId(), lesson.getCampusId(), TODO_FINISH_TYPE,
+                "课次待结课：" + timeText,
+                "课次 " + timeText + " 已点名但还没有点「结束课程」，请尽快结课，否则课时与课酬都停在未结状态。",
                 "LESSON", lesson.getId(), lesson.getTeacherId(), LocalDateTime.now().plusDays(1));
     }
 

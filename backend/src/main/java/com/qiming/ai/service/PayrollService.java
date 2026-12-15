@@ -4,10 +4,12 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.entity.Attendance;
+import com.qiming.ai.entity.EduMakeupLesson;
 import com.qiming.ai.entity.EduTeacherPayroll;
 import com.qiming.ai.entity.Lesson;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.AttendanceMapper;
+import com.qiming.ai.mapper.EduMakeupLessonMapper;
 import com.qiming.ai.mapper.EduTeacherPayrollMapper;
 import com.qiming.ai.mapper.LessonMapper;
 import com.qiming.ai.mapper.SysUserMapper;
@@ -85,6 +87,7 @@ public class PayrollService {
     private final LessonMapper lessonMapper;
     private final AttendanceMapper attendanceMapper;
     private final SysUserMapper userMapper;
+    private final EduMakeupLessonMapper makeupLessonMapper;
     private final ObjectMapper objectMapper;
 
     /** 规则内容：计费口径、单价、1对1 单价（可空）与生效月份（yyyy-MM） */
@@ -135,8 +138,9 @@ public class PayrollService {
                 : attendanceMapper.selectList(new LambdaQueryWrapper<Attendance>()
                 .in(Attendance::getLessonId, lessons.stream().map(Lesson::getId).toList()));
         // 班级课与 1对1 分行计价：同一老师同月可能同时存在两条课酬
+        Set<Long> makeupLessonIds = makeupLessonIdsOf(lessons);
         Map<String, List<Lesson>> grouped = lessons.stream()
-                .collect(Collectors.groupingBy(lesson -> lesson.getTeacherId() + "#" + lessonType(lesson)));
+                .collect(Collectors.groupingBy(lesson -> lesson.getTeacherId() + "#" + lessonType(lesson, makeupLessonIds)));
         Set<Long> teacherIds = lessons.stream().map(Lesson::getTeacherId).collect(Collectors.toSet());
         Map<Long, String> names = userNames(orgId, teacherIds);
         LocalDateTime now = LocalDateTime.now();
@@ -189,7 +193,7 @@ public class PayrollService {
                 version.setTeacherId(teacherId);
                 version.setPayMonth(monthKey);
                 version.setLessonType(lessonType);
-                version.setVersion(nz(latest.getVersion()) + 1);
+                version.setVersion(maxVersion(orgId, teacherId, monthKey, lessonType) + 1);
                 version.setParentId(latest.getParentId() == null ? latest.getId() : latest.getParentId());
                 version.setStatus(STATUS_DRAFT);
                 version.setCreatedAt(now);
@@ -210,7 +214,7 @@ public class PayrollService {
                 record.setTeacherId(teacherId);
                 record.setPayMonth(monthKey);
                 record.setLessonType(lessonType);
-                record.setVersion(1);
+                record.setVersion(Math.max(1, maxVersion(orgId, teacherId, monthKey, lessonType) + 1));
                 record.setStatus(STATUS_DRAFT);
                 record.setCreatedAt(now);
             }
@@ -245,14 +249,45 @@ public class PayrollService {
         record.setUpdatedAt(now);
     }
 
+    /**
+     * 补课单关联的课次 id：这些课次一律按班级课计价，不再按 1对1 溢价
+     */
+    private Set<Long> makeupLessonIdsOf(List<Lesson> lessons) {
+        if (lessons.isEmpty()) {
+            return Set.of();
+        }
+        List<EduMakeupLesson> makeups = makeupLessonMapper.selectList(
+                new LambdaQueryWrapper<EduMakeupLesson>()
+                        .eq(EduMakeupLesson::getOrgId, lessons.get(0).getOrgId())
+                        .in(EduMakeupLesson::getLessonId,
+                                lessons.stream().map(Lesson::getId).filter(Objects::nonNull).toList()));
+        return makeups.stream().map(EduMakeupLesson::getLessonId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+    }
+
     private EduTeacherPayroll latestVersion(Long orgId, Long teacherId, String monthKey, String lessonType) {
         return payrollMapper.selectOne(new LambdaQueryWrapper<EduTeacherPayroll>()
                 .eq(EduTeacherPayroll::getOrgId, orgId)
                 .eq(EduTeacherPayroll::getTeacherId, teacherId)
                 .eq(EduTeacherPayroll::getPayMonth, monthKey)
                 .eq(EduTeacherPayroll::getLessonType, lessonType)
+                // 补发 / 冲正补发单不参与重算，重算只能滚动正常课酬版本
+                .and(w -> w.eq(EduTeacherPayroll::getSupplement, 0).or().isNull(EduTeacherPayroll::getSupplement))
                 .orderByDesc(EduTeacherPayroll::getVersion)
                 .last("limit 1"));
+    }
+
+    /**
+     * 该老师 + 月 + 课型的最大版本号（含补发单）：
+     * 版本号是幂等键，生成正常版本与补发单都不能复用已占用的版本，避免出现两条同号记录
+     */
+    private int maxVersion(Long orgId, Long teacherId, String monthKey, String lessonType) {
+        List<EduTeacherPayroll> rows = payrollMapper.selectList(new LambdaQueryWrapper<EduTeacherPayroll>()
+                .eq(EduTeacherPayroll::getOrgId, orgId)
+                .eq(EduTeacherPayroll::getTeacherId, teacherId)
+                .eq(EduTeacherPayroll::getPayMonth, monthKey)
+                .eq(EduTeacherPayroll::getLessonType, lessonType));
+        return rows.stream().mapToInt(row -> nz(row.getVersion())).max().orElse(0);
     }
 
     private Map<String, Object> skipItem(Long teacherId, Map<Long, String> names, String lessonType, String reason) {
@@ -265,7 +300,26 @@ public class PayrollService {
     }
 
     private String lessonType(Lesson lesson) {
-        return lesson.getClassId() == null ? LESSON_ONE_ON_ONE : LESSON_CLASS;
+        return lessonType(lesson, java.util.Set.of());
+    }
+
+    /**
+     * 计价课型：只有「明确是 1对1 学员课」才按 1对1 单价，补课与试听不能吃到 1对1 溢价。
+     * 班级课（classId 非空）、补课单关联课次、试听课次、没有绑定学员的课次都按班级课计价。
+     */
+    private String lessonType(Lesson lesson, java.util.Set<Long> makeupLessonIds) {
+        if (lesson.getClassId() != null) {
+            return LESSON_CLASS;
+        }
+        if (lesson.getId() != null && makeupLessonIds.contains(lesson.getId())) {
+            return LESSON_CLASS;
+        }
+        String title = (lesson.getCourseName() == null ? "" : lesson.getCourseName())
+                + (lesson.getUnitName() == null ? "" : lesson.getUnitName());
+        if (title.contains("试听")) {
+            return LESSON_CLASS;
+        }
+        return lesson.getStudentId() != null ? LESSON_ONE_ON_ONE : LESSON_CLASS;
     }
 
     /**
@@ -576,7 +630,7 @@ public class PayrollService {
         record.setAttendanceCount(0);
         record.setAmount(requireSignedMoney(amount));
         record.setStatus(STATUS_DRAFT);
-        record.setVersion(latest == null ? 1 : nz(latest.getVersion()) + 1);
+        record.setVersion(maxVersion(orgId, teacherId, ym.toString(), type) + 1);
         record.setParentId(latest == null ? null : (latest.getParentId() == null ? latest.getId() : latest.getParentId()));
         record.setSourceMonth(source);
         record.setSupplement(1);

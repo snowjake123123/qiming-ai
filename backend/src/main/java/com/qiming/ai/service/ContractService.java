@@ -87,6 +87,7 @@ public class ContractService {
     private final com.qiming.ai.mapper.CampusMapper campusMapper;
     private final SettingService settingService;
     private final ScopeService scopeService;
+    private final TodoService todoService;
 
     /**
      * 生成合同：同一订单已签的合同不能再生成，未签的直接按最新模板与订单信息刷新
@@ -132,11 +133,13 @@ public class ContractService {
                 contract.setParentContractId(contract.getId());
                 contractMapper.updateById(contract);
             }
+            // 主合同出新版后，旧补充协议不能再挂在这条链上
+            supersedeSupplements(order.getId(), contract.getId());
             return detail(contract.getId());
         }
+        // 刷新未签合同内容：PENDING_SIGN 退回 DRAFT 会让家长端签署入口消失，状态必须保持
         latest.setTitle(draft.title());
         latest.setContentHtml(draft.html());
-        latest.setStatus(STATUS_DRAFT);
         latest.setContractType(TYPE_MAIN);
         latest.setExpireAt(LocalDateTime.now().plusDays(30));
         latest.setUpdatedAt(LocalDateTime.now());
@@ -161,7 +164,8 @@ public class ContractService {
     }
 
     /**
-     * 部分退费 / 转班 / 改课包：生成补充协议，主合同保持不动
+     * 部分退费 / 转班 / 改课包：生成补充协议并自动提交家长签署，主合同保持不动。
+     * 版本按补充协议链最大值 +1 递增；重复调用同一退费（同原因、同状态）直接复用，避免出现多张 v1。
      */
     @Transactional
     public Map<String, Object> createSupplement(Long orderId, String reason) {
@@ -176,23 +180,106 @@ public class ContractService {
         if (main == null) {
             return Map.of("created", false, "reason", "主合同未生成或已作废，无需补充协议");
         }
+        String reasonText = defaultIfBlank(reason, "课程 / 课时 / 金额调整");
         ContractDraft draft = draftOf(order);
+        List<EduContract> supplements = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, UserContext.orgId())
+                .eq(EduContract::getOrderId, order.getId())
+                .eq(EduContract::getContractType, TYPE_SUPPLEMENT)
+                .orderByDesc(EduContract::getVersion)
+                .orderByDesc(EduContract::getId));
+        int maxVersion = supplements.stream().mapToInt(c -> nzVersion(c.getVersion())).max().orElse(0);
+        EduContract reusable = supplements.stream()
+                .filter(c -> List.of(STATUS_DRAFT, STATUS_PENDING_SIGN).contains(c.getStatus()))
+                .filter(c -> reasonText.equals(supplementReasonOf(c)))
+                .findFirst().orElse(null);
+        if (reusable != null) {
+            // 幂等：同一原因重试只刷新正文（按最新退费后金额与课时渲染），不再生成新版本
+            reusable.setTitle(draft.title() + " · 补充协议 v" + nzVersion(reusable.getVersion()));
+            reusable.setContentHtml(supplementHtml(draft, reasonText));
+            reusable.setUpdatedAt(LocalDateTime.now());
+            contractMapper.updateById(reusable);
+            if (STATUS_DRAFT.equals(reusable.getStatus())) {
+                submit(reusable.getId());
+            }
+            return detail(reusable.getId());
+        }
         EduContract supplement = new EduContract();
         supplement.setOrgId(UserContext.orgId());
         supplement.setOrderId(order.getId());
         supplement.setStudentId(order.getStudentId());
-        supplement.setTitle(draft.title() + " · 补充协议");
-        supplement.setContentHtml(draft.html() + "<div class=\"contract-supplement\"><h3>补充约定</h3><p>"
-                + escape(defaultIfBlank(reason, "课程 / 课时 / 金额调整")) + "</p></div>");
+        supplement.setTitle(draft.title() + " · 补充协议 v" + (maxVersion + 1));
+        supplement.setContentHtml(supplementHtml(draft, reasonText));
         supplement.setStatus(STATUS_DRAFT);
         supplement.setContractType(TYPE_SUPPLEMENT);
-        supplement.setVersion(1);
+        supplement.setVersion(maxVersion + 1);
         supplement.setParentContractId(parentOf(main));
         supplement.setExpireAt(LocalDateTime.now().plusDays(30));
         supplement.setCreatedAt(LocalDateTime.now());
         supplement.setUpdatedAt(LocalDateTime.now());
         contractMapper.insert(supplement);
+        // 生成即提交：家长端马上能看到待签署，不需要运营再点一次「提交签署」
+        submit(supplement.getId());
+        ensureSignTodo(order, supplement);
         return detail(supplement.getId());
+    }
+
+    private String supplementHtml(ContractDraft draft, String reason) {
+        return draft.html() + "<div class=\"contract-supplement\"><h3>补充约定</h3><p>"
+                + escape(reason) + "</p></div>";
+    }
+
+    /**
+     * 补充协议的原因从正文里取，用于幂等比对（同一退费重试不重复生成）
+     */
+    private String supplementReasonOf(EduContract contract) {
+        String html = contract.getContentHtml();
+        if (html == null) {
+            return "";
+        }
+        int start = html.indexOf("<div class=\"contract-supplement\">");
+        int end = html.indexOf("</p>", start < 0 ? 0 : start);
+        if (start < 0 || end < 0) {
+            return "";
+        }
+        String body = html.substring(start, end);
+        int p = body.lastIndexOf("<p>");
+        return p < 0 ? "" : body.substring(p + 3).trim();
+    }
+
+    /**
+     * 补充协议待家长签署待办：按合同维度去重，家长签完后由签署流程关闭
+     */
+    private void ensureSignTodo(EduOrder order, EduContract contract) {
+        Long assignee = order.getSalesId() != null ? order.getSalesId() : UserContext.userId();
+        todoService.createIfAbsent(contract.getOrgId(), order.getCampusId(), "CONTRACT_SIGN_PENDING",
+                "补充协议待家长签署：" + contract.getTitle(),
+                "订单 " + order.getOrderNo() + " 已生成补充协议（v" + nzVersion(contract.getVersion())
+                        + "），请通知家长在线签署。",
+                "CONTRACT", contract.getId(), assignee, LocalDateTime.now().plusDays(3));
+    }
+
+    /**
+     * 主合同出新版 / 作废时，把该订单下的旧补充协议统一置为 SUPERSEDED，
+     * 不能让补充协议继续挂在已作废的版本链上
+     */
+    private int supersedeSupplements(Long orderId, Long supersededById) {
+        List<EduContract> supplements = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, UserContext.orgId())
+                .eq(EduContract::getOrderId, orderId)
+                .eq(EduContract::getContractType, TYPE_SUPPLEMENT)
+                .notIn(EduContract::getStatus, List.of(STATUS_SUPERSEDED, STATUS_VOID)));
+        int count = 0;
+        for (EduContract supplement : supplements) {
+            supplement.setStatus(STATUS_SUPERSEDED);
+            supplement.setSupersededById(supersededById);
+            supplement.setVoidedAt(LocalDateTime.now());
+            supplement.setVoidReason("主合同已重签 / 作废，补充协议失效");
+            supplement.setUpdatedAt(LocalDateTime.now());
+            contractMapper.updateById(supplement);
+            count++;
+        }
+        return count;
     }
 
     /**
@@ -246,6 +333,10 @@ public class ContractService {
                 + (reason == null || reason.isBlank() ? "" : "：" + reason), 200));
         old.setUpdatedAt(LocalDateTime.now());
         contractMapper.updateById(old);
+        if (TYPE_MAIN.equals(type)) {
+            // 主合同重签后，旧补充协议必须失效，不能继续挂在已 VOID 的版本链上
+            supersedeSupplements(old.getOrderId(), fresh.getId());
+        }
         return detail(fresh.getId());
     }
 
@@ -284,8 +375,9 @@ public class ContractService {
         String studentName = student == null ? "学员" : defaultIfBlank(student.getName(), "学员");
         String parentName = student == null ? "家长" : defaultIfBlank(student.getParentName(), "家长");
         String courseName = defaultIfBlank(order.getCourseName(), "课程");
-        // 合同金额取订单应收净额（原价 - 优惠），与收费单口径一致
-        BigDecimal net = EnrollmentService.nz(order.getAmount()).subtract(EnrollmentService.nz(order.getDiscount()));
+        // 合同金额取退费后的应收净额：原价 − 优惠 − 累计退费，与收费单 / 课包口径一致
+        BigDecimal net = EnrollmentService.nz(order.getAmount()).subtract(EnrollmentService.nz(order.getDiscount()))
+                .subtract(EnrollmentService.nz(order.getRefunded())).max(BigDecimal.ZERO);
         String amount = net.setScale(2, RoundingMode.HALF_UP).toPlainString();
         String lessons = String.valueOf(EnrollmentService.nz(order.getLessons()));
         String orgName = org == null ? "启明教育" : defaultIfBlank(org.getName(), "启明教育");
@@ -334,6 +426,10 @@ public class ContractService {
                 .set(EduContract::getUpdatedAt, LocalDateTime.now()));
         if (rows == 0) {
             throw new BizException("合同状态已变化，请刷新后重试");
+        }
+        if (TYPE_MAIN.equals(contract.getContractType())) {
+            // 主合同作废，补充协议同时失效
+            supersedeSupplements(contract.getOrderId(), contract.getId());
         }
         return view(contractMapper.selectById(contract.getId()), true);
     }
@@ -426,6 +522,9 @@ public class ContractService {
         if (rows == 0) {
             throw new BizException("该合同已签署，无需重复签署");
         }
+        // 签署完成，关闭「待家长签署」待办
+        todoService.closePendingByRef(contract.getOrgId(), "CONTRACT_SIGN_PENDING", "CONTRACT",
+                contract.getId(), UserContext.userId());
         return detail(contract.getId());
     }
 

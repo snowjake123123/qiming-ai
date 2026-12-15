@@ -44,6 +44,13 @@ public class ContractStateMachineMigration implements ApplicationRunner {
         } catch (Exception e) {
             log.debug("contract parent backfill skipped: {}", e.getMessage());
         }
+        // 幂等键：同一版本链 + 合同类型的版本号唯一，重签 / 补充协议不会生成重复版本
+        try {
+            jdbcTemplate.execute("CREATE UNIQUE INDEX uk_contract_version "
+                    + "ON edu_contract (org_id, parent_contract_id, contract_type, version)");
+        } catch (Exception e) {
+            log.warn("contract unique version index skipped: {}", e.getMessage());
+        }
     }
 
     private void addColumn(String column, String type) {

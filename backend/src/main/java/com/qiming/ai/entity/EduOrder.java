@@ -29,8 +29,10 @@ public class EduOrder {
     /** 应收 */
     private BigDecimal amount;
     private BigDecimal discount;
-    /** 实收 */
+    /** 实收（毛额，退费不回写） */
     private BigDecimal paid;
+    /** 累计已退金额：退费审批时原子累加，用于并发下防重复退款与剩余实收计算 */
+    private BigDecimal refunded;
     private String payMethod;
     /** UNPAID / PARTIAL / PAID / REFUNDED / CANCELLED */
     private String status;

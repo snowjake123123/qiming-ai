@@ -1,6 +1,7 @@
 package com.qiming.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.entity.Course;
 import com.qiming.ai.entity.EduGiftLedger;
@@ -58,25 +59,47 @@ public class ZeroOrderService {
     public Map<String, Object> applyGift(Long orderId, BigDecimal standardUnitPrice, String remark) {
         EduOrder order = requireOrder(orderId);
         if (STATUS_PENDING_GIFT.equals(order.getStatus()) && "GIFT".equals(order.getPricingMode())) {
-            return result(order);
-        }
-        // 历史脏数据：pricing_mode 已是 GIFT 但状态还停在 PENDING_PRICING（商城 0 元单等路径），
-        // 这里直接修复状态，避免 apply 返回 200 却不流转、review 又报「不在赠课待审批状态」
-        if ("GIFT".equals(order.getPricingMode()) && !STATUS_PENDING_GIFT.equals(order.getStatus())) {
-            if ("REFUNDED".equals(order.getStatus()) || "CANCELLED".equals(order.getStatus())) {
-                throw new BizException("已退费或已取消的订单不能转为赠课");
+            // 二次提交带价不能静默早退：标准价更高时更新，保证审批看到的成本口径是最新值
+            BigDecimal price = standardUnitPrice == null ? null : standardUnitPrice.setScale(2, RoundingMode.HALF_UP);
+            if (price != null && price.compareTo(BigDecimal.ZERO) > 0
+                    && price.compareTo(nz(order.getStandardUnitPrice())) > 0) {
+                order.setStandardUnitPrice(price);
+                order.setPricingNote(appendNote(order.getPricingNote(),
+                        "标准课时单价更新为 " + price.toPlainString(), "重新提交赠课申请"));
+                orderMapper.updateById(order);
+                ensureGiftTodo(order);
+                return result(order);
             }
-            order.setStatus(STATUS_PENDING_GIFT);
-            orderMapper.updateById(order);
+            ensureGiftTodo(order);
             return result(order);
         }
-        if (nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0 || nz(order.getAmount()).compareTo(BigDecimal.ZERO) > 0) {
-            throw new BizException("已定价或已收款的订单不能直接改为赠课，请先走退费 / 变更流程");
-        }
-        if (hasGrantedPackage(order.getId())) {
-            throw new BizException("课时已发放，不能改为赠课，请用课时调整");
+        boolean giftDirty = "GIFT".equals(order.getPricingMode());
+        if (giftDirty) {
+            // 历史脏数据修复只覆盖「还没定价 / 还没收款、课时也没发过」的单；
+            // 已 PAID、已发课时、已写台账的单不能被打回待审批
+            if (!List.of("PENDING_PRICING", "UNPAID").contains(order.getStatus())) {
+                throw new BizException("该订单当前状态为 " + order.getStatus()
+                        + "，不能转为赠课待审批；如确需赠送请改走课时调整或减免流程");
+            }
+            if (hasGrantedPackage(order.getId())) {
+                throw new BizException("课时已发放，不能改为赠课，请用课时调整");
+            }
+            if (nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0) {
+                throw new BizException("该订单已有实收，不能直接改为赠课，请先走退费流程");
+            }
+        } else {
+            if (nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0 || nz(order.getAmount()).compareTo(BigDecimal.ZERO) > 0) {
+                throw new BizException("已定价或已收款的订单不能直接改为赠课，请先走退费 / 变更流程");
+            }
+            if (hasGrantedPackage(order.getId())) {
+                throw new BizException("课时已发放，不能改为赠课，请用课时调整");
+            }
         }
         BigDecimal price = resolveStandardPrice(order, standardUnitPrice);
+        if (price.compareTo(BigDecimal.ZERO) <= 0) {
+            // 取不到课程标准价时必须人工填写，否则台账成本会是 0
+            throw new BizException(400, "请填写标准课时单价（课程标准价未配置时必填），赠课成本不能为 0");
+        }
         order.setPricingMode("GIFT");
         order.setStatus(STATUS_PENDING_GIFT);
         order.setStandardUnitPrice(price);
@@ -85,13 +108,23 @@ public class ZeroOrderService {
         order.setPricingNote(appendNote(order.getPricingNote(), remark, "申请变更为赠课，待审批"));
         orderMapper.updateById(order);
         freezePendingPackage(order);
+        ensureGiftTodo(order);
+        return result(order);
+    }
+
+    /**
+     * 赠课审批待办：PC 开单、转赠课与商城 0 元单共用，同一订单只保留一条
+     */
+    public void ensureGiftTodo(EduOrder order) {
+        if (order == null) {
+            return;
+        }
         Long bossId = bossId();
         todoService.createIfAbsent(order.getOrgId(), order.getCampusId(), TODO_TYPE,
                 "赠课待审批：" + order.getOrderNo(),
                 "订单 " + order.getOrderNo() + " 申请变更为赠课，审批通过后发放 "
                         + nz(order.getLessons()) + " 课时并按标准价记成本。",
                 "ORDER", order.getId(), bossId, LocalDateTime.now().plusDays(2));
-        return result(order);
     }
 
     /**
@@ -103,27 +136,48 @@ public class ZeroOrderService {
         if (!STATUS_PENDING_GIFT.equals(order.getStatus())) {
             throw new BizException("该订单不在赠课待审批状态");
         }
-        order.setGiftApprovedBy(UserContext.userId());
-        order.setGiftApprovedAt(LocalDateTime.now());
         if (!approved) {
+            // 驳回不是「通过」，不再写 giftApprovedBy/At，只把操作人与时间写进定价说明留痕
             order.setStatus("CANCELLED");
-            order.setPricingNote(appendNote(order.getPricingNote(), remark, "赠课审批驳回"));
+            order.setPricingNote(appendNote(order.getPricingNote(),
+                    (remark == null || remark.isBlank() ? "不符合赠课条件" : remark)
+                            + "（驳回人 " + UserContext.userId() + "，"
+                            + LocalDateTime.now().withNano(0) + "）", "赠课审批驳回"));
             orderMapper.updateById(order);
             closeGiftTodo(order);
             return result(order);
         }
         int lessons = nz(order.getLessons());
-        Student student = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
         BigDecimal price = order.getStandardUnitPrice() == null
                 ? resolveStandardPrice(order, null) : order.getStandardUnitPrice();
+        if (price.compareTo(BigDecimal.ZERO) <= 0) {
+            // 审批通过前必须有标准价，否则台账成本为 0，成本口径失真
+            throw new BizException(400, "赠课标准课时单价缺失，请先填写标准价再审批通过");
+        }
         BigDecimal cost = price.multiply(BigDecimal.valueOf(lessons)).setScale(2, RoundingMode.HALF_UP);
+        Student student = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
+        // 条件更新：并发重复审批只有一次能生效，避免二次发放课时
+        int updated = orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
+                .eq(EduOrder::getId, order.getId())
+                .eq(EduOrder::getOrgId, order.getOrgId())
+                .eq(EduOrder::getStatus, STATUS_PENDING_GIFT)
+                .set(EduOrder::getStatus, "PAID")
+                .set(EduOrder::getAmount, BigDecimal.ZERO)
+                .set(EduOrder::getDiscount, BigDecimal.ZERO)
+                .set(EduOrder::getPaid, BigDecimal.ZERO)
+                .set(EduOrder::getGiftCost, cost)
+                .set(EduOrder::getStandardUnitPrice, price)
+                .set(EduOrder::getGiftApprovedBy, UserContext.userId())
+                .set(EduOrder::getGiftApprovedAt, LocalDateTime.now())
+                .set(EduOrder::getPricingNote, appendNote(order.getPricingNote(), remark, "赠课审批通过")));
+        if (updated == 0) {
+            throw new BizException("该订单不在赠课待审批状态");
+        }
         order.setStatus("PAID");
-        order.setAmount(BigDecimal.ZERO);
-        order.setDiscount(BigDecimal.ZERO);
-        order.setPaid(BigDecimal.ZERO);
         order.setGiftCost(cost);
-        order.setPricingNote(appendNote(order.getPricingNote(), remark, "赠课审批通过"));
-        orderMapper.updateById(order);
+        order.setStandardUnitPrice(price);
+        order.setGiftApprovedBy(UserContext.userId());
+        order.setGiftApprovedAt(LocalDateTime.now());
         if (student != null && lessons > 0 && !hasGrantedPackage(order.getId())) {
             removePendingPackages(order.getId());
             enrollmentService.grantHours(order, student, lessons);
