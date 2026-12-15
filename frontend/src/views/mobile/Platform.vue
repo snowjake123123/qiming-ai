@@ -86,6 +86,21 @@
       </div>
     </template>
 
+    <Drawer :open="!!enterTarget" :title="'进入企业视角 · ' + (enterTarget?.name || '')" mobile @close="enterTarget = null">
+      <div class="stack">
+        <p class="small muted">本次进入会写入代登录审计记录，并通知该企业校长。</p>
+        <label class="field">
+          <span>进入事由（不少于 5 个字）</span>
+          <textarea v-model.trim="enterReason" class="input" rows="3" placeholder="如：协助排查 12 月退费对账差异"></textarea>
+        </label>
+        <div class="row">
+          <span class="spacer"></span>
+          <button class="btn" @click="enterTarget = null">取消</button>
+          <button class="btn btn-primary" :disabled="enterReason.length < 5" @click="confirmEnterOrg">确认进入</button>
+        </div>
+      </div>
+    </Drawer>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -95,6 +110,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import Toast from '../../components/Toast.vue'
+import Drawer from '../../components/Drawer.vue'
 
 const router = useRouter()
 const tabs = [
@@ -147,21 +163,29 @@ const loadAudit = async () => {
   }
 }
 
-// 代企业登录：先确认，再填事由（不少于 5 个字），后端写审计并通知该企业校长
-const enterOrg = async (org) => {
-  if (!window.confirm(`确认以平台管理员身份进入「${org.name}」？本次进入会写入代登录记录，并通知该企业校长。`)) return
-  const reason = window.prompt(`请填写进入「${org.name}」的事由（不少于 5 个字）`, '')
-  if (reason === null) return
-  if (reason.trim().length < 5) {
+// 代企业登录：先确认，再填事由（不少于 5 个字），后端写审计并通知该企业校长。
+// 事由改成页面内表单（移动端底部弹层），避免浏览器 prompt 在手机上不可用、也无法留痕
+const enterTarget = ref(null)
+const enterReason = ref('')
+
+const enterOrg = (org) => {
+  enterTarget.value = org
+  enterReason.value = ''
+}
+
+const confirmEnterOrg = async () => {
+  const org = enterTarget.value
+  if (!org || enterReason.value.length < 5) {
     notify('事由不少于 5 个字')
     return
   }
   try {
-    await api.switchOrgAccess(org.id, { reason: reason.trim() })
+    await api.switchOrgAccess(org.id, { reason: enterReason.value })
   } catch (e) {
     notify(e.message)
     return
   }
+  enterTarget.value = null
   localStorage.setItem('qm_active_org', String(org.id))
   notify(`已切换到 ${org.name}`)
   setTimeout(() => {

@@ -558,7 +558,18 @@ public class PayrollService {
         if (!STATUS_PAID.equals(origin.getStatus())) {
             throw new BizException("只有已发放的课酬可以冲正");
         }
-        int baseVersion = nz(origin.getVersion());
+        // 同一张已发放课酬只能冲正一次：原单保持 PAID，重复提交如果不拦会撞
+        // uk_payroll_version 唯一键抛数据库异常，这里先给明确提示
+        Long reversed = payrollMapper.selectCount(new LambdaQueryWrapper<EduTeacherPayroll>()
+                .eq(EduTeacherPayroll::getOrgId, orgId)
+                .eq(EduTeacherPayroll::getReversalOfId, origin.getId())
+                .eq(EduTeacherPayroll::getSupplement, 1)
+                .lt(EduTeacherPayroll::getAmount, BigDecimal.ZERO));
+        if (reversed != null && reversed > 0) {
+            throw new BizException(400, "该课酬已冲正，不能重复冲正；如需再次调整请对补发单操作");
+        }
+        // 版本号取该老师 + 月 + 课型的链上最大值，补发单已经占用的版本不能复用
+        int baseVersion = maxVersion(orgId, origin.getTeacherId(), origin.getPayMonth(), origin.getLessonType());
         LocalDateTime now = LocalDateTime.now();
         Long rootId = origin.getParentId() == null ? origin.getId() : origin.getParentId();
 

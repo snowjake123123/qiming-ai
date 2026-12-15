@@ -127,6 +127,22 @@
       </div>
     </Drawer>
 
+    <Drawer :open="!!closeTarget" :title="'关闭续费任务 · ' + (closeTarget?.studentName || '')" @close="closeTarget = null">
+      <div class="stack">
+        <label class="field">
+          <span>关闭原因</span>
+          <textarea v-model.trim="closeReason" class="input" rows="3"
+                    placeholder="如：家长已明确不再续费 / 已转班"></textarea>
+        </label>
+        <div class="row">
+          <span class="small muted">关闭后可在「已关闭」页签查看并重新打开</span>
+          <span class="spacer"></span>
+          <button class="btn" @click="closeTarget = null">取消</button>
+          <button class="btn btn-primary" :disabled="!closeReason" @click="confirmClose">确认关闭</button>
+        </div>
+      </div>
+    </Drawer>
+
     <Drawer :open="planOpen" title="AI 续费方案" @close="planOpen = false">
       <div v-if="planLoading" class="empty">正在生成…</div>
       <div v-else-if="plan" class="stack">
@@ -239,16 +255,24 @@ const markContacted = async (row) => {
   }
 }
 
-const closeTask = async (row) => {
-  const reason = window.prompt('请填写关闭续费任务的原因（如：家长已明确不再续费 / 已转班）')
-  if (reason == null) return
-  if (!reason.trim()) {
+// 关闭续费任务改成页面内表单：原因必填，便于留痕与自动化回归
+const closeTarget = ref(null)
+const closeReason = ref('')
+
+const closeTask = (row) => {
+  closeTarget.value = row
+  closeReason.value = ''
+}
+
+const confirmClose = async () => {
+  if (!closeTarget.value || !closeReason.value) {
     notify('请填写关闭原因')
     return
   }
   try {
-    await api.ignoreRenewal(row.id, reason.trim())
+    await api.ignoreRenewal(closeTarget.value.id, closeReason.value)
     notify('续费任务已关闭，可在「已关闭」页签查看')
+    closeTarget.value = null
     await load()
   } catch (e) {
     notify(e.message)

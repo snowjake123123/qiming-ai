@@ -213,6 +213,34 @@
       </div>
     </div>
 
+    <Drawer :open="dialogOpen" :title="dialogTitle" @close="closeDialog">
+      <div class="stack">
+        <label v-if="dialog.mode === 'reverse'" class="field">
+          <span>冲正原因</span>
+          <textarea v-model.trim="dialog.reason" class="input" rows="3"
+                    placeholder="如：课时 / 金额有误"></textarea>
+        </label>
+        <template v-else>
+          <label class="field">
+            <span>引用原结算月份</span>
+            <input v-model.trim="dialog.sourceMonth" class="input" placeholder="yyyy-MM" inputmode="numeric" />
+          </label>
+          <label class="field">
+            <span>本次补发差额（元，可为负数）</span>
+            <input v-model.trim="dialog.amount" class="input" placeholder="0" inputmode="decimal" />
+          </label>
+        </template>
+        <div class="row">
+          <span class="small muted">{{ dialogHint }}</span>
+          <span class="spacer"></span>
+          <button class="btn" @click="closeDialog">取消</button>
+          <button class="btn btn-primary" :disabled="!canSubmitDialog" @click="submitDialog">
+            {{ dialog.mode === 'reverse' ? '确认冲正' : '生成补发单' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -222,6 +250,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../../api'
 import { exportPayrollCsv, payrollApi } from '../../api/payroll'
 import Toast from '../../components/Toast.vue'
+import Drawer from '../../components/Drawer.vue'
 
 // 三种计费口径与后端口径一一对应
 const RULE_OPTIONS = [
@@ -416,34 +445,63 @@ const payRow = async (row) => {
   }
 }
 
-const reverseRow = async (row) => {
-  const reason = window.prompt('冲正原因', '课时 / 金额有误')
-  if (reason === null) return
-  try {
-    await payrollApi.reverse(row.id, reason)
-    notify('已生成冲正单与补发单，请核对补发金额后重新确认')
-    await loadList()
-  } catch (e) {
-    notify(e.message)
-  }
+// 冲正 / 跨月补发统一走页面内表单：字段必填校验在按钮上禁用提交，便于留痕与自动化回归
+const dialog = reactive({ mode: '', row: null, reason: '', sourceMonth: '', amount: '0' })
+const dialogOpen = computed(() => !!dialog.mode)
+const dialogTitle = computed(() => (dialog.mode === 'reverse'
+  ? `冲正课酬 · ${dialog.row?.teacherName || ''} ${dialog.row?.month || ''}`
+  : `跨月补发 · ${dialog.row?.teacherName || ''}`))
+const dialogHint = computed(() => (dialog.mode === 'reverse'
+  ? '冲正会生成负数冲正单与待确认补发单，原单保持已发放'
+  : `补发单生成在 ${month.value}，需引用其他结算月份`))
+const canSubmitDialog = computed(() => {
+  if (dialog.mode === 'reverse') return !!dialog.reason
+  if (!/^\d{4}-\d{2}$/.test(dialog.sourceMonth)) return false
+  if (dialog.sourceMonth === month.value) return false
+  return dialog.amount !== '' && Number.isFinite(Number(dialog.amount))
+})
+
+const closeDialog = () => {
+  dialog.mode = ''
+  dialog.row = null
+  dialog.reason = ''
+  dialog.sourceMonth = ''
+  dialog.amount = '0'
+}
+
+const reverseRow = (row) => {
+  dialog.mode = 'reverse'
+  dialog.row = row
+  dialog.reason = '课时 / 金额有误'
 }
 
 // 跨月改课时：在发现月生成补发单，sourceMonth 引用原结算月份
-const supplementRow = async (row) => {
-  const sourceMonth = window.prompt('引用原结算月份（yyyy-MM）', row.month)
-  if (sourceMonth === null) return
-  const amount = window.prompt('本次补发差额（元，可为负数）', '0')
-  if (amount === null) return
+const supplementRow = (row) => {
+  dialog.mode = 'supplement'
+  dialog.row = row
+  dialog.sourceMonth = row.month || ''
+  dialog.amount = '0'
+}
+
+const submitDialog = async () => {
+  if (!canSubmitDialog.value) return
+  const row = dialog.row
   try {
-    await payrollApi.supplement({
-      teacherId: row.teacherId,
-      month: month.value,
-      sourceMonth,
-      lessonType: row.lessonType,
-      amount: Number(amount),
-      remark: `跨月补发，引用原月 ${sourceMonth}`
-    })
-    notify('补发单已生成，请核对后提交复核')
+    if (dialog.mode === 'reverse') {
+      await payrollApi.reverse(row.id, dialog.reason)
+      notify('已生成冲正单与补发单，请核对补发金额后重新确认')
+    } else {
+      await payrollApi.supplement({
+        teacherId: row.teacherId,
+        month: month.value,
+        sourceMonth: dialog.sourceMonth,
+        lessonType: row.lessonType,
+        amount: Number(dialog.amount),
+        remark: `跨月补发，引用原月 ${dialog.sourceMonth}`
+      })
+      notify('补发单已生成，请核对后提交复核')
+    }
+    closeDialog()
     await loadList()
   } catch (e) {
     notify(e.message)

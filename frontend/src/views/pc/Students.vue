@@ -4,13 +4,18 @@
       <div>
         <div class="page-title">学员档案</div>
         <div class="page-sub">
-          共 {{ visibleItems.length }} 名学员（在读 {{ activeCount }}<template v-if="lostCount > 0">，含流失 {{ lostCount }} 人</template>）
+          共 {{ visibleItems.length }} 名学员<template v-if="statusFilter === 'LOST'">（已流失 {{ lostCount }} 人）</template><template v-else>（在读 {{ activeCount }}<template v-if="lostCount > 0">，含流失 {{ lostCount }} 人</template>）</template>
         </div>
       </div>
       <div class="page-actions">
         <select v-model="classId" class="select" style="width: 150px" @change="load">
           <option value="">全部班级</option>
           <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+        <select v-model="statusFilter" class="select" style="width: 150px">
+          <option value="">全部状态（含流失）</option>
+          <option value="ACTIVE">只看在读</option>
+          <option value="LOST">只看已流失</option>
         </select>
         <button class="btn btn-sm" :class="{ 'btn-pine': unassignedOnly }"
                 @click="unassignedOnly = !unassignedOnly; load()">
@@ -487,10 +492,14 @@ const classId = ref('')
 const unassignedOnly = ref(false)
 // 微信绑定筛选：BOUND 已绑定 / UNBOUND 未绑定，前端按列表返回的 bound 字段过滤
 const bindFilter = ref('')
+// 流失筛选：默认仍展示全部（页头标注含流失人数），可一键只看在读或只看已流失
+const statusFilter = ref('')
 const visibleItems = computed(() => {
-  if (bindFilter.value === 'BOUND') return items.value.filter((s) => s.bound)
-  if (bindFilter.value === 'UNBOUND') return items.value.filter((s) => !s.bound)
-  return items.value
+  let list = items.value
+  if (statusFilter.value) list = list.filter((s) => s.status === statusFilter.value)
+  if (bindFilter.value === 'BOUND') return list.filter((s) => s.bound)
+  if (bindFilter.value === 'UNBOUND') return list.filter((s) => !s.bound)
+  return list
 })
 // 列表包含已流失学员，页头必须区分「全部学员」与「在读」：
 // 在读只统计 ACTIVE，LOST 等状态不再混进在读人数
