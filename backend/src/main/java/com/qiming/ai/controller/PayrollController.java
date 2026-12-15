@@ -105,6 +105,54 @@ public class PayrollController {
     }
 
     /**
+     * 教师本人工资条：只返回本人 CONFIRMED / PAID，家长调用直接拒绝
+     */
+    @GetMapping("/me")
+    public Result<Map<String, Object>> me(@RequestParam(required = false) String month) {
+        String role = UserContext.get().role();
+        if ("PARENT".equals(role)) {
+            throw new BizException(403, "家长不可查看工资条");
+        }
+        return Result.ok(payrollService.myPayslips(UserContext.orgId(), UserContext.userId(), month));
+    }
+
+    /**
+     * 确认发放：CONFIRMED → PAID
+     */
+    @PostMapping("/{id}/pay")
+    public Result<Map<String, Object>> pay(@PathVariable Long id) {
+        requireManager();
+        return Result.ok(payrollService.pay(UserContext.orgId(), UserContext.userId(), id));
+    }
+
+    /**
+     * 已发放课酬冲正 + 补发：生成负数冲正单和一张待确认补发单
+     */
+    @PostMapping("/{id}/reverse")
+    public Result<Map<String, Object>> reverse(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        requireManager();
+        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        return Result.ok(payrollService.reverse(UserContext.orgId(), UserContext.userId(), id, reason));
+    }
+
+    /**
+     * 跨月补发：在发现月生成补发单，sourceMonth 引用原结算月份
+     */
+    @PostMapping("/supplement")
+    public Result<Map<String, Object>> supplement(@RequestBody Map<String, Object> body) {
+        requireManager();
+        Long teacherId = body.get("teacherId") == null ? null : Long.valueOf(String.valueOf(body.get("teacherId")));
+        java.math.BigDecimal amount = body.get("amount") == null ? null
+                : new java.math.BigDecimal(String.valueOf(body.get("amount")));
+        String lessonType = body.get("lessonType") == null ? null : String.valueOf(body.get("lessonType"));
+        String remark = body.get("remark") == null ? null : String.valueOf(body.get("remark"));
+        return Result.ok(payrollService.supplement(UserContext.orgId(), UserContext.userId(), teacherId,
+                body.get("month") == null ? null : String.valueOf(body.get("month")),
+                body.get("sourceMonth") == null ? null : String.valueOf(body.get("sourceMonth")),
+                lessonType, amount, remark));
+    }
+
+    /**
      * 导出当月课酬 CSV：UTF-8 BOM + 中文表头 + 合计行，Excel 可直接打开
      */
     @GetMapping("/export")

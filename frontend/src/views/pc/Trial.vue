@@ -21,6 +21,7 @@
       <button :class="{ on: status === 'DONE' }" @click="switchStatus('DONE')">已试听</button>
       <button :class="{ on: status === 'CONVERTED' }" @click="switchStatus('CONVERTED')">已转化</button>
       <button :class="{ on: status === 'CANCELED' }" @click="switchStatus('CANCELED')">已取消</button>
+      <button :class="{ on: status === 'NO_SHOW' }" @click="switchStatus('NO_SHOW')">已爽约</button>
     </div>
 
     <div class="card pad-sm">
@@ -49,6 +50,7 @@
             <button class="btn btn-sm btn-ghost" @click="openEdit(item)">编辑</button>
             <template v-if="item.status === 'BOOKED' || item.status === 'DONE'">
               <button class="btn btn-sm" @click="openDone(item)">记录反馈</button>
+              <button v-if="item.status === 'BOOKED'" class="btn btn-sm btn-ghost" @click="markNoShow(item)">标记爽约</button>
               <button class="btn btn-sm btn-primary" :disabled="converting === item.id" @click="openConvert(item)">
                 {{ converting === item.id ? '转化中…' : '转学员' }}
               </button>
@@ -375,8 +377,12 @@ const notify = (text) => {
   toast.value = text
   setTimeout(() => (toast.value = ''), 2400)
 }
-const label = (s) => ({ BOOKED: '待试听', DONE: '已试听', CONVERTED: '已转化', CANCELED: '已取消' }[s] || s)
-const tone = (s) => ({ BOOKED: 'tag-jade', DONE: 'tag-amber', CONVERTED: 'tag-plain', CANCELED: 'tag-plain' }[s] || 'tag-plain')
+const label = (s) => ({
+  BOOKED: '待试听', DONE: '已试听', CONVERTED: '已转化', CANCELED: '已取消', NO_SHOW: '已爽约'
+}[s] || s)
+const tone = (s) => ({
+  BOOKED: 'tag-jade', DONE: 'tag-amber', CONVERTED: 'tag-plain', CANCELED: 'tag-plain', NO_SHOW: 'tag-cinnabar'
+}[s] || 'tag-plain')
 const roomName = (id) => (rooms.value.find((r) => r.id === id) || {}).name || '未指定'
 
 // 返回是否加载成功，供刷新按钮判断是否提示「已刷新」
@@ -474,6 +480,21 @@ const submitEdit = async () => {
     })
     notify('试听信息已更新')
     editOpen.value = false
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 爽约：家长 / 孩子未到店，标记后线索跟进任务回到当天重新邀约
+const markNoShow = async (item) => {
+  if (!window.confirm(`确认将 ${item.childName} 的试听标记为爽约？标记后仍可改期重新邀约。`)) return
+  saving.value = true
+  try {
+    await api.updateTrial(item.id, { status: 'NO_SHOW' })
+    notify('已标记爽约，请当天重新邀约')
     await load()
   } catch (e) {
     notify(e.message)

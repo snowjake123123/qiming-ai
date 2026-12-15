@@ -364,6 +364,7 @@ public class ImportController {
                         long current = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                                 .eq(Student::getOrgId, UserContext.orgId())
                                 .eq(Student::getClassId, clazz.getId())
+                                .eq(Student::getStatus, "ACTIVE")
                                 .ne(!isNew && student.getId() != null, Student::getId, student.getId()));
                         if (current >= clazz.getCapacity()) {
                             throw new BizException("班级「" + clazz.getName() + "」已满（满班 "
@@ -544,7 +545,9 @@ public class ImportController {
         }
         long count = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                 .eq(Student::getClassId, classId)
-                .eq(Student::getOrgId, UserContext.orgId()));
+                .eq(Student::getOrgId, UserContext.orgId())
+                // 班级人数只计在读学员
+                .eq(Student::getStatus, "ACTIVE"));
         clazz.setStudentCount((int) count);
         classMapper.updateById(clazz);
     }

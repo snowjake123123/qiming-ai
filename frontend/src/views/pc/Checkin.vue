@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">打卡纠音</div>
-        <div class="page-sub">{{ date }} · {{ items.length }} 条打卡，{{ pendingCount }} 条待确认</div>
+        <div class="page-sub">{{ filter === 'PENDING' ? '全部日期待确认打卡' : date }} · {{ items.length }} 条打卡，{{ pendingCount }} 条待确认</div>
       </div>
       <div class="page-actions">
         <input v-model="date" type="date" class="input" style="width: 160px" @change="load" />
@@ -38,7 +38,7 @@
           <div class="avatar" :style="{ background: item.avatarColor || 'var(--pine)' }">{{ item.studentName.slice(0, 1) }}</div>
           <div style="flex: 1; min-width: 0">
             <b style="font-size: 14.5px">{{ item.studentName }}</b>
-            <div class="small muted">{{ item.className }} · {{ typeName(item.type) }}</div>
+            <div class="small muted">{{ item.className }} · {{ item.checkinDate || '—' }} · {{ typeName(item.type) }}</div>
           </div>
           <div class="score-ring" :style="ringStyle(item)">
             <span class="mono">{{ item.score == null ? '--' : item.score }}</span>
@@ -162,7 +162,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../../api'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
@@ -235,7 +235,11 @@ const ringStyle = (item) => {
 const load = async () => {
   selected.value = []
   try {
-    items.value = await api.checkins({ date: date.value })
+    // 待确认与移动端「待点评」共用同一个数据源：pendingOnly 跨日期取全部待确认记录；
+    // 全部视图仍按所选日期取当天打卡，避免 PC 当天 0 条时误以为没有待点评
+    items.value = filter.value === 'PENDING'
+      ? await api.checkins({ pendingOnly: true })
+      : await api.checkins({ date: date.value })
     items.value.forEach((item) => {
       scoreDraft[item.id] = item.score
     })
@@ -481,6 +485,7 @@ const submit = async () => {
 }
 
 onMounted(load)
+watch(filter, load)
 onUnmounted(releaseStream)
 </script>
 

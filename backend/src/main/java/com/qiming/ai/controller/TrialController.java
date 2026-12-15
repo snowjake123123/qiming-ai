@@ -261,7 +261,7 @@ public class TrialController {
         boolean finished = false;
         if (request.status() != null && !request.status().isBlank()) {
             String status = request.status().trim().toUpperCase();
-            if (!List.of("BOOKED", "DONE", "CANCELED").contains(status)) {
+            if (!List.of("BOOKED", "DONE", "CANCELED", "NO_SHOW").contains(status)) {
                 throw new BizException("试听状态不合法");
             }
             trial.setStatus(status);
@@ -325,6 +325,10 @@ public class TrialController {
                 } else if ("CANCELED".equals(trial.getStatus()) && !"CANCELED".equals(oldStatus)) {
                     followupService.onTrialCanceled(lead);
                     changed = true;
+                } else if ("NO_SHOW".equals(trial.getStatus()) && !"NO_SHOW".equals(oldStatus)) {
+                    // 爽约与取消一样需要当天重新邀约，避免线索跟进任务继续挂着逾期
+                    followupService.onTrialCanceled(lead);
+                    changed = true;
                 } else if (!"CANCELED".equals(trial.getStatus()) && scheduleChanged) {
                     followupService.onTrialBooked(lead, trial.getTrialDate());
                     changed = true;
@@ -378,7 +382,8 @@ public class TrialController {
             if (clazz.getCapacity() != null && clazz.getCapacity() > 0) {
                 long inClass = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                         .eq(Student::getOrgId, UserContext.orgId())
-                        .eq(Student::getClassId, clazz.getId()));
+                        .eq(Student::getClassId, clazz.getId())
+                        .eq(Student::getStatus, "ACTIVE"));
                 if (inClass >= clazz.getCapacity()) {
                     throw new BizException("班级已满（" + inClass + "/" + clazz.getCapacity()
                             + "），请选择其他班级或先调整班级容量");
@@ -484,7 +489,9 @@ public class TrialController {
         }
         long count = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                 .eq(Student::getClassId, classId)
-                .eq(Student::getOrgId, UserContext.orgId()));
+                .eq(Student::getOrgId, UserContext.orgId())
+                // 班级人数只计在读学员，避免把流失学员算进班额
+                .eq(Student::getStatus, "ACTIVE"));
         clazz.setStudentCount((int) count);
         classMapper.updateById(clazz);
     }

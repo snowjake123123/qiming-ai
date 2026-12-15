@@ -79,7 +79,7 @@ const mainValue = computed(() => {
   return `${data.value.summary?.avgFillRate ?? 0}%`
 })
 const mainLabel = computed(() => ({
-  campus: '营收合计（元）', channel: '整体投入产出比', teacher: '完成课次', fill: '平均满班率',
+  campus: '净营收（毛实收 − 退费）', channel: '整体投入产出比', teacher: '完成课次', fill: '平均满班率',
   assess: '测评完成率（已完成 / 已下发）'
 }[tab.value]))
 
@@ -89,7 +89,9 @@ const subStats = computed(() => {
     return [
       { label: '在读', value: s.students ?? 0 },
       { label: '线索', value: s.newLeads ?? 0 },
-      { label: '试听', value: s.trials ?? 0 }
+      { label: '试听', value: s.trials ?? 0 },
+      { label: '毛实收', value: s.grossReceived ?? 0 },
+      { label: '退费', value: s.refunded ?? 0 }
     ]
   }
   if (tab.value === 'channel') {

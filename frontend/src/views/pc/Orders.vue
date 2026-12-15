@@ -105,8 +105,14 @@
               <td>
                 <div class="row" style="gap: 4px">
                   <button class="btn btn-sm btn-ghost" @click="openDetail(o)">详情</button>
-                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || Number(o.netAmount) === 0)"
+                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || o.status === 'PENDING_PRICING' || Number(o.netAmount) === 0)"
                           class="btn btn-sm btn-ghost" @click="openEdit(o)">补录</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_PRICING'"
+                          class="btn btn-sm btn-ghost" @click="applyGift(o)">转赠课</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_PRICING'"
+                          class="btn btn-sm btn-ghost" @click="waiveOrder(o)">减免</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm btn-primary" @click="reviewGift(o, true)">通过赠课</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm btn-ghost" @click="reviewGift(o, false)">驳回</button>
                   <button v-if="canCreateOrder && ['UNPAID', 'PARTIAL'].includes(o.status)" class="btn btn-sm" @click="openPay(o)">收款</button>
                   <button v-if="canCreateOrder && o.status === 'UNPAID' && Number(o.paid) === 0"
                           class="btn btn-sm btn-ghost" @click="cancelEnroll(o)">取消报名</button>
@@ -129,6 +135,9 @@
           <div class="m-label">已退金额</div>
           <div class="m-value">￥{{ money(refundSummary.doneAmount) }}</div>
           <div class="m-hint muted">{{ refundSummary.doneCount || 0 }} 笔已退款</div>
+          <div v-if="refundSummary.pendingBackfillCount" class="m-hint" style="color: var(--cinnabar)">
+            待回填 ￥{{ money(refundSummary.pendingBackfillAmount) }}（{{ refundSummary.pendingBackfillCount }} 笔），回填前不可日结
+          </div>
         </div>
         <div class="metric">
           <div class="m-label">待审批</div>
@@ -181,11 +190,15 @@
                 <td class="mono">{{ r.status === 'DONE' ? '￥' + money(r.approvedAmount) : '-' }}</td>
                 <td class="mono">{{ r.lessons || '-' }}</td>
                 <td><span class="tag" :class="refundTone(r.status)">{{ refundLabel(r.status) }}</span></td>
-                <td class="small">{{ r.refundMethod ? methodLabel(r.refundMethod) : '-' }}</td>
+                <td class="small">
+                  {{ r.refundMethod ? methodLabel(r.refundMethod) : '-' }}
+                  <span v-if="r.backfillPending" class="tag tag-cinnabar" style="margin-left: 4px">待回填</span>
+                </td>
                 <td class="small muted">{{ r.refundNo || '-' }}</td>
                 <td class="small muted">{{ r.applicantName || '-' }} / {{ r.reviewerName || '-' }}</td>
                 <td>
                   <button class="btn btn-sm btn-ghost" @click="openRefundDetail(r)">详情</button>
+                  <button v-if="canCreateOrder && r.backfillPending" class="btn btn-sm" @click="backfillRefundRow(r)">回填</button>
                   <button v-if="canCreateOrder && r.status === 'PENDING'" class="btn btn-sm btn-primary" @click="openReview(r)">审批</button>
                 </td>
               </tr>
@@ -673,6 +686,10 @@
                 </div>
               </div>
               <button class="btn btn-sm btn-ghost" @click="viewContract(c)">查看 / 打印</button>
+              <button v-if="canCreateOrder && c.status === 'DRAFT'" class="btn btn-sm btn-primary"
+                      :disabled="saving" @click="submitContract(c)">提交签署</button>
+              <button v-if="canCreateOrder && c.status !== 'VOID' && c.status !== 'DRAFT'" class="btn btn-sm"
+                      :disabled="saving" @click="resignContract(c)">重签</button>
               <button v-if="canCreateOrder && c.status !== 'VOID'" class="btn btn-sm"
                       :disabled="saving" @click="voidContract(c)">作废</button>
             </div>
@@ -918,6 +935,36 @@ const viewContract = async (contract) => {
   }
 }
 
+// 草稿提交后家长才能签：DRAFT → PENDING_SIGN
+const submitContract = async (contract) => {
+  saving.value = true
+  try {
+    await contractApi.submit(contract.id)
+    await loadContracts(detailOrder.value.id)
+    notify('已提交签署，家长端可以签了')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 重签：旧版自动 VOID，生成新版 v+1，版本链保留
+const resignContract = async (contract) => {
+  const reason = window.prompt('重签原因', '合同内容变更')
+  if (reason === null) return
+  saving.value = true
+  try {
+    await contractApi.resign(contract.id, reason)
+    await loadContracts(detailOrder.value.id)
+    notify('已生成新版本合同，旧版已作废留痕')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
 // 作废合同：退费或重签时使用；作废后可重新生成一份新的待签合同
 const voidContract = async (contract) => {
   if (!window.confirm(`确定作废「${contract.title}」？作废后可重新生成合同给家长签署`)) return
@@ -1055,13 +1102,14 @@ const filteredStudents = computed(() => {
   return students.value.filter((s) => `${s.name} ${s.parentName || ''}`.toLowerCase().includes(kw))
 })
 
-// 报名单待补录：未收清的正价单 + 0 元报名单（0 元也要能补录正式金额）；
-// 已取消 / 已退费的单不再要求补录，也不计入角标
-const enrollPending = computed(() => orders.value.filter((o) => {
-  if (o.type !== 'ENROLL') return false
-  if (['CANCELLED', 'REFUNDED'].includes(o.status)) return false
-  return Number(o.unpaid) > 0 || Number(o.netAmount) === 0
-}))
+// 报名单待补录：只含「未定价且状态待补录」的 0 元报名单。
+// 已收清 / 已退费 / 已取消 / 已正常定价但欠费的订单都不属于待补录，避免把
+// 3600 元转化单和已收清 0 元单混进来
+const enrollPending = computed(() => orders.value.filter((o) => (
+  o.type === 'ENROLL'
+  && o.pricingMode === 'PENDING_PRICING'
+  && o.status === 'PENDING_PRICING'
+)))
 const displayOrders = computed(() => (enrollOnly.value ? enrollPending.value : orders.value))
 
 const notify = (text) => {
@@ -1072,10 +1120,12 @@ const notify = (text) => {
 const money = (value) => Number(value || 0).toFixed(2)
 const typeLabel = (t) => ({ ENROLL: '报名', RENEW: '续费', RETAIL: '零售' }[t] || t)
 const statusLabel = (s) => ({
-  UNPAID: '未收款', PARTIAL: '部分收款', PAID: '已收清', REFUNDED: '已退费', CANCELLED: '已取消'
+  UNPAID: '未收款', PARTIAL: '部分收款', PAID: '已收清', REFUNDED: '已退费', CANCELLED: '已取消',
+  PENDING_PRICING: '待补录', PENDING_GIFT: '赠课待审批'
 }[s] || s)
 const statusTone = (s) => ({
-  UNPAID: 'tag-cinnabar', PARTIAL: 'tag-amber', PAID: 'tag-jade', REFUNDED: 'tag-plain', CANCELLED: 'tag-plain'
+  UNPAID: 'tag-cinnabar', PARTIAL: 'tag-amber', PAID: 'tag-jade', REFUNDED: 'tag-plain', CANCELLED: 'tag-plain',
+  PENDING_PRICING: 'tag-amber', PENDING_GIFT: 'tag-amber'
 }[s] || 'tag-plain')
 
 // 返回是否加载成功，供查询按钮判断是否提示「已刷新」
@@ -1228,6 +1278,47 @@ const openEdit = (order) => {
   editOpen.value = true
 }
 
+// 0 元单三分类：补录 / 转赠课审批 / 全额减免，禁止直接改金额为 0
+const applyGift = async (order) => {
+  const price = window.prompt('赠课按标准价记成本，请输入标准课时单价（留空按课程标准价）', order.standardUnitPrice || '')
+  if (price === null) return
+  try {
+    await api.applyGift(order.id, { standardUnitPrice: price === '' ? null : Number(price), remark: '转为赠课' })
+    notify('已提交赠课审批')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const reviewGift = async (order, approved) => {
+  const remark = window.prompt(approved ? '通过赠课审批（可填备注）' : '驳回原因', approved ? '' : '不符合赠课条件')
+  if (remark === null) return
+  try {
+    await api.reviewGift(order.id, { approved, remark })
+    notify(approved ? '赠课已通过，课时已发放' : '已驳回赠课申请')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const waiveOrder = async (order) => {
+  const amount = window.prompt('转为全额减免，请输入原价（减免额 = 原价）', order.amount || '')
+  if (amount === null) return
+  if (!Number(amount)) {
+    notify('请填写大于 0 的原价')
+    return
+  }
+  try {
+    await api.waiveOrder(order.id, { amount: Number(amount), remark: '转为全额减免' })
+    notify('已转为全额减免，课时已发放')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
 const submitEdit = async () => {
   saving.value = true
   try {
@@ -1346,6 +1437,29 @@ const submitRefund = async () => {
 }
 
 const methodLabel = (m) => (payMethods.find((x) => x.value === m) || {}).label || m
+
+// 历史退费单缺退款方式 / 凭证号：财务在这里回填后才允许日结
+const backfillRefundRow = async (row) => {
+  const method = window.prompt('退款方式：WECHAT / ALIPAY / CASH / CARD / TRANSFER', row.refundMethod || 'WECHAT')
+  if (method == null) return
+  const normalized = method.trim().toUpperCase()
+  if (!['WECHAT', 'ALIPAY', 'CASH', 'CARD', 'TRANSFER'].includes(normalized)) {
+    notify('退款方式不合法')
+    return
+  }
+  const refundNo = normalized === 'CASH' ? '' : window.prompt('请输入退款凭证号 / 流水号', row.refundNo || '')
+  if (normalized !== 'CASH' && !refundNo) {
+    notify('电子渠道必须填写退款凭证号')
+    return
+  }
+  try {
+    await api.backfillRefund(row.id, { refundMethod: normalized, refundNo })
+    notify('退款信息已回填')
+    await loadRefunds()
+  } catch (e) {
+    notify(e.message)
+  }
+}
 const refundLabel = (s) => ({ PENDING: '待审批', DONE: '已退款', REJECTED: '已驳回' }[s] || s)
 const refundTone = (s) => ({ PENDING: 'tag-amber', DONE: 'tag-jade', REJECTED: 'tag-plain' }[s] || 'tag-plain')
 

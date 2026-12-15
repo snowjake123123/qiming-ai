@@ -1021,7 +1021,9 @@ public class ShopService {
     private void refreshClassCount(EduClass clazz, Long orgId) {
         long count = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                 .eq(Student::getOrgId, orgId)
-                .eq(Student::getClassId, clazz.getId()));
+                .eq(Student::getClassId, clazz.getId())
+                // 班级人数只计在读学员，流失 / 退班学员不占名额
+                .eq(Student::getStatus, "ACTIVE"));
         clazz.setStudentCount((int) count);
         classMapper.updateById(clazz);
     }

@@ -87,20 +87,63 @@ public class ContractController {
     }
 
     /**
-     * 作废合同：未签署合同可手动作废；已签署合同禁止删除，
-     * 只能通过整单退费或重签由系统自动作废，保留版本与审计痕迹（P0）。
+     * 提交签署：DRAFT → PENDING_SIGN
+     */
+    @PostMapping("/{id}/submit")
+    public Result<Map<String, Object>> submit(@PathVariable Long id) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        return Result.ok(contractService.submit(id));
+    }
+
+    /**
+     * 重签：旧版 VOID + 新版 v+1，parentContractId 串版本链
+     */
+    @PostMapping("/{id}/resign")
+    public Result<Map<String, Object>> resign(@PathVariable Long id,
+                                              @RequestBody(required = false) Map<String, Object> body) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        return Result.ok(contractService.resign(id, reason));
+    }
+
+    /**
+     * 作废：保留合同与审计字段，不物理删除
+     */
+    @PostMapping("/{id}/void")
+    public Result<Map<String, Object>> voidPost(@PathVariable Long id) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        return Result.ok(contractService.voidContract(id));
+    }
+
+    /**
+     * 生成补充协议：部分退费 / 转班 / 改课包时主合同保持不动
+     */
+    @PostMapping("/supplement")
+    public Result<Map<String, Object>> supplement(@RequestParam Long orderId,
+                                                  @RequestBody(required = false) Map<String, Object> body) {
+        requireSchoolSide();
+        requireOrderAccess(orderId);
+        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        return Result.ok(contractService.createSupplement(orderId, reason));
+    }
+
+    /**
+     * 物理删除：仅草稿允许；其它状态返回 403，请使用作废保留审计
      */
     @DeleteMapping("/{id}")
-    public Result<Map<String, Object>> voidContract(@PathVariable Long id) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可作废合同");
-        }
+    public Result<Map<String, Object>> delete(@PathVariable Long id) {
+        requireSchoolSide();
         requireContractAccess(id);
-        EduContract contract = contractMapper.selectById(id);
-        if (contract != null && ContractService.STATUS_SIGNED.equals(contract.getStatus())) {
-            throw new BizException(403, "已签署合同不能删除，请通过退费或重签自动作废");
+        return Result.ok(contractService.deleteDraft(id));
+    }
+
+    private void requireSchoolSide() {
+        if (scopeService.isParent()) {
+            throw new BizException(403, "合同由校区管理，家长只负责签署");
         }
-        return Result.ok(contractService.voidContract(id));
     }
 
     private void requireOrderAccess(Long orderId) {

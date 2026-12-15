@@ -49,8 +49,11 @@ public class AcademicController {
     private final RenewalMapper renewalMapper;
     private final HourPackageMapper packageMapper;
     private final EduRefundMapper refundMapper;
+    private final EduGiftLedgerMapper giftLedgerMapper;
     private final TrialMapper trialMapper;
     private final EnrollmentService enrollmentService;
+    private final com.qiming.ai.service.ZeroOrderService zeroOrderService;
+    private final com.qiming.ai.service.ContractService contractService;
     private final PromotionService promotionService;
     private final ApprovalCenterService approvalCenterService;
     private final com.qiming.ai.service.MakeupService makeupService;
@@ -241,6 +244,11 @@ public class AcademicController {
             item.put("payMethod", order.getPayMethod());
             item.put("status", order.getStatus());
             item.put("pricingMode", order.getPricingMode());
+            item.put("giftApprovedBy", order.getGiftApprovedBy());
+            item.put("giftApprovedAt", order.getGiftApprovedAt());
+            item.put("standardUnitPrice", order.getStandardUnitPrice());
+            item.put("giftCost", order.getGiftCost());
+            item.put("pricingNote", order.getPricingNote());
             item.put("remark", order.getRemark());
             item.put("paidAt", order.getPaidAt());
             item.put("createdAt", order.getCreatedAt());
@@ -557,6 +565,20 @@ public class AcademicController {
                 request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark()));
     }
 
+    public record RefundBackfillRequest(String refundMethod, String refundNo) {
+    }
+
+    /**
+     * 退费台账回填：历史已完成但退款方式 / 凭证号缺失的退费单，
+     * 补齐后才能参与日结，回填动作走审批中心服务统一校验。
+     */
+    @PutMapping("/refunds/{id}/backfill")
+    public Result<Map<String, Object>> backfillRefund(@PathVariable Long id,
+                                                      @RequestBody RefundBackfillRequest request) {
+        requireManager("回填退费信息");
+        return Result.ok(approvalCenterService.backfillRefund(id, request.refundMethod(), request.refundNo()));
+    }
+
     /**
      * 退费台账：按时间与状态查询，含退款笔数、金额与收款方式汇总
      */
@@ -602,13 +624,26 @@ public class AcademicController {
 
         BigDecimal doneAmount = BigDecimal.ZERO;
         BigDecimal pendingAmount = BigDecimal.ZERO;
+        // 已退款但缺退款方式 / 凭证号的金额单列「待回填」，未回填前不允许进入日结
+        BigDecimal pendingBackfillAmount = BigDecimal.ZERO;
+        int pendingBackfillCount = 0;
         Map<String, BigDecimal> byMethod = new LinkedHashMap<>();
         int doneCount = 0;
         List<Map<String, Object>> items = new ArrayList<>();
         for (EduRefund r : records) {
+            boolean backfillPending = "DONE".equals(r.getStatus()) && (
+                    r.getRefundMethod() == null || r.getRefundMethod().isBlank()
+                            || "-".equals(r.getRefundMethod().trim())
+                            || (!"CASH".equalsIgnoreCase(r.getRefundMethod())
+                            && (r.getRefundNo() == null || r.getRefundNo().isBlank()
+                            || "-".equals(r.getRefundNo().trim()))));
             if ("DONE".equals(r.getStatus())) {
                 doneCount++;
                 doneAmount = doneAmount.add(nzMoney(r.getAmount()));
+                if (backfillPending) {
+                    pendingBackfillCount++;
+                    pendingBackfillAmount = pendingBackfillAmount.add(nzMoney(r.getAmount()));
+                }
                 String method = r.getRefundMethod() == null || r.getRefundMethod().isBlank()
                         ? "未登记" : r.getRefundMethod();
                 byMethod.merge(method, nzMoney(r.getAmount()), BigDecimal::add);
@@ -629,6 +664,7 @@ public class AcademicController {
             item.put("status", r.getStatus());
             item.put("refundMethod", r.getRefundMethod());
             item.put("refundNo", r.getRefundNo());
+            item.put("backfillPending", backfillPending);
             item.put("applicantName", users.getOrDefault(r.getApplicantId(), ""));
             item.put("reviewerName", r.getReviewerId() == null ? "" : users.getOrDefault(r.getReviewerId(), ""));
             item.put("reviewRemark", r.getReviewRemark());
@@ -641,6 +677,10 @@ public class AcademicController {
         summary.put("doneCount", doneCount);
         summary.put("doneAmount", doneAmount.setScale(2, RoundingMode.HALF_UP));
         summary.put("pendingAmount", pendingAmount.setScale(2, RoundingMode.HALF_UP));
+        summary.put("pendingBackfillCount", pendingBackfillCount);
+        summary.put("pendingBackfillAmount", pendingBackfillAmount.setScale(2, RoundingMode.HALF_UP));
+        // 有待回填的退费流水时禁止日结，前端据此禁用日结 / 导出按钮
+        summary.put("settleable", pendingBackfillCount == 0);
         summary.put("byMethod", byMethod);
         int fromIndex = (int) Math.min((long) (page - 1) * size, items.size());
         int toIndex = (int) Math.min(fromIndex + size, items.size());
@@ -842,9 +882,10 @@ public class AcademicController {
         if (net.compareTo(nzMoney(order.getPaid())) < 0) {
             throw new BizException("应收金额不能小于已收金额");
         }
-        order.setAmount(amount);
-        order.setDiscount(discount);
-        order.setLessons(lessons);
+        BigDecimal oldNet = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
+        boolean wasPriced = oldNet.compareTo(BigDecimal.ZERO) > 0 || nzMoney(order.getPaid()).compareTo(BigDecimal.ZERO) > 0;
+        Long oldCourseId = order.getCourseId();
+        int oldLessons = nz(order.getLessons());
         if (request.courseId() != null) {
             Course course = courseMapper.selectById(request.courseId());
             if (course != null && Objects.equals(course.getOrgId(), UserContext.orgId())) {
@@ -852,38 +893,181 @@ public class AcademicController {
                 order.setCourseName(course.getName());
             }
         }
+        order.setAmount(amount);
+        order.setDiscount(discount);
+        order.setLessons(lessons);
+        Student orderStudent = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
+        if (net.compareTo(BigDecimal.ZERO) <= 0) {
+            // 已定价 / 已收款 / 已发课时的订单改回 0 元，必须走「变更为赠课」审批留痕
+            if (wasPriced || granted) {
+                throw new BizException("已定价订单不能直接改回 0 元，请走「变更为赠课」审批");
+            }
+            if (amount.compareTo(BigDecimal.ZERO) > 0 && discount.compareTo(amount) == 0) {
+                // 原价 + 等额减免：保留原价与减免额，课时正常发放
+                order.setPricingMode("WAIVER");
+                order.setStatus("PAID");
+                order.setPricingNote("补录时转为全额减免");
+                orderMapper.updateById(order);
+                if (!granted && lessons > 0 && orderStudent != null) {
+                    HourPackage placeholder = packages.stream()
+                            .filter(p -> "PENDING".equals(p.getStatus())).findFirst().orElse(null);
+                    if (placeholder != null) {
+                        packageMapper.deleteById(placeholder.getId());
+                    }
+                    enrollmentService.grantHours(order, orderStudent, lessons);
+                }
+                todoService.closePendingByRef(UserContext.orgId(),
+                        EnrollmentService.AMOUNT_PENDING_TYPE, "STUDENT", order.getStudentId(), UserContext.userId());
+                return Result.ok(Map.of("id", order.getId(), "status", order.getStatus(),
+                        "netAmount", net, "lessons", lessons));
+            }
+            // 仍未定价：保持待补录，课时继续冻结，补录确认后才移出待补录列表
+            order.setPricingMode("PENDING_PRICING");
+            order.setStatus("PENDING_PRICING");
+            orderMapper.updateById(order);
+            HourPackage pending = packages.stream().filter(p -> "PENDING".equals(p.getStatus()))
+                    .findFirst().orElse(null);
+            if (pending != null) {
+                pending.setTotalHours(lessons);
+                pending.setCourseId(order.getCourseId());
+                pending.setName((order.getCourseName() == null || order.getCourseName().isBlank()
+                        ? "报名课包" : order.getCourseName() + " 课包") + " " + lessons + " 课时");
+                packageMapper.updateById(pending);
+            } else if (!granted && lessons > 0 && orderStudent != null) {
+                enrollmentService.createPackageForOrder(order, orderStudent, lessons, "PENDING");
+            }
+            return Result.ok(Map.of("id", order.getId(), "status", order.getStatus(),
+                    "netAmount", net, "lessons", lessons));
+        }
+        // 正常定价：转 UNPAID / PARTIAL / PAID，并按已收金额决定是否发课时
+        order.setPricingMode("NORMAL");
         order.setStatus(orderStatus(order));
+        order.setPricingNote("补录确认定价");
         orderMapper.updateById(order);
-
         HourPackage pending = packages.stream().filter(p -> "PENDING".equals(p.getStatus()))
                 .findFirst().orElse(null);
-        Student orderStudent = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
-        if (!granted && lessons > 0 && net.compareTo(BigDecimal.ZERO) <= 0 && orderStudent != null) {
-            // 0 元单补录后视为已结清，直接发课时；先清掉旧的待激活课包，避免重复
-            if (pending != null) {
-                packageMapper.deleteById(pending.getId());
-            }
-            enrollmentService.grantHours(order, orderStudent, lessons);
-            granted = true;
-        } else if (pending != null) {
+        if (!granted && lessons > 0 && pending != null) {
             pending.setTotalHours(lessons);
             pending.setCourseId(order.getCourseId());
             pending.setName((order.getCourseName() == null || order.getCourseName().isBlank()
                     ? "报名课包" : order.getCourseName() + " 课包") + " " + lessons + " 课时");
             packageMapper.updateById(pending);
-        } else if (!granted && lessons > 0 && amount.compareTo(BigDecimal.ZERO) > 0) {
-            // 正价单补录金额后补建待激活课包：后续登记收款时才能按订单课时发放
-            if (orderStudent != null) {
-                enrollmentService.createPackageForOrder(order, orderStudent, lessons, "PENDING");
+        } else if (!granted && lessons > 0 && orderStudent != null) {
+            enrollmentService.createPackageForOrder(order, orderStudent, lessons, "PENDING");
+        }
+        if (nzMoney(order.getPaid()).compareTo(BigDecimal.ZERO) > 0) {
+            enrollmentService.activateOrderIfPaid(order);
+        }
+        // 改课包 / 改课时属于合同变更：主合同不动，生成补充协议留痕
+        if ((request.courseId() != null && !Objects.equals(oldCourseId, order.getCourseId()))
+                || lessons != oldLessons) {
+            try {
+                contractService.createSupplement(order.getId(), "改课包 / 课时调整："
+                        + oldLessons + " 课时 → " + lessons + " 课时");
+            } catch (Exception e) {
+                // 补充协议失败不阻断补录主流程
+                org.slf4j.LoggerFactory.getLogger(AcademicController.class)
+                        .warn("supplement contract skipped: {}", e.getMessage());
             }
         }
         // 金额已补录：待补录金额待办关闭，欠费跟进交给收费单列表
-        if (amount.compareTo(BigDecimal.ZERO) > 0 && order.getStudentId() != null) {
+        if (order.getStudentId() != null) {
             todoService.closePendingByRef(UserContext.orgId(),
                     EnrollmentService.AMOUNT_PENDING_TYPE, "STUDENT", order.getStudentId(), UserContext.userId());
         }
         return Result.ok(Map.of("id", order.getId(), "status", order.getStatus(),
                 "netAmount", net, "lessons", lessons));
+    }
+
+    // ==================== 0 元单三分类 ====================
+
+    /**
+     * 赠送台账：赠课审批通过后按标准价记成本，供财务核算赠课成本
+     */
+    @GetMapping("/gift-ledger")
+    public Result<Map<String, Object>> giftLedger() {
+        requireManager("查看赠送台账");
+        List<com.qiming.ai.entity.EduGiftLedger> rows = giftLedgerMapper.selectList(
+                new LambdaQueryWrapper<com.qiming.ai.entity.EduGiftLedger>()
+                        .eq(com.qiming.ai.entity.EduGiftLedger::getOrgId, UserContext.orgId())
+                        .orderByDesc(com.qiming.ai.entity.EduGiftLedger::getId));
+        Map<Long, String> studentNames = new LinkedHashMap<>();
+        if (!rows.isEmpty()) {
+            studentMapper.selectBatchIds(rows.stream()
+                            .map(com.qiming.ai.entity.EduGiftLedger::getStudentId)
+                            .filter(Objects::nonNull).distinct().toList())
+                    .forEach(s -> studentNames.put(s.getId(), s.getName()));
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        BigDecimal totalCost = BigDecimal.ZERO;
+        int totalLessons = 0;
+        for (com.qiming.ai.entity.EduGiftLedger row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", row.getId());
+            item.put("orderId", row.getOrderId());
+            item.put("studentId", row.getStudentId());
+            item.put("studentName", studentNames.getOrDefault(row.getStudentId(), ""));
+            item.put("lessons", row.getLessons());
+            item.put("standardUnitPrice", row.getStandardUnitPrice());
+            item.put("costAmount", row.getCostAmount());
+            item.put("approvedBy", row.getApprovedBy());
+            String approvedName = "";
+            if (Long.valueOf(0).equals(row.getApprovedBy())) {
+                approvedName = "系统迁移";
+            } else if (row.getApprovedBy() != null) {
+                SysUser approvedUser = userMapper.selectById(row.getApprovedBy());
+                approvedName = approvedUser == null ? "" : approvedUser.getName();
+            }
+            item.put("approvedByName", approvedName);
+            item.put("remark", row.getRemark());
+            item.put("createdAt", row.getCreatedAt());
+            items.add(item);
+            totalCost = totalCost.add(nzMoney(row.getCostAmount()));
+            totalLessons += row.getLessons() == null ? 0 : row.getLessons();
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("count", items.size());
+        summary.put("lessons", totalLessons);
+        summary.put("totalCost", totalCost.setScale(2, RoundingMode.HALF_UP));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("summary", summary);
+        result.put("items", items);
+        return Result.ok(result);
+    }
+
+    public record GiftApplyRequest(BigDecimal standardUnitPrice, String remark) {
+    }
+
+    public record GiftReviewRequest(Boolean approved, String remark) {
+    }
+
+    public record WaiveRequest(BigDecimal amount, String remark) {
+    }
+
+    /** 变更为赠课：进入审批，通过后才发课时 */
+    @PostMapping("/orders/{id}/gift-apply")
+    public Result<Map<String, Object>> applyGift(@PathVariable Long id, @RequestBody(required = false) GiftApplyRequest request) {
+        requireFinanceRight("申请赠课");
+        GiftApplyRequest req = request == null ? new GiftApplyRequest(null, null) : request;
+        return Result.ok(zeroOrderService.applyGift(id, req.standardUnitPrice(), req.remark()));
+    }
+
+    /** 赠课审批：校长 / 财务通过或驳回 */
+    @PostMapping("/orders/{id}/gift-review")
+    public Result<Map<String, Object>> reviewGift(@PathVariable Long id, @RequestBody GiftReviewRequest request) {
+        requireManager("赠课审批");
+        if (request == null || request.approved() == null) {
+            throw new BizException("请选择通过或驳回");
+        }
+        return Result.ok(zeroOrderService.reviewGift(id, request.approved(), request.remark()));
+    }
+
+    /** 转为全额减免：保留原价与减免额，课时正常发放 */
+    @PostMapping("/orders/{id}/waive")
+    public Result<Map<String, Object>> waiveOrder(@PathVariable Long id, @RequestBody(required = false) WaiveRequest request) {
+        requireFinanceRight("转减免");
+        WaiveRequest req = request == null ? new WaiveRequest(null, null) : request;
+        return Result.ok(zeroOrderService.waive(id, req.amount(), req.remark()));
     }
 
     // ==================== 请假申请 ====================
@@ -1589,6 +1773,9 @@ public class AcademicController {
         revenue.put("unpaid", unpaid.setScale(2, RoundingMode.HALF_UP));
         revenue.put("refunded", refunded.setScale(2, RoundingMode.HALF_UP));
         revenue.put("orderCount", orderCount);
+        // 有效订单与全部订单分开返回：报表按有效口径统计，订单页展示全部，
+        // 两个数字不一致时必须能解释清楚（差取消 / 整单退费）
+        revenue.put("totalOrderCount", orders.size());
 
         Map<String, Object> teaching = new LinkedHashMap<>();
         teaching.put("lessonTotal", lessons.size());

@@ -189,7 +189,7 @@
         <div class="row">
           <button class="btn btn-sm" @click="printContract(contractDetail)">打印 / 存为 PDF</button>
           <span class="spacer"></span>
-          <button v-if="contractDetail.status === 'UNSIGNED'" class="btn btn-sm btn-primary"
+          <button v-if="contractDetail.status === 'PENDING_SIGN' || contractDetail.status === 'UNSIGNED'" class="btn btn-sm btn-primary"
                   :disabled="signing" @click="signContract(contractDetail)">
             {{ signing ? '签署中…' : '我已阅读并签署' }}
           </button>

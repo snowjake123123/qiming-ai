@@ -53,7 +53,7 @@
         <div class="m-value">￥{{ money(revenue.receivable) }}</div>
         <div class="m-hint muted">
           原价 ￥{{ money(revenue.grossAmount) }} · 优惠 ￥{{ money(revenue.discount) }} ·
-          {{ revenue.orderCount || 0 }} 张订单
+          有效订单 {{ revenue.orderCount || 0 }}（全部 {{ revenue.totalOrderCount || 0 }}）
         </div>
       </div>
       <div class="metric">
@@ -437,8 +437,8 @@
             <span class="small">{{ l.className }}</span>
             <span class="small muted">{{ l.unitName || l.courseName || '' }}</span>
             <span class="spacer"></span>
-            <span class="tag" :class="l.status === 'FINISHED' ? 'tag-plain' : 'tag-jade'">
-              {{ l.status === 'FINISHED' ? '已结束' : '待上课' }}
+            <span class="tag" :class="lessonTone(l.status)">
+              {{ lessonStatusLabel(l.status) }}
             </span>
           </div>
         </div>
@@ -451,6 +451,14 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+const lessonStatusLabel = (s) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', FINISHED: '已结束', CANCELED: '已取消'
+}[s] || '待上课')
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 import { api } from '../../api'
 import { exportReportCsv } from '../../api/reportExport'
 import Drawer from '../../components/Drawer.vue'

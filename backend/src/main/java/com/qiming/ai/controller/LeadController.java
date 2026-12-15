@@ -728,7 +728,9 @@ public class LeadController {
         if (student.getClassId() != null) {
             long count = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                     .eq(Student::getClassId, student.getClassId())
-                    .eq(Student::getOrgId, UserContext.orgId()));
+                    .eq(Student::getOrgId, UserContext.orgId())
+                    // 班级人数只计在读学员
+                    .eq(Student::getStatus, "ACTIVE"));
             EduClass clazz = classMapper.selectById(student.getClassId());
             if (clazz != null) {
                 clazz.setStudentCount((int) count);

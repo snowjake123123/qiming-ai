@@ -129,10 +129,18 @@ public class OrgController {
             throw new BizException("企业不存在");
         }
         if (notBlank(request.name())) org.setName(request.name().trim());
-        if (request.contactName() != null) org.setContactName(request.contactName());
+        if (request.contactName() != null) {
+            if (request.contactName().isBlank()) {
+                throw new BizException("请填写机构联系人");
+            }
+            org.setContactName(request.contactName().trim());
+        }
         if (request.contactPhone() != null) org.setContactPhone(request.contactPhone());
         if (notBlank(request.status())) org.setStatus(request.status());
         if (notBlank(request.category())) org.setCategory(normalizeCategory(request.category()));
+        if (!notBlank(org.getContactName())) {
+            throw new BizException("请填写机构联系人，合同与通知需要能联系到负责人");
+        }
         orgMapper.updateById(org);
         return Result.ok(orgView(org));
     }

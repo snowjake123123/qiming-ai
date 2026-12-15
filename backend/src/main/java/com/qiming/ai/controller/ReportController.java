@@ -39,6 +39,7 @@ public class ReportController {
     private final LeadMapper leadMapper;
     private final TrialMapper trialMapper;
     private final EduOrderMapper orderMapper;
+    private final EduRefundMapper refundMapper;
     private final LessonMapper lessonMapper;
     private final AttendanceMapper attendanceMapper;
     private final RenewalMapper renewalMapper;
@@ -97,8 +98,22 @@ public class ReportController {
                 .eq(EduOrder::getOrgId, orgId)
                 .ge(EduOrder::getCreatedAt, range.start().atStartOfDay())
                 .le(EduOrder::getCreatedAt, range.end().atTime(23, 59, 59)));
-        Map<Long, BigDecimal> receivedByCampus = new HashMap<>();
+        List<Long> orderIds = orders.stream().map(EduOrder::getId).toList();
+        // 退费按已完成的退费单汇总：移动端营收必须和 PC 一样按「毛实收 − 退费」，
+        // 否则只加订单实收会把区间退费漏掉，两端差出一个退费金额
+        List<EduRefund> doneRefunds = orderIds.isEmpty() ? List.of()
+                : refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+                .eq(EduRefund::getOrgId, orgId)
+                .eq(EduRefund::getStatus, "DONE")
+                .in(EduRefund::getOrderId, orderIds));
+        Map<Long, BigDecimal> refundByOrder = new HashMap<>();
+        for (EduRefund refund : doneRefunds) {
+            refundByOrder.merge(refund.getOrderId(), nz(refund.getAmount()), BigDecimal::add);
+        }
+        Map<Long, BigDecimal> grossByCampus = new HashMap<>();
+        Map<Long, BigDecimal> refundByCampus = new HashMap<>();
         Map<Long, Long> orderCountByCampus = new HashMap<>();
+        long totalOrderCount = orders.size();
         for (EduOrder order : orders) {
             if ("CANCELLED".equals(order.getStatus())) {
                 continue;
@@ -110,8 +125,13 @@ public class ReportController {
             if (campusId == null) {
                 continue;
             }
-            receivedByCampus.merge(campusId, nz(order.getPaid()), BigDecimal::add);
-            orderCountByCampus.merge(campusId, 1L, Long::sum);
+            BigDecimal refunded = refundByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
+            grossByCampus.merge(campusId, nz(order.getPaid()), BigDecimal::add);
+            refundByCampus.merge(campusId, refunded, BigDecimal::add);
+            // 有效订单与 PC 报表同口径：取消、整单退费都不算有效订单
+            if (!"REFUNDED".equals(order.getStatus())) {
+                orderCountByCampus.merge(campusId, 1L, Long::sum);
+            }
         }
 
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
@@ -165,7 +185,12 @@ public class ReportController {
             row.put("newLeads", leadCount.getOrDefault(id, 0L));
             row.put("trials", trialCount.getOrDefault(id, 0L));
             row.put("orderCount", orderCountByCampus.getOrDefault(id, 0L));
-            row.put("received", money(receivedByCampus.getOrDefault(id, BigDecimal.ZERO)));
+            BigDecimal gross = grossByCampus.getOrDefault(id, BigDecimal.ZERO);
+            BigDecimal refunded = refundByCampus.getOrDefault(id, BigDecimal.ZERO);
+            row.put("grossReceived", money(gross));
+            row.put("refunded", money(refunded));
+            // 净营收 = 毛实收 − 退费，与 PC 报表的实收口径一致
+            row.put("received", money(gross.subtract(refunded).max(BigDecimal.ZERO)));
             row.put("renewalTotal", renewal[1]);
             row.put("renewalDone", renewal[0]);
             row.put("renewalRate", renewal[1] == 0 ? 0 : Math.round(renewal[0] * 1000.0 / renewal[1]) / 10.0);
@@ -173,18 +198,29 @@ public class ReportController {
                     : Math.round(attendance[0] * 1000.0 / attendance[1]) / 10.0);
             rows.add(row);
         }
+        BigDecimal totalGross = rows.stream()
+                .map(r -> new BigDecimal(String.valueOf(r.get("grossReceived"))))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalRefund = rows.stream()
+                .map(r -> new BigDecimal(String.valueOf(r.get("refunded"))))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal totalReceived = rows.stream()
                 .map(r -> new BigDecimal(String.valueOf(r.get("received"))))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         long totalStudents = rows.stream().mapToLong(r -> ((Number) r.get("students")).longValue()).sum();
         long totalLeads = rows.stream().mapToLong(r -> ((Number) r.get("newLeads")).longValue()).sum();
         long totalTrials = rows.stream().mapToLong(r -> ((Number) r.get("trials")).longValue()).sum();
+        long validOrderCount = rows.stream().mapToLong(r -> ((Number) r.get("orderCount")).longValue()).sum();
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("campusCount", campuses.size());
         summary.put("students", totalStudents);
         summary.put("newLeads", totalLeads);
         summary.put("trials", totalTrials);
         summary.put("received", money(totalReceived));
+        summary.put("grossReceived", money(totalGross));
+        summary.put("refunded", money(totalRefund));
+        summary.put("orderCount", validOrderCount);
+        summary.put("totalOrderCount", totalOrderCount);
         summary.put("avgRevenuePerStudent", totalStudents == 0 ? BigDecimal.ZERO
                 : totalReceived.divide(BigDecimal.valueOf(totalStudents), 2, RoundingMode.HALF_UP));
         Map<String, Object> result = new LinkedHashMap<>();

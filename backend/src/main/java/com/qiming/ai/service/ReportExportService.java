@@ -212,6 +212,7 @@ public class ReportExportService {
         lines.add(row("欠费金额(元)", money(unpaid)));
         lines.add(row("退费金额(元)", money(refunded)));
         lines.add(row("有效订单数", orderCount));
+        lines.add(row("全部订单数", orders.size()));
         lines.add(row("排课节次", lessons.size()));
         lines.add(row("已结束课次", finishedLessons));
         lines.add(row("消课节次", consumed));

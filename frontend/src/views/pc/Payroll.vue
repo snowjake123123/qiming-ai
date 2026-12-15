@@ -20,7 +20,7 @@
       <div class="metric">
         <div class="m-label">计酬老师</div>
         <div class="m-value">{{ summary.teacherCount || 0 }}<small>位</small></div>
-        <div class="m-hint muted">已确认 {{ summary.confirmedCount || 0 }} · 待复核 {{ summary.draftCount || 0 }}</div>
+        <div class="m-hint muted">已发放 {{ summary.paidCount || 0 }} · 已确认 {{ summary.confirmedCount || 0 }} · 待复核 {{ summary.pendingReviewCount || 0 }} · 待提交 {{ summary.draftCount || 0 }}</div>
       </div>
       <div class="metric">
         <div class="m-label">应发合计</div>
@@ -132,6 +132,7 @@
           <thead>
             <tr>
               <th>老师</th>
+              <th>类型</th>
               <th>规则</th>
               <th>课时</th>
               <th>课消</th>
@@ -143,33 +144,37 @@
           </thead>
           <tbody>
             <tr v-for="row in items" :key="row.id">
-              <td class="name">{{ row.teacherName || ('老师 #' + row.teacherId) }}</td>
+              <td class="name">{{ row.teacherName || ('老师 #' + row.teacherId) }}
+                <div v-if="row.version > 1" class="small muted">v{{ row.version }}{{ row.supplement ? ' · 补发' : '' }}</div>
+              </td>
+              <td class="small">{{ row.lessonTypeLabel }}</td>
               <td>{{ row.ruleTypeLabel }} · {{ row.unitPrice }} 元</td>
               <td class="mono">{{ row.lessonCount }}</td>
               <td class="mono">{{ row.consumedCount }}</td>
               <td class="mono">{{ row.attendanceCount }}</td>
               <td>
                 <input v-model.number="row.amount" type="number" min="0" step="0.01" class="input cell-input"
-                       :disabled="row.status === 'CONFIRMED'"
-                       :title="row.status === 'CONFIRMED' ? '已确认，需撤回后修改' : ''"
+                       :disabled="!editable(row)"
+                       :title="editable(row) ? '' : '当前状态不可直接改金额，请重算生成新版本'"
                        @change="saveRow(row, { amount: row.amount })" />
-                <div v-if="row.status === 'CONFIRMED'" class="small locked-hint">已确认，需撤回后修改</div>
+                <div v-if="!editable(row)" class="small locked-hint">{{ row.statusLabel }}</div>
               </td>
               <td>
                 <input v-model="row.remark" type="text" maxlength="60" class="input cell-remark"
-                       :disabled="row.status === 'CONFIRMED'"
-                       :placeholder="row.status === 'CONFIRMED' ? '已确认，需撤回后修改' : '复核备注'"
-                       :title="row.status === 'CONFIRMED' ? '已确认，需撤回后修改' : ''"
+                       :disabled="!editable(row)"
+                       :placeholder="editable(row) ? '复核备注' : row.statusLabel"
+                       :title="editable(row) ? '' : '当前状态不可直接改备注'"
                        @change="saveRow(row, { remark: row.remark })" />
               </td>
               <td>
-                <span class="tag" :class="row.status === 'CONFIRMED' ? 'tag-jade' : 'tag-amber'">
-                  {{ row.status === 'CONFIRMED' ? '已确认' : '待复核' }}
-                </span>
-                <button class="btn btn-sm btn-ghost" @click="toggleStatus(row)">
-                  {{ row.status === 'CONFIRMED' ? '撤回' : '确认' }}
-                </button>
-                <button v-if="row.status !== 'CONFIRMED'" class="btn btn-sm btn-ghost" @click="removeRow(row)">
+                <span class="tag" :class="statusTone(row.status)">{{ row.statusLabel }}</span>
+                <button v-if="row.status === 'DRAFT'" class="btn btn-sm btn-ghost" @click="toggleStatus(row)">提交复核</button>
+                <button v-if="row.status === 'PENDING_REVIEW'" class="btn btn-sm btn-primary" @click="toggleStatus(row)">确认</button>
+                <button v-if="row.status === 'CONFIRMED'" class="btn btn-sm btn-primary" @click="payRow(row)">发放</button>
+                <button v-if="row.status === 'CONFIRMED'" class="btn btn-sm btn-ghost" @click="toggleStatus(row)">撤回作废</button>
+                <button v-if="row.status === 'PAID'" class="btn btn-sm btn-ghost" @click="reverseRow(row)">冲正补发</button>
+                <button v-if="['CONFIRMED', 'PAID'].includes(row.status)" class="btn btn-sm btn-ghost" @click="supplementRow(row)">跨月补发</button>
+                <button v-if="['DRAFT', 'VOID'].includes(row.status)" class="btn btn-sm btn-ghost" @click="removeRow(row)">
                   删除
                 </button>
                 <div v-if="row.updatedByName" class="small muted">
@@ -181,13 +186,13 @@
           <tfoot>
             <tr>
               <td class="name">合计</td>
-              <td class="small muted">{{ items.length }} 位老师</td>
+              <td colspan="2" class="small muted">{{ items.length }} 条 · {{ summary.teacherCount || 0 }} 位老师</td>
               <td class="mono">{{ summary.lessonCount || 0 }}</td>
               <td class="mono">{{ summary.consumedCount || 0 }}</td>
               <td class="mono">{{ summary.attendanceCount || 0 }}</td>
               <td class="mono name">￥{{ money(summary.totalAmount) }}</td>
               <td colspan="2" class="small muted">
-                已确认 {{ summary.confirmedCount || 0 }} · 待复核 {{ summary.draftCount || 0 }}
+                已发放 {{ summary.paidCount || 0 }} · 已确认 {{ summary.confirmedCount || 0 }} · 待复核 {{ summary.pendingReviewCount || 0 }} · 待提交 {{ summary.draftCount || 0 }}
               </td>
             </tr>
           </tfoot>
@@ -341,11 +346,16 @@ const generate = async () => {
   }
 }
 
+const editable = (row) => ['DRAFT', 'PENDING_REVIEW'].includes(row.status)
+const statusTone = (status) => ({
+  DRAFT: 'tag-plain', PENDING_REVIEW: 'tag-amber', CONFIRMED: 'tag-jade',
+  PAID: 'tag-jade', VOID: 'tag-plain', SUPERSEDED: 'tag-plain'
+}[status] || 'tag-plain')
+
 // 行内保存：金额 / 备注失焦或回车时提交，成功后回填后端最新数据
 const saveRow = async (row, patch) => {
-  // 双保险：即使通过脚本触发 change，也不允许直接修改已确认记录；撤回按钮不受影响
-  if (row.status === 'CONFIRMED') {
-    notify('已确认，需撤回后修改')
+  if (!editable(row)) {
+    notify('当前状态不可直接修改，请重算生成新版本或走冲正补发')
     await loadList()
     return
   }
@@ -362,15 +372,64 @@ const saveRow = async (row, patch) => {
 const toggleStatus = async (row) => {
   try {
     if (row.status === 'CONFIRMED') {
-      // 撤回走独立接口：状态机只允许 CONFIRMED → DRAFT，避免误改金额
+      // 撤回按状态机作废，不覆盖历史版本；重新生成会产生新版本
       const data = await payrollApi.reset(row.id)
       Object.assign(row, data)
-      notify('已撤回为待复核')
+      notify('已撤回作废，可重新生成新版本')
+    } else if (row.status === 'DRAFT') {
+      const data = await payrollApi.update(row.id, { status: 'PENDING_REVIEW' })
+      Object.assign(row, data)
+      notify('已提交复核')
     } else {
       const data = await payrollApi.update(row.id, { status: 'CONFIRMED' })
       Object.assign(row, data)
       notify('已确认该月课酬')
     }
+    await loadList()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const payRow = async (row) => {
+  if (!window.confirm(`确认发放 ${row.teacherName || '该老师'} ${row.month} 的课酬 ￥${money(row.amount)}？发放后只能冲正补发。`)) return
+  try {
+    await payrollApi.pay(row.id)
+    notify('已标记发放')
+    await loadList()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const reverseRow = async (row) => {
+  const reason = window.prompt('冲正原因', '课时 / 金额有误')
+  if (reason === null) return
+  try {
+    await payrollApi.reverse(row.id, reason)
+    notify('已生成冲正单与补发单，请核对补发金额后重新确认')
+    await loadList()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 跨月改课时：在发现月生成补发单，sourceMonth 引用原结算月份
+const supplementRow = async (row) => {
+  const sourceMonth = window.prompt('引用原结算月份（yyyy-MM）', row.month)
+  if (sourceMonth === null) return
+  const amount = window.prompt('本次补发差额（元，可为负数）', '0')
+  if (amount === null) return
+  try {
+    await payrollApi.supplement({
+      teacherId: row.teacherId,
+      month: month.value,
+      sourceMonth,
+      lessonType: row.lessonType,
+      amount: Number(amount),
+      remark: `跨月补发，引用原月 ${sourceMonth}`
+    })
+    notify('补发单已生成，请核对后提交复核')
     await loadList()
   } catch (e) {
     notify(e.message)

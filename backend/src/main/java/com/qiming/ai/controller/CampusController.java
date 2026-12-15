@@ -90,6 +90,10 @@ public class CampusController {
         if (request.name() == null || request.name().isBlank()) {
             throw new BizException("请填写校区名称");
         }
+        // 建档地址必填：合同、上课提醒、家长导航都依赖校区地址，缺失会导致对外文书不完整
+        if (request.address() == null || request.address().isBlank()) {
+            throw new BizException("请填写校区地址");
+        }
         Long orgId = UserContext.orgId();
         String name = request.name().trim();
         long exists = campusMapper.selectCount(new LambdaQueryWrapper<Campus>()
@@ -125,7 +129,12 @@ public class CampusController {
             }
             campus.setName(name);
         }
-        if (request.address() != null) campus.setAddress(request.address());
+        if (request.address() != null) {
+            if (request.address().isBlank()) {
+                throw new BizException("请填写校区地址");
+            }
+            campus.setAddress(request.address().trim());
+        }
         if (request.phone() != null) campus.setPhone(request.phone());
         if (request.principalId() != null) campus.setPrincipalId(checkPrincipal(request.principalId()));
         if (request.status() != null && !request.status().isBlank()) {

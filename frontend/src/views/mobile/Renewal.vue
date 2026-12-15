@@ -2,7 +2,7 @@
   <div class="m-page">
     <div class="overview">
       <div><b class="mono">{{ highRisk }}</b><span>高风险</span></div>
-      <div><b class="mono">{{ pending.length }}</b><span>待跟进</span></div>
+      <div><b class="mono">{{ statusCount.TODO }}</b><span>待跟进</span></div>
       <div><b class="mono">{{ dueSoon }}</b><span>7 天内到期</span></div>
     </div>
 
@@ -148,25 +148,33 @@ const statusMeta = {
   IGNORED: { label: '已关闭', tag: 'tag-plain' }
 }
 
-// 待跟进 = 还没完成的（待跟进 + 已联系），顶部统计与列表同一口径
-const pending = computed(() => items.value.filter((r) => r.status === 'TODO' || r.status === 'CONTACTED'))
-const highRisk = computed(() => pending.value.filter((r) => r.riskLevel === 'HIGH').length)
-const dueSoon = computed(() => pending.value.filter((r) => Number(r.daysLeft ?? 999) <= 7).length)
+// 顶部三个数字与筛选条共用同一套状态枚举：待跟进只算 TODO，
+// 已联系、已完成、已关闭分别独立统计，IGNORED 不再混进 DONE
+const statusCount = computed(() => items.value.reduce((acc, r) => {
+  acc[r.status] = (acc[r.status] || 0) + 1
+  return acc
+}, {}))
+const highRisk = computed(() => items.value
+  .filter((r) => !['DONE', 'IGNORED'].includes(r.status))
+  .filter((r) => r.riskLevel === 'HIGH').length)
+const dueSoon = computed(() => items.value
+  .filter((r) => !['DONE', 'IGNORED'].includes(r.status))
+  .filter((r) => Number(r.daysLeft ?? 999) <= 7).length)
 
 const chips = computed(() => [
-  { value: 'TODO', label: '待跟进', count: items.value.filter((r) => r.status === 'TODO').length },
-  { value: 'CONTACTED', label: '已联系', count: items.value.filter((r) => r.status === 'CONTACTED').length },
-  { value: 'DONE', label: '已完成', count: items.value.filter((r) => r.status === 'DONE' || r.status === 'IGNORED').length }
+  { value: 'TODO', label: '待跟进', count: statusCount.value.TODO || 0 },
+  { value: 'CONTACTED', label: '已联系', count: statusCount.value.CONTACTED || 0 },
+  { value: 'DONE', label: '已完成', count: statusCount.value.DONE || 0 },
+  { value: 'IGNORED', label: '已关闭', count: statusCount.value.IGNORED || 0 }
 ])
 
-const visible = computed(() => items.value.filter((r) => (
-  filter.value === 'DONE' ? r.status === 'DONE' || r.status === 'IGNORED' : r.status === filter.value
-)))
+const visible = computed(() => items.value.filter((r) => r.status === filter.value))
 
 const emptyText = computed(() => ({
   TODO: '暂无待跟进的续费任务',
   CONTACTED: '还没有标记联系的记录',
-  DONE: '暂无已完成或已关闭的任务'
+  DONE: '暂无已完成的续费任务',
+  IGNORED: '暂无已关闭的续费任务'
 }[filter.value] || '暂无续费任务'))
 
 const notify = (text) => {

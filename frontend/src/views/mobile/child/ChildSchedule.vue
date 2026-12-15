@@ -29,8 +29,8 @@
             <span class="lesson-text muted">{{ lessonNo(l) }}</span>
           </template>
           <span class="spacer"></span>
-          <span class="tag lesson-tag" :class="l.status === 'FINISHED' ? 'tag-plain' : 'tag-jade'">
-            {{ l.status === 'FINISHED' ? '已上' : '待上' }}
+          <span class="tag lesson-tag" :class="lessonTone(l.status)">
+            {{ lessonStatusLabel(l.status) }}
           </span>
         </div>
       </div>
@@ -171,13 +171,25 @@ const shortDate = (date) => {
 const lessonNo = (l) => l.unitName || l.courseName || ''
 const statusLabel = (s) => ({ PENDING: '待审批', APPROVED: '已通过', REJECTED: '已驳回' }[s] || s)
 const statusTone = (s) => ({ PENDING: 'tag-amber', APPROVED: 'tag-jade', REJECTED: 'tag-plain' }[s] || 'tag-plain')
+// 家长端课次状态：过点未点名的课次不能再显示「待上」
+const lessonStatusLabel = (s) => ({
+  PLANNED: '待上',
+  ONGOING: '进行中',
+  PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名',
+  FINISHED: '已上',
+  CANCELED: '已取消'
+}[s] || '待上')
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 
 const upcomingDays = computed(() => (schedule.value.days || [])
   .filter((day) => day.date >= today())
   .slice(0, 8))
 
 const upcomingLessons = computed(() => upcomingDays.value.flatMap((day) => day.lessons
-  .filter((l) => l.status !== 'FINISHED')
+  .filter((l) => !['FINISHED', 'MISSED', 'CANCELED'].includes(l.status))
   .map((l) => ({ ...l, date: day.date }))))
 
 // 到校 / 签退：把有考勤时间的课次挑出来（含已上课次），家长能看到孩子几点到、几点走以及点名照片

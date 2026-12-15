@@ -106,6 +106,9 @@ public class CheckinController {
             view.put("expectedText", c.getExpectedText());
             view.put("asrStatus", c.getAsrStatus());
             view.put("shareToken", c.getShareToken());
+            // 待点评列表跨日期，前端必须拿到真实打卡日期与创建时间，
+            // 不能再靠「今天」兜底，否则 12-11 的打卡也会显示成今天
+            view.put("checkinDate", c.getCheckinDate());
             view.put("createdAt", c.getCreatedAt());
             // 互动测验类打卡没有录音，点评时要把孩子每道题的真实作答带出来
             if ("QUIZ".equals(c.getMode())) {

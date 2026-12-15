@@ -40,6 +40,8 @@ public class StudentChangeService {
     private final EduClassMapper classMapper;
     private final RenewalMapper renewalMapper;
     private final SysUserMapper userMapper;
+    private final com.qiming.ai.mapper.EduOrderMapper orderMapper;
+    private final ContractService contractService;
     private final ScopeService scopeService;
 
     private static final List<String> TYPES = List.of("TRANSFER", "QUIT", "SUSPEND", "RESUME");
@@ -149,6 +151,9 @@ public class StudentChangeService {
             studentMapper.updateById(student);
             refreshClassCount(change.getOrgId(), fromClassId);
             refreshClassCount(change.getOrgId(), change.getToClassId());
+            // 转班属于合同变更：主合同不动，生成补充协议留痕
+            supplementLatestOrder(change.getOrgId(), student.getId(),
+                    "转班：由班级 " + fromClassId + " 转入班级 " + change.getToClassId());
         } else if ("QUIT".equals(type)) {
             // 退班：清空班级（updateById 会忽略 null，必须走 UpdateWrapper），
             // 并把原班级在读人数重算，班级不会因为流失学员一直挂着人数而无法解散
@@ -163,6 +168,7 @@ public class StudentChangeService {
             student.setStatus("LOST");
             refreshClassCount(change.getOrgId(), fromClassId);
             closeRenewals(change);
+            closePendingPricingOrders(change.getOrgId(), student.getId());
         } else if ("SUSPEND".equals(type)) {
             // 与前端学员状态字典保持一致，休学统一落 LEAVE_SCHOOL
             student.setStatus("LEAVE_SCHOOL");
@@ -172,6 +178,42 @@ public class StudentChangeService {
             studentMapper.updateById(student);
         } else {
             throw new BizException("异动类型不合法");
+        }
+    }
+
+    /**
+     * 退班自动移出待补录：未定价的 0 元单直接取消，不再占着待补录列表
+     */
+    private void closePendingPricingOrders(Long orgId, Long studentId) {
+        if (studentId == null) {
+            return;
+        }
+        orderMapper.update(null, new LambdaUpdateWrapper<com.qiming.ai.entity.EduOrder>()
+                .eq(com.qiming.ai.entity.EduOrder::getOrgId, orgId)
+                .eq(com.qiming.ai.entity.EduOrder::getStudentId, studentId)
+                .eq(com.qiming.ai.entity.EduOrder::getStatus, "PENDING_PRICING")
+                .set(com.qiming.ai.entity.EduOrder::getStatus, "CANCELLED")
+                .set(com.qiming.ai.entity.EduOrder::getPricingNote, "学员退班，待补录单自动取消"));
+    }
+
+    /**
+     * 合同变更兜底：取学员最近一张有效订单生成补充协议，失败不阻断异动主流程
+     */
+    private void supplementLatestOrder(Long orgId, Long studentId, String reason) {
+        try {
+            com.qiming.ai.entity.EduOrder order = orderMapper.selectOne(
+                    new LambdaQueryWrapper<com.qiming.ai.entity.EduOrder>()
+                            .eq(com.qiming.ai.entity.EduOrder::getOrgId, orgId)
+                            .eq(com.qiming.ai.entity.EduOrder::getStudentId, studentId)
+                            .in(com.qiming.ai.entity.EduOrder::getStatus, List.of("PAID", "PARTIAL"))
+                            .orderByDesc(com.qiming.ai.entity.EduOrder::getId)
+                            .last("limit 1"));
+            if (order != null) {
+                contractService.createSupplement(order.getId(), reason);
+            }
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(StudentChangeService.class)
+                    .warn("supplement contract skipped: {}", e.getMessage());
         }
     }
 

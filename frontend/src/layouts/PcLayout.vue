@@ -27,10 +27,11 @@
           </button>
           <div v-show="isGroupOpen(group)" :id="'side-nav-group-' + gi" class="nav-items">
             <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
-                         :class="{ on: route.path === item.path }">
+                         :class="{ on: route.path === item.path }"
+                         :aria-label="item.label + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')">
               <Icon :name="item.icon" :size="17" />
               <span>{{ item.label }}</span>
-              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot">{{ pending }}</i>
+              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
             </router-link>
           </div>
         </template>
@@ -86,7 +87,7 @@
           </router-link>
           <router-link v-if="canSeeApprovals" to="/pc/approvals" class="top-action" title="审批中心">
             <Icon name="check" :size="16" /><span class="top-action-text">审批中心</span>
-            <i v-if="approvalPending > 0" class="top-action-badge">{{ approvalPending > 99 ? '99+' : approvalPending }}</i>
+            <i v-if="approvalPending > 0" class="top-action-badge" aria-hidden="true">{{ approvalPending > 99 ? '99+' : approvalPending }}</i>
           </router-link>
           <span class="tag tag-plain today">{{ today }}</span>
         <select v-if="campusSwitcher && campuses.length > 1" v-model="campusId" class="campus-select"
@@ -135,10 +136,11 @@
               </button>
               <div v-show="isGroupOpen(group)" :id="'drawer-nav-group-' + gi" class="nav-items">
                 <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
-                             :class="{ on: route.path === item.path }" @click="menuOpen = false">
+                             :class="{ on: route.path === item.path }" @click="menuOpen = false"
+                             :aria-label="item.label + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')">
                   <Icon :name="item.icon" :size="17" />
                   <span>{{ item.label }}</span>
-                  <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot">{{ pending }}</i>
+                  <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
                 </router-link>
               </div>
             </template>

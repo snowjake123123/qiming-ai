@@ -42,14 +42,23 @@ public class ContractService {
     /** 合同模板：org_setting 的 key，值为 HTML，支持占位符 */
     public static final String KEY_CONTRACT_TEMPLATE = "contract_template";
 
-    public static final String STATUS_UNSIGNED = "UNSIGNED";
+    public static final String STATUS_DRAFT = "DRAFT";
+    public static final String STATUS_PENDING_SIGN = "PENDING_SIGN";
     public static final String STATUS_SIGNED = "SIGNED";
+    public static final String STATUS_EXPIRED = "EXPIRED";
     public static final String STATUS_VOID = "VOID";
+    public static final String STATUS_SUPERSEDED = "SUPERSEDED";
+    /** 兼容旧数据里的 UNSIGNED，迁移后统一为 PENDING_SIGN */
+    public static final String STATUS_UNSIGNED = STATUS_PENDING_SIGN;
+
+    public static final String TYPE_MAIN = "MAIN";
+    public static final String TYPE_SUPPLEMENT = "SUPPLEMENT";
 
     /** 机构没配模板时用这份默认合同，保证开箱可用 */
     private static final String DEFAULT_TEMPLATE = "<div class=\"contract\">"
             + "<h2 style=\"text-align:center\">=== 培训机构服务合同 ===</h2>"
             + "<p><b>甲方（机构）：</b>{{机构}}</p>"
+            + "<p><b>校区地址：</b>{{校区地址}}</p>"
             + "<p><b>乙方（家长）：</b>{{家长姓名}}</p>"
             + "<p><b>学员姓名：</b>{{学生姓名}}</p>"
             + "<p><b>课程名称：</b>{{课程}}</p>"
@@ -75,6 +84,7 @@ public class ContractService {
     private final StudentMapper studentMapper;
     private final OrgMapper orgMapper;
     private final SysUserMapper userMapper;
+    private final com.qiming.ai.mapper.CampusMapper campusMapper;
     private final SettingService settingService;
     private final ScopeService scopeService;
 
@@ -92,6 +102,163 @@ public class ContractService {
         if (signed != null) {
             throw new BizException("该订单的合同家长已签署，不能重新生成；如需变更请联系校区作废后重签");
         }
+        ContractDraft draft = draftOf(order);
+        EduContract latest = contractMapper.selectOne(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, UserContext.orgId())
+                .eq(EduContract::getOrderId, order.getId())
+                .orderByDesc(EduContract::getId)
+                .last("limit 1"));
+        if (latest != null && STATUS_SIGNED.equals(latest.getStatus())) {
+            throw new BizException("该订单的合同家长已签署，不能重新生成；如需变更请生成补充协议或作废后重签");
+        }
+        boolean newVersion = latest != null && List.of(STATUS_VOID, STATUS_EXPIRED, STATUS_SUPERSEDED)
+                .contains(latest.getStatus());
+        if (latest == null || newVersion) {
+            EduContract contract = new EduContract();
+            contract.setOrgId(UserContext.orgId());
+            contract.setOrderId(order.getId());
+            contract.setStudentId(order.getStudentId());
+            contract.setTitle(draft.title());
+            contract.setContentHtml(draft.html());
+            contract.setStatus(STATUS_DRAFT);
+            contract.setContractType(TYPE_MAIN);
+            contract.setVersion(latest == null ? 1 : nzVersion(latest.getVersion()) + 1);
+            contract.setParentContractId(latest == null ? null : parentOf(latest));
+            contract.setExpireAt(LocalDateTime.now().plusDays(30));
+            contract.setCreatedAt(LocalDateTime.now());
+            contract.setUpdatedAt(LocalDateTime.now());
+            contractMapper.insert(contract);
+            if (contract.getParentContractId() == null) {
+                contract.setParentContractId(contract.getId());
+                contractMapper.updateById(contract);
+            }
+            return detail(contract.getId());
+        }
+        latest.setTitle(draft.title());
+        latest.setContentHtml(draft.html());
+        latest.setStatus(STATUS_DRAFT);
+        latest.setContractType(TYPE_MAIN);
+        latest.setExpireAt(LocalDateTime.now().plusDays(30));
+        latest.setUpdatedAt(LocalDateTime.now());
+        contractMapper.updateById(latest);
+        return detail(latest.getId());
+    }
+
+    /**
+     * 提交签署：DRAFT → PENDING_SIGN，之后家长才能签
+     */
+    @Transactional
+    public Map<String, Object> submit(Long id) {
+        EduContract contract = requireContract(id);
+        if (!STATUS_DRAFT.equals(contract.getStatus())) {
+            throw new BizException("只有草稿合同可以提交签署");
+        }
+        contract.setStatus(STATUS_PENDING_SIGN);
+        contract.setExpireAt(LocalDateTime.now().plusDays(30));
+        contract.setUpdatedAt(LocalDateTime.now());
+        contractMapper.updateById(contract);
+        return detail(contract.getId());
+    }
+
+    /**
+     * 部分退费 / 转班 / 改课包：生成补充协议，主合同保持不动
+     */
+    @Transactional
+    public Map<String, Object> createSupplement(Long orderId, String reason) {
+        EduOrder order = requireOrder(orderId);
+        EduContract main = contractMapper.selectOne(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, UserContext.orgId())
+                .eq(EduContract::getOrderId, order.getId())
+                .eq(EduContract::getContractType, TYPE_MAIN)
+                .in(EduContract::getStatus, List.of(STATUS_SIGNED, STATUS_PENDING_SIGN))
+                .orderByDesc(EduContract::getVersion)
+                .last("limit 1"));
+        if (main == null) {
+            return Map.of("created", false, "reason", "主合同未生成或已作废，无需补充协议");
+        }
+        ContractDraft draft = draftOf(order);
+        EduContract supplement = new EduContract();
+        supplement.setOrgId(UserContext.orgId());
+        supplement.setOrderId(order.getId());
+        supplement.setStudentId(order.getStudentId());
+        supplement.setTitle(draft.title() + " · 补充协议");
+        supplement.setContentHtml(draft.html() + "<div class=\"contract-supplement\"><h3>补充约定</h3><p>"
+                + escape(defaultIfBlank(reason, "课程 / 课时 / 金额调整")) + "</p></div>");
+        supplement.setStatus(STATUS_DRAFT);
+        supplement.setContractType(TYPE_SUPPLEMENT);
+        supplement.setVersion(1);
+        supplement.setParentContractId(parentOf(main));
+        supplement.setExpireAt(LocalDateTime.now().plusDays(30));
+        supplement.setCreatedAt(LocalDateTime.now());
+        supplement.setUpdatedAt(LocalDateTime.now());
+        contractMapper.insert(supplement);
+        return detail(supplement.getId());
+    }
+
+    /**
+     * 重签：旧版 VOID，生成同版本链的新版 v+1，并用 parentContractId 串起来
+     */
+    @Transactional
+    public Map<String, Object> resign(Long id, String reason) {
+        EduContract old = requireContract(id);
+        if (STATUS_DRAFT.equals(old.getStatus())) {
+            throw new BizException("草稿合同请直接修改后提交，无需重签");
+        }
+        int nextVersion = nzVersion(old.getVersion()) + 1;
+        EduContract fresh = new EduContract();
+        fresh.setOrgId(old.getOrgId());
+        fresh.setOrderId(old.getOrderId());
+        fresh.setStudentId(old.getStudentId());
+        fresh.setTitle(old.getTitle());
+        fresh.setContentHtml(old.getContentHtml());
+        fresh.setStatus(STATUS_DRAFT);
+        fresh.setContractType(old.getContractType() == null ? TYPE_MAIN : old.getContractType());
+        fresh.setVersion(nextVersion);
+        fresh.setParentContractId(parentOf(old));
+        fresh.setExpireAt(LocalDateTime.now().plusDays(30));
+        fresh.setCreatedAt(LocalDateTime.now());
+        fresh.setUpdatedAt(LocalDateTime.now());
+        contractMapper.insert(fresh);
+        old.setStatus(STATUS_VOID);
+        old.setSupersededById(fresh.getId());
+        old.setVoidedAt(LocalDateTime.now());
+        old.setVoidReason(clip("重签作废，新版本 v" + nextVersion
+                + (reason == null || reason.isBlank() ? "" : "：" + reason), 200));
+        old.setUpdatedAt(LocalDateTime.now());
+        contractMapper.updateById(old);
+        return detail(fresh.getId());
+    }
+
+    /**
+     * 待签署合同过期：PENDING_SIGN 且超过 expireAt 置 EXPIRED
+     */
+    @Transactional
+    public int expireOverdue() {
+        return contractMapper.update(null, new LambdaUpdateWrapper<EduContract>()
+                .in(EduContract::getStatus, List.of(STATUS_PENDING_SIGN, STATUS_UNSIGNED))
+                .isNotNull(EduContract::getExpireAt)
+                .lt(EduContract::getExpireAt, LocalDateTime.now())
+                .set(EduContract::getStatus, STATUS_EXPIRED)
+                .set(EduContract::getUpdatedAt, LocalDateTime.now()));
+    }
+
+    /**
+     * 物理删除：仅草稿允许；其它状态统一返回 403，由作废接口留痕
+     */
+    @Transactional
+    public Map<String, Object> deleteDraft(Long id) {
+        EduContract contract = requireContract(id);
+        if (!STATUS_DRAFT.equals(contract.getStatus())) {
+            throw new BizException(403, "除草稿外禁止物理删除合同，请使用作废并保留审计痕迹");
+        }
+        contractMapper.deleteById(id);
+        return Map.of("deleted", true, "id", id);
+    }
+
+    private record ContractDraft(String html, String title) {
+    }
+
+    private ContractDraft draftOf(EduOrder order) {
         Student student = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
         Org org = orgMapper.selectById(UserContext.orgId());
         String studentName = student == null ? "学员" : defaultIfBlank(student.getName(), "学员");
@@ -102,6 +269,12 @@ public class ContractService {
         String amount = net.setScale(2, RoundingMode.HALF_UP).toPlainString();
         String lessons = String.valueOf(EnrollmentService.nz(order.getLessons()));
         String orgName = org == null ? "启明教育" : defaultIfBlank(org.getName(), "启明教育");
+        // 校区地址缺失时合同仍要能生成：统一落「校区地址待完善」，不让合同出现空白地址
+        Long campusId = order.getCampusId() != null ? order.getCampusId()
+                : (student == null ? null : student.getCampusId());
+        com.qiming.ai.entity.Campus campus = campusId == null ? null : campusMapper.selectById(campusId);
+        String campusAddress = campus == null ? "" : defaultIfBlank(campus.getAddress(), "");
+        String addressText = campusAddress.isBlank() ? "校区地址待完善（请联系校区补充）" : campusAddress;
         String html = render(template(UserContext.orgId()), Map.of(
                 "学生姓名", escape(studentName),
                 "家长姓名", escape(parentName),
@@ -109,33 +282,17 @@ public class ContractService {
                 "金额", escape(amount),
                 "课时", escape(lessons),
                 "机构", escape(orgName),
+                "校区地址", escape(addressText),
                 "签署日期", LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))));
-        String title = orgName + " · " + studentName + " 培训服务合同";
+        return new ContractDraft(html, orgName + " · " + studentName + " 培训服务合同");
+    }
 
-        EduContract contract = contractMapper.selectOne(new LambdaQueryWrapper<EduContract>()
-                .eq(EduContract::getOrgId, UserContext.orgId())
-                .eq(EduContract::getOrderId, order.getId())
-                .orderByDesc(EduContract::getId)
-                .last("limit 1"));
-        if (contract == null) {
-            contract = new EduContract();
-            contract.setOrgId(UserContext.orgId());
-            contract.setOrderId(order.getId());
-            contract.setStudentId(order.getStudentId());
-            contract.setTitle(title);
-            contract.setContentHtml(html);
-            contract.setStatus(STATUS_UNSIGNED);
-            contract.setCreatedAt(LocalDateTime.now());
-            contract.setUpdatedAt(LocalDateTime.now());
-            contractMapper.insert(contract);
-        } else {
-            contract.setTitle(title);
-            contract.setContentHtml(html);
-            contract.setStatus(STATUS_UNSIGNED);
-            contract.setUpdatedAt(LocalDateTime.now());
-            contractMapper.updateById(contract);
-        }
-        return detail(contract.getId());
+    private Long parentOf(EduContract contract) {
+        return contract.getParentContractId() == null ? contract.getId() : contract.getParentContractId();
+    }
+
+    private int nzVersion(Integer version) {
+        return version == null ? 1 : version;
     }
 
     /**
@@ -152,6 +309,8 @@ public class ContractService {
                 .eq(EduContract::getOrgId, UserContext.orgId())
                 .ne(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getStatus, STATUS_VOID)
+                .set(EduContract::getVoidedAt, LocalDateTime.now())
+                .set(EduContract::getVoidReason, "人工作废")
                 .set(EduContract::getUpdatedAt, LocalDateTime.now()));
         if (rows == 0) {
             throw new BizException("合同状态已变化，请刷新后重试");
@@ -172,6 +331,8 @@ public class ContractService {
                 .eq(EduContract::getOrderId, orderId)
                 .ne(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getStatus, STATUS_VOID)
+                .set(EduContract::getVoidedAt, LocalDateTime.now())
+                .set(EduContract::getVoidReason, "订单整单退费自动作废")
                 .set(EduContract::getUpdatedAt, LocalDateTime.now()));
     }
 
@@ -228,14 +389,15 @@ public class ContractService {
         if (STATUS_SIGNED.equals(contract.getStatus())) {
             throw new BizException("该合同已签署，无需重复签署");
         }
-        if (STATUS_VOID.equals(contract.getStatus())) {
-            throw new BizException("该合同已作废，不能签署");
+        if (!List.of(STATUS_PENDING_SIGN, STATUS_UNSIGNED).contains(contract.getStatus())) {
+            throw new BizException(STATUS_DRAFT.equals(contract.getStatus())
+                    ? "合同还未提交签署" : "该合同已" + statusLabel(contract.getStatus()) + "，不能签署");
         }
         String signer = defaultIfBlank(signerName, signerOf());
         LocalDateTime now = LocalDateTime.now();
         int rows = contractMapper.update(null, new LambdaUpdateWrapper<EduContract>()
                 .eq(EduContract::getId, contract.getId())
-                .eq(EduContract::getStatus, STATUS_UNSIGNED)
+                .in(EduContract::getStatus, List.of(STATUS_PENDING_SIGN, STATUS_UNSIGNED))
                 .set(EduContract::getStatus, STATUS_SIGNED)
                 .set(EduContract::getSignedBy, signer)
                 .set(EduContract::getSignedAt, now)
@@ -271,8 +433,15 @@ public class ContractService {
         view.put("studentId", contract.getStudentId());
         view.put("title", contract.getTitle());
         view.put("status", contract.getStatus());
-        view.put("statusLabel", STATUS_SIGNED.equals(contract.getStatus()) ? "已签署"
-                : STATUS_VOID.equals(contract.getStatus()) ? "已作废" : "待签署");
+        view.put("statusLabel", statusLabel(contract.getStatus()));
+        view.put("contractType", contract.getContractType());
+        view.put("contractTypeLabel", TYPE_SUPPLEMENT.equals(contract.getContractType()) ? "补充协议" : "主合同");
+        view.put("parentContractId", contract.getParentContractId());
+        view.put("version", contract.getVersion());
+        view.put("expireAt", contract.getExpireAt());
+        view.put("voidedAt", contract.getVoidedAt());
+        view.put("voidReason", contract.getVoidReason());
+        view.put("supersededById", contract.getSupersededById());
         view.put("signedBy", contract.getSignedBy());
         view.put("signedAt", contract.getSignedAt());
         view.put("signIp", contract.getSignIp());
@@ -334,6 +503,25 @@ public class ContractService {
     private String signerOf() {
         SysUser user = userMapper.selectById(UserContext.userId());
         return user == null || user.getName() == null ? "家长" : user.getName();
+    }
+
+    private String statusLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case STATUS_DRAFT -> "草稿";
+            case STATUS_PENDING_SIGN -> "待签署";
+            case STATUS_SIGNED -> "已签署";
+            case STATUS_EXPIRED -> "已过期";
+            case STATUS_VOID -> "已作废";
+            case STATUS_SUPERSEDED -> "已被重签替代";
+            default -> status;
+        };
+    }
+
+    private String clip(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private String defaultIfBlank(String value, String fallback) {

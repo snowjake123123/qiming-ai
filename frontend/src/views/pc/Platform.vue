@@ -55,7 +55,7 @@
               <span v-if="org.wecomConfigured" class="tag tag-cinnabar">企微已接入</span>
             </div>
             <div class="small muted" style="margin-top: 2px">
-              {{ org.categoryName || '少儿英语' }} · 联系人：{{ org.contactName || '未填' }} {{ org.contactPhone || '' }} · 创建于 {{ (org.createdAt || '').slice(0, 10) }}
+              {{ org.categoryName || '少儿英语' }} · 联系人：{{ org.contactName || '联系人待补充' }} {{ org.contactPhone || '' }} · 创建于 {{ (org.createdAt || '').slice(0, 10) }}
             </div>
           </div>
           <div class="row org-actions">
@@ -260,7 +260,7 @@
       <div class="stack">
         <div class="field"><label>企业名称</label><input v-model="editForm.name" class="input" /></div>
         <div class="field-row">
-          <div class="field"><label>联系人</label><input v-model="editForm.contactName" class="input" /></div>
+          <div class="field"><label>联系人（必填）</label><input v-model.trim="editForm.contactName" class="input" /></div>
           <div class="field"><label>联系电话</label><input v-model="editForm.contactPhone" class="input" /></div>
         </div>
         <div class="field">
@@ -698,6 +698,15 @@ const openEditOrg = (org) => {
 }
 
 const saveOrg = async () => {
+  if (!editForm.name) {
+    notify('请填写企业名称')
+    return
+  }
+  // 平台管理里的机构联系人不能为空：合同 / 通知需要能联系到机构负责人
+  if (!editForm.contactName) {
+    notify('请填写机构联系人')
+    return
+  }
   try {
     await api.updateOrg(editForm.id, { ...editForm })
     notify('已保存')

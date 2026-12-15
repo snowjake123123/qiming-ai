@@ -63,7 +63,16 @@ public class PayrollService {
     public static final String KEY_TEACHER_RULE_PREFIX = "payroll_rule_teacher_";
 
     public static final String STATUS_DRAFT = "DRAFT";
+    public static final String STATUS_PENDING_REVIEW = "PENDING_REVIEW";
     public static final String STATUS_CONFIRMED = "CONFIRMED";
+    public static final String STATUS_PAID = "PAID";
+    public static final String STATUS_VOID = "VOID";
+    public static final String STATUS_SUPERSEDED = "SUPERSEDED";
+    public static final List<String> STATUSES = List.of(STATUS_DRAFT, STATUS_PENDING_REVIEW,
+            STATUS_CONFIRMED, STATUS_PAID, STATUS_VOID, STATUS_SUPERSEDED);
+
+    public static final String LESSON_CLASS = "CLASS";
+    public static final String LESSON_ONE_ON_ONE = "ONE_ON_ONE";
 
     private static final BigDecimal DEFAULT_UNIT_PRICE = new BigDecimal("100");
     private static final BigDecimal MAX_UNIT_PRICE = new BigDecimal("100000");
@@ -122,73 +131,86 @@ public class PayrollService {
         List<Attendance> attendances = lessons.isEmpty() ? List.of()
                 : attendanceMapper.selectList(new LambdaQueryWrapper<Attendance>()
                 .in(Attendance::getLessonId, lessons.stream().map(Lesson::getId).toList()));
-        // 考勤只有 lesson_id，先按课次归到老师名下，避免逐条查课次
-        Map<Long, List<Attendance>> attendanceByTeacher = new HashMap<>();
-        for (Attendance record : attendances) {
-            Lesson lesson = lessonIndex.get(record.getLessonId());
-            if (lesson == null) {
-                continue;
-            }
-            attendanceByTeacher.computeIfAbsent(lesson.getTeacherId(), key -> new ArrayList<>()).add(record);
-        }
-        Map<Long, Integer> lessonCountByTeacher = lessons.stream()
-                .collect(Collectors.groupingBy(Lesson::getTeacherId, Collectors.summingInt(lesson -> 1)));
-
-        Map<Long, String> names = userNames(orgId, lessonCountByTeacher.keySet());
+        // 班级课与 1对1 分行计价：同一老师同月可能同时存在两条课酬
+        Map<String, List<Lesson>> grouped = lessons.stream()
+                .collect(Collectors.groupingBy(lesson -> lesson.getTeacherId() + "#" + lessonType(lesson)));
+        Set<Long> teacherIds = lessons.stream().map(Lesson::getTeacherId).collect(Collectors.toSet());
+        Map<Long, String> names = userNames(orgId, teacherIds);
         LocalDateTime now = LocalDateTime.now();
         int created = 0;
         int updated = 0;
+        int superseded = 0;
         List<Map<String, Object>> skipped = new ArrayList<>();
-        for (Map.Entry<Long, Integer> entry : lessonCountByTeacher.entrySet()) {
-            Long teacherId = entry.getKey();
-            int lessonCount = entry.getValue();
+        for (Map.Entry<String, List<Lesson>> entry : grouped.entrySet()) {
+            String[] keyParts = entry.getKey().split("#");
+            Long teacherId = Long.valueOf(keyParts[0]);
+            String lessonType = keyParts[1];
+            List<Lesson> groupLessons = entry.getValue();
+            Set<Long> groupLessonIds = groupLessons.stream().map(Lesson::getId).collect(Collectors.toSet());
             int attendanceCount = 0;
             Set<String> consumedPairs = new HashSet<>();
-            for (Attendance record : attendanceByTeacher.getOrDefault(teacherId, List.of())) {
+            for (Attendance record : attendances) {
+                if (!groupLessonIds.contains(record.getLessonId())) {
+                    continue;
+                }
                 if (!"PRESENT".equals(record.getStatus()) && !"LATE".equals(record.getStatus())) {
                     continue;
                 }
                 attendanceCount++;
                 consumedPairs.add(record.getLessonId() + "#" + record.getStudentId());
             }
+            int lessonCount = groupLessons.size();
             int consumedCount = consumedPairs.size();
             Rule rule = effectiveRule(orgId, teacherId, ym);
             int base = baseCount(rule.ruleType(), lessonCount, consumedCount, attendanceCount);
             BigDecimal amount = rule.unitPrice().multiply(BigDecimal.valueOf(base))
                     .setScale(2, RoundingMode.HALF_UP);
 
-            EduTeacherPayroll record = payrollMapper.selectOne(new LambdaQueryWrapper<EduTeacherPayroll>()
-                    .eq(EduTeacherPayroll::getOrgId, orgId)
-                    .eq(EduTeacherPayroll::getTeacherId, teacherId)
-                    .eq(EduTeacherPayroll::getPayMonth, monthKey)
-                    .last("limit 1"));
-            if (record != null && STATUS_CONFIRMED.equals(record.getStatus())) {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("teacherId", teacherId);
-                item.put("teacherName", names.getOrDefault(teacherId, ""));
-                item.put("reason", "该月已确认，重复生成不覆盖（如需重算请先撤回为待复核）");
-                skipped.add(item);
+            EduTeacherPayroll latest = latestVersion(orgId, teacherId, monthKey, lessonType);
+            if (latest != null && STATUS_PAID.equals(latest.getStatus())) {
+                skipped.add(skipItem(teacherId, names, lessonType,
+                        "该月已发放，不能覆盖重算；如需更正请走「冲正 + 补发」"));
                 continue;
             }
-            boolean insert = record == null;
+            boolean createNewVersion = latest != null
+                    && (STATUS_CONFIRMED.equals(latest.getStatus()) || STATUS_VOID.equals(latest.getStatus()));
+            if (createNewVersion) {
+                // 已确认 / 已作废的版本不覆盖：生成新版本，旧版置 SUPERSEDED
+                EduTeacherPayroll version = new EduTeacherPayroll();
+                version.setOrgId(orgId);
+                version.setTeacherId(teacherId);
+                version.setPayMonth(monthKey);
+                version.setLessonType(lessonType);
+                version.setVersion(nz(latest.getVersion()) + 1);
+                version.setParentId(latest.getParentId() == null ? latest.getId() : latest.getParentId());
+                version.setStatus(STATUS_DRAFT);
+                version.setCreatedAt(now);
+                fillCalculation(version, rule, lessonCount, consumedCount, attendanceCount, amount, userId, now);
+                payrollMapper.insert(version);
+                latest.setStatus(STATUS_SUPERSEDED);
+                latest.setSupersededById(version.getId());
+                latest.setUpdatedAt(now);
+                payrollMapper.updateById(latest);
+                superseded++;
+                created++;
+                continue;
+            }
+            boolean insert = latest == null;
+            EduTeacherPayroll record = insert ? new EduTeacherPayroll() : latest;
             if (insert) {
-                record = new EduTeacherPayroll();
                 record.setOrgId(orgId);
                 record.setTeacherId(teacherId);
                 record.setPayMonth(monthKey);
+                record.setLessonType(lessonType);
+                record.setVersion(1);
                 record.setStatus(STATUS_DRAFT);
                 record.setCreatedAt(now);
             }
-            record.setRuleType(rule.ruleType());
-            record.setUnitPrice(rule.unitPrice());
-            record.setLessonCount(lessonCount);
-            record.setConsumedCount(consumedCount);
-            record.setAttendanceCount(attendanceCount);
-            record.setAmount(amount);
-            record.setUpdatedBy(userId);
-            record.setUpdatedAt(now);
+            fillCalculation(record, rule, lessonCount, consumedCount, attendanceCount, amount, userId, now);
             if (insert) {
                 payrollMapper.insert(record);
+                record.setParentId(record.getId());
+                payrollMapper.updateById(record);
                 created++;
             } else {
                 payrollMapper.updateById(record);
@@ -198,8 +220,44 @@ public class PayrollService {
         Map<String, Object> result = view(orgId, monthKey);
         result.put("created", created);
         result.put("updated", updated);
+        result.put("superseded", superseded);
         result.put("skipped", skipped);
         return result;
+    }
+
+    private void fillCalculation(EduTeacherPayroll record, Rule rule, int lessonCount, int consumedCount,
+                                 int attendanceCount, BigDecimal amount, Long userId, LocalDateTime now) {
+        record.setRuleType(rule.ruleType());
+        record.setUnitPrice(rule.unitPrice());
+        record.setLessonCount(lessonCount);
+        record.setConsumedCount(consumedCount);
+        record.setAttendanceCount(attendanceCount);
+        record.setAmount(amount);
+        record.setUpdatedBy(userId);
+        record.setUpdatedAt(now);
+    }
+
+    private EduTeacherPayroll latestVersion(Long orgId, Long teacherId, String monthKey, String lessonType) {
+        return payrollMapper.selectOne(new LambdaQueryWrapper<EduTeacherPayroll>()
+                .eq(EduTeacherPayroll::getOrgId, orgId)
+                .eq(EduTeacherPayroll::getTeacherId, teacherId)
+                .eq(EduTeacherPayroll::getPayMonth, monthKey)
+                .eq(EduTeacherPayroll::getLessonType, lessonType)
+                .orderByDesc(EduTeacherPayroll::getVersion)
+                .last("limit 1"));
+    }
+
+    private Map<String, Object> skipItem(Long teacherId, Map<Long, String> names, String lessonType, String reason) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("teacherId", teacherId);
+        item.put("teacherName", names.getOrDefault(teacherId, ""));
+        item.put("lessonType", lessonType);
+        item.put("reason", reason);
+        return item;
+    }
+
+    private String lessonType(Lesson lesson) {
+        return lesson.getClassId() == null ? LESSON_ONE_ON_ONE : LESSON_CLASS;
     }
 
     /**
@@ -228,20 +286,39 @@ public class PayrollService {
         int totalConsumed = 0;
         int totalAttendance = 0;
         int confirmed = 0;
+        int paid = 0;
+        int pendingReview = 0;
+        int draft = 0;
         for (EduTeacherPayroll row : rows) {
             items.add(rowView(row, names));
+            // 作废 / 被替代版本不进入合计，冲正单（负数）正常参与合计
+            if (STATUS_VOID.equals(row.getStatus()) || STATUS_SUPERSEDED.equals(row.getStatus())) {
+                continue;
+            }
             totalAmount = totalAmount.add(nz(row.getAmount()));
             totalLessons += nz(row.getLessonCount());
             totalConsumed += nz(row.getConsumedCount());
             totalAttendance += nz(row.getAttendanceCount());
             if (STATUS_CONFIRMED.equals(row.getStatus())) {
                 confirmed++;
+            } else if (STATUS_PAID.equals(row.getStatus())) {
+                paid++;
+            } else if (STATUS_PENDING_REVIEW.equals(row.getStatus())) {
+                pendingReview++;
+            } else if (STATUS_DRAFT.equals(row.getStatus())) {
+                draft++;
             }
         }
+        long teacherCount = rows.stream().map(EduTeacherPayroll::getTeacherId).filter(Objects::nonNull).distinct().count();
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("teacherCount", rows.size());
-        summary.put("confirmedCount", confirmed);
-        summary.put("draftCount", rows.size() - confirmed);
+        summary.put("teacherCount", teacherCount);
+        summary.put("recordCount", rows.size());
+        summary.put("confirmedCount", confirmed + paid);
+        summary.put("paidCount", paid);
+        summary.put("pendingReviewCount", pendingReview);
+        summary.put("draftCount", draft);
+        summary.put("voidCount", rows.stream().filter(r -> STATUS_VOID.equals(r.getStatus())).count());
+        summary.put("supersededCount", rows.stream().filter(r -> STATUS_SUPERSEDED.equals(r.getStatus())).count());
         summary.put("lessonCount", totalLessons);
         summary.put("consumedCount", totalConsumed);
         summary.put("attendanceCount", totalAttendance);
@@ -279,8 +356,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
-        if (STATUS_CONFIRMED.equals(record.getStatus())) {
-            throw new BizException("已确认的课酬记录不能删除，请先撤回为待复核");
+        if (!List.of(STATUS_DRAFT, STATUS_VOID).contains(record.getStatus())) {
+            throw new BizException("只有待提交或已作废的课酬记录可以删除，已确认 / 已发放请先作废或冲正");
         }
         payrollMapper.deleteById(id);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -298,7 +375,7 @@ public class PayrollService {
             throw new BizException(404, "课酬记录不存在");
         }
         Map<String, Object> data = body == null ? Map.of() : body;
-        if (STATUS_CONFIRMED.equals(record.getStatus())) {
+        if (!List.of(STATUS_DRAFT, STATUS_PENDING_REVIEW).contains(record.getStatus())) {
             boolean amountChanged = data.containsKey("amount")
                     && requireMoney(data.get("amount")).compareTo(nz(record.getAmount())) != 0;
             String requestedRemark = data.containsKey("remark")
@@ -307,7 +384,7 @@ public class PayrollService {
                     && !Objects.equals(requestedRemark, record.getRemark())
                     && !(text(record.getRemark()).isBlank() && text(requestedRemark).isBlank());
             if (amountChanged || remarkChanged) {
-                throw new BizException("已确认的课酬记录不能直接修改金额或备注，请先撤回为待复核状态");
+                throw new BizException("已确认 / 已发放 / 已作废的课酬不能直接修改金额或备注，请重算生成新版本");
             }
         }
         if (data.containsKey("amount")) {
@@ -318,14 +395,10 @@ public class PayrollService {
         }
         if (data.containsKey("status")) {
             String status = text(data.get("status")).toUpperCase();
-            if (!STATUS_DRAFT.equals(status) && !STATUS_CONFIRMED.equals(status)) {
-                throw new BizException("状态只能是 DRAFT（待复核）或 CONFIRMED（已确认）");
+            if (!STATUSES.contains(status)) {
+                throw new BizException("状态不合法，可选：" + String.join(" / ", STATUSES));
             }
-            // 已确认 → 待复核只能走撤回接口，通用 PUT 不允许回退状态
-            if (STATUS_CONFIRMED.equals(record.getStatus()) && STATUS_DRAFT.equals(status)) {
-                throw new BizException("已确认的课酬请使用「撤回」操作回到待复核");
-            }
-            record.setStatus(status);
+            applyTransition(record, status);
         }
         record.setUpdatedBy(userId);
         record.setUpdatedAt(LocalDateTime.now());
@@ -341,7 +414,38 @@ public class PayrollService {
     }
 
     /**
-     * 撤回已确认课酬：状态回到待复核，金额与课时快照不动，重新生成时才会按最新数据覆盖
+     * 状态机：DRAFT → PENDING_REVIEW → CONFIRMED → PAID；任一步可 VOID。
+     * PAID 后不能回退，只能走冲正 + 补发。
+     */
+    private void applyTransition(EduTeacherPayroll record, String target) {
+        String current = record.getStatus() == null ? STATUS_DRAFT : record.getStatus();
+        if (STATUS_VOID.equals(target) || STATUS_SUPERSEDED.equals(target)) {
+            if (STATUS_PAID.equals(current)) {
+                throw new BizException("已发放的课酬只能走冲正 + 补发，不能直接作废");
+            }
+            record.setStatus(target);
+            return;
+        }
+        boolean allowed = switch (current) {
+            case STATUS_DRAFT -> STATUS_PENDING_REVIEW.equals(target);
+            case STATUS_PENDING_REVIEW -> STATUS_CONFIRMED.equals(target) || STATUS_DRAFT.equals(target);
+            case STATUS_CONFIRMED -> STATUS_PAID.equals(target);
+            default -> false;
+        };
+        if (!allowed) {
+            throw new BizException("课酬状态不能从 " + statusLabel(current) + " 直接变为 " + statusLabel(target));
+        }
+        record.setStatus(target);
+        if (STATUS_CONFIRMED.equals(target)) {
+            record.setConfirmedAt(LocalDateTime.now());
+        }
+        if (STATUS_PAID.equals(target)) {
+            record.setPaidAt(LocalDateTime.now());
+        }
+    }
+
+    /**
+     * 撤回已确认课酬：按状态机作废（VOID），不覆盖历史版本；重新生成会产生新版本
      */
     @Transactional
     public Map<String, Object> reset(Long orgId, Long userId, Long id) {
@@ -350,9 +454,10 @@ public class PayrollService {
             throw new BizException(404, "课酬记录不存在");
         }
         if (!STATUS_CONFIRMED.equals(record.getStatus())) {
-            throw new BizException(400, "只有已确认的课酬可以撤回");
+            throw new BizException(400, "只有已确认的课酬可以撤回作废；已发放请走冲正 + 补发");
         }
-        record.setStatus(STATUS_DRAFT);
+        record.setStatus(STATUS_VOID);
+        record.setRemark(clip((record.getRemark() == null ? "" : record.getRemark() + " ") + "撤回作废", 480));
         record.setUpdatedBy(userId);
         record.setUpdatedAt(LocalDateTime.now());
         payrollMapper.updateById(record);
@@ -365,6 +470,184 @@ public class PayrollService {
     }
 
     /**
+     * 确认发放：CONFIRMED → PAID，记录发放时间
+     */
+    @Transactional
+    public Map<String, Object> pay(Long orgId, Long userId, Long id) {
+        EduTeacherPayroll record = requireRecord(orgId, id);
+        if (!STATUS_CONFIRMED.equals(record.getStatus())) {
+            throw new BizException("只有已确认的课酬可以发放");
+        }
+        record.setStatus(STATUS_PAID);
+        record.setPaidAt(LocalDateTime.now());
+        record.setUpdatedBy(userId);
+        record.setUpdatedAt(LocalDateTime.now());
+        payrollMapper.updateById(record);
+        return rowView(record, userNames(orgId, userIdsOf(record)));
+    }
+
+    /**
+     * 已发放课酬冲正 + 补发：原单保持 PAID，新增负数冲正单与一张待确认补发单，
+     * 金额可在补发单上调整为正确值后重新确认发放。
+     */
+    @Transactional
+    public Map<String, Object> reverse(Long orgId, Long userId, Long id, String reason) {
+        EduTeacherPayroll origin = requireRecord(orgId, id);
+        if (!STATUS_PAID.equals(origin.getStatus())) {
+            throw new BizException("只有已发放的课酬可以冲正");
+        }
+        int baseVersion = nz(origin.getVersion());
+        LocalDateTime now = LocalDateTime.now();
+        Long rootId = origin.getParentId() == null ? origin.getId() : origin.getParentId();
+
+        EduTeacherPayroll reversal = copyOf(origin);
+        reversal.setAmount(nz(origin.getAmount()).negate());
+        reversal.setStatus(STATUS_PAID);
+        reversal.setLessonType(origin.getLessonType());
+        reversal.setVersion(baseVersion + 1);
+        reversal.setParentId(rootId);
+        reversal.setReversalOfId(origin.getId());
+        reversal.setSourceMonth(origin.getPayMonth());
+        reversal.setSupplement(1);
+        reversal.setRemark(clip("冲正原课酬 #" + origin.getId() + (reason == null || reason.isBlank() ? "" : "：" + reason), 480));
+        reversal.setCreatedAt(now);
+        reversal.setUpdatedAt(now);
+        reversal.setPaidAt(now);
+        reversal.setUpdatedBy(userId);
+        payrollMapper.insert(reversal);
+
+        EduTeacherPayroll reissue = copyOf(origin);
+        reissue.setAmount(nz(origin.getAmount()));
+        reissue.setStatus(STATUS_DRAFT);
+        reissue.setLessonType(origin.getLessonType());
+        reissue.setVersion(baseVersion + 2);
+        reissue.setParentId(rootId);
+        reissue.setReversalOfId(origin.getId());
+        reissue.setSourceMonth(origin.getPayMonth());
+        reissue.setSupplement(1);
+        reissue.setRemark(clip("补发原课酬 #" + origin.getId() + "，请核对金额后重新确认", 480));
+        reissue.setCreatedAt(now);
+        reissue.setUpdatedAt(now);
+        reissue.setConfirmedAt(null);
+        reissue.setPaidAt(null);
+        reissue.setUpdatedBy(userId);
+        payrollMapper.insert(reissue);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("reversal", rowView(reversal, userNames(orgId, userIdsOf(reversal))));
+        result.put("reissue", rowView(reissue, userNames(orgId, userIdsOf(reissue))));
+        return result;
+    }
+
+    /**
+     * 跨月补发：在发现月生成补发单并引用原结算月份，金额为补发差额
+     */
+    @Transactional
+    public Map<String, Object> supplement(Long orgId, Long userId, Long teacherId, String month,
+                                          String sourceMonth, String lessonType, BigDecimal amount, String remark) {
+        if (teacherId == null) {
+            throw new BizException("请选择老师");
+        }
+        YearMonth ym = parseMonth(month);
+        String source = sourceMonth == null || sourceMonth.isBlank() ? null : parseMonth(sourceMonth).toString();
+        if (source != null && source.equals(ym.toString())) {
+            throw new BizException("补发单必须引用其他月份");
+        }
+        String type = LESSON_ONE_ON_ONE.equalsIgnoreCase(lessonType) ? LESSON_ONE_ON_ONE : LESSON_CLASS;
+        EduTeacherPayroll latest = latestVersion(orgId, teacherId, ym.toString(), type);
+        LocalDateTime now = LocalDateTime.now();
+        EduTeacherPayroll record = new EduTeacherPayroll();
+        record.setOrgId(orgId);
+        record.setTeacherId(teacherId);
+        record.setPayMonth(ym.toString());
+        record.setLessonType(type);
+        record.setRuleType(latest == null ? RULE_LESSON : latest.getRuleType());
+        record.setUnitPrice(latest == null ? DEFAULT_UNIT_PRICE : latest.getUnitPrice());
+        record.setLessonCount(0);
+        record.setConsumedCount(0);
+        record.setAttendanceCount(0);
+        record.setAmount(requireSignedMoney(amount));
+        record.setStatus(STATUS_DRAFT);
+        record.setVersion(latest == null ? 1 : nz(latest.getVersion()) + 1);
+        record.setParentId(latest == null ? null : (latest.getParentId() == null ? latest.getId() : latest.getParentId()));
+        record.setSourceMonth(source);
+        record.setSupplement(1);
+        record.setRemark(clip(remark == null || remark.isBlank() ? "跨月补发，引用原月 " + source : remark, 480));
+        record.setCreatedAt(now);
+        record.setUpdatedAt(now);
+        record.setUpdatedBy(userId);
+        payrollMapper.insert(record);
+        if (record.getParentId() == null) {
+            record.setParentId(record.getId());
+            payrollMapper.updateById(record);
+        }
+        return rowView(record, userNames(orgId, userIdsOf(record)));
+    }
+
+    /**
+     * 老师本人工资条：只返回自己的 CONFIRMED / PAID，家长与其他人不可见
+     */
+    public Map<String, Object> myPayslips(Long orgId, Long userId, String month) {
+        LambdaQueryWrapper<EduTeacherPayroll> query = new LambdaQueryWrapper<EduTeacherPayroll>()
+                .eq(EduTeacherPayroll::getOrgId, orgId)
+                .eq(EduTeacherPayroll::getTeacherId, userId)
+                .in(EduTeacherPayroll::getStatus, List.of(STATUS_CONFIRMED, STATUS_PAID))
+                .orderByDesc(EduTeacherPayroll::getPayMonth);
+        if (month != null && !month.isBlank()) {
+            query.eq(EduTeacherPayroll::getPayMonth, parseMonth(month).toString());
+        }
+        List<EduTeacherPayroll> rows = payrollMapper.selectList(query);
+        Map<Long, String> names = userNames(orgId, userIdsOf(rows));
+        List<Map<String, Object>> items = rows.stream().map(row -> rowView(row, names)).toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", items);
+        result.put("total", items.stream()
+                .map(item -> (BigDecimal) item.get("amount"))
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
+        return result;
+    }
+
+    private EduTeacherPayroll requireRecord(Long orgId, Long id) {
+        EduTeacherPayroll record = id == null ? null : payrollMapper.selectById(id);
+        if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
+            throw new BizException(404, "课酬记录不存在");
+        }
+        return record;
+    }
+
+    private Set<Long> userIdsOf(EduTeacherPayroll record) {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (record.getTeacherId() != null) {
+            ids.add(record.getTeacherId());
+        }
+        if (record.getUpdatedBy() != null) {
+            ids.add(record.getUpdatedBy());
+        }
+        return ids;
+    }
+
+    private Set<Long> userIdsOf(Collection<EduTeacherPayroll> records) {
+        Set<Long> ids = new LinkedHashSet<>();
+        for (EduTeacherPayroll record : records) {
+            ids.addAll(userIdsOf(record));
+        }
+        return ids;
+    }
+
+    private EduTeacherPayroll copyOf(EduTeacherPayroll origin) {
+        EduTeacherPayroll copy = new EduTeacherPayroll();
+        copy.setOrgId(origin.getOrgId());
+        copy.setTeacherId(origin.getTeacherId());
+        copy.setPayMonth(origin.getPayMonth());
+        copy.setRuleType(origin.getRuleType());
+        copy.setUnitPrice(origin.getUnitPrice());
+        copy.setLessonCount(origin.getLessonCount());
+        copy.setConsumedCount(origin.getConsumedCount());
+        copy.setAttendanceCount(origin.getAttendanceCount());
+        return copy;
+    }
+
+    /**
      * 导出 CSV（UTF-8 BOM，Excel 直接打开不乱码），含合计行
      */
     public byte[] exportCsv(Long orgId, String month) {
@@ -374,18 +657,20 @@ public class PayrollService {
         @SuppressWarnings("unchecked")
         Map<String, Object> summary = (Map<String, Object>) data.get("summary");
         List<String> lines = new ArrayList<>();
-        lines.add("月份,老师,计费规则,单价(元),课时数,课消节数,到课人次,应发金额(元),状态,备注,最后操作人,更新时间");
+        lines.add("月份,老师,课程类型,计费规则,单价(元),课时数,课消节数,到课人次,应发金额(元),状态,版本,备注,最后操作人,更新时间");
         for (Map<String, Object> row : items) {
             lines.add(String.join(",",
                     csv(row.get("month")),
                     csv(row.get("teacherName")),
+                    csv(row.get("lessonTypeLabel")),
                     csv(row.get("ruleTypeLabel")),
                     csv(row.get("unitPrice")),
                     csv(row.get("lessonCount")),
                     csv(row.get("consumedCount")),
                     csv(row.get("attendanceCount")),
                     csv(row.get("amount")),
-                    csv(STATUS_CONFIRMED.equals(row.get("status")) ? "已确认" : "待复核"),
+                    csv(row.get("statusLabel")),
+                    csv(row.get("version")),
                     csv(row.get("remark")),
                     csv(row.get("updatedByName")),
                     csv(dateText(row.get("updatedAt")))));
@@ -393,12 +678,12 @@ public class PayrollService {
         // 合计行：老师、规则、单价、状态、备注等非数值列留空
         lines.add(String.join(",",
                 csv("合计"),
-                csv(""), csv(""), csv(""),
+                csv(""), csv(""), csv(""), csv(""), csv(""),
                 csv(summary.get("lessonCount")),
                 csv(summary.get("consumedCount")),
                 csv(summary.get("attendanceCount")),
                 csv(summary.get("totalAmount")),
-                csv(""), csv(""), csv(""), csv("")));
+                csv(""), csv(""), csv(""), csv(""), csv("")));
         String content = "\uFEFF" + String.join("\r\n", lines) + "\r\n";
         return content.getBytes(StandardCharsets.UTF_8);
     }
@@ -424,10 +709,33 @@ public class PayrollService {
         item.put("attendanceCount", nz(row.getAttendanceCount()));
         item.put("amount", row.getAmount());
         item.put("status", row.getStatus());
+        item.put("statusLabel", statusLabel(row.getStatus()));
+        item.put("lessonType", row.getLessonType());
+        item.put("lessonTypeLabel", LESSON_ONE_ON_ONE.equals(row.getLessonType()) ? "1对1" : "班级课");
+        item.put("version", nz(row.getVersion()));
+        item.put("parentId", row.getParentId());
+        item.put("supersededById", row.getSupersededById());
+        item.put("reversalOfId", row.getReversalOfId());
+        item.put("sourceMonth", row.getSourceMonth());
+        item.put("supplement", nz(row.getSupplement()) == 1);
+        item.put("confirmedAt", row.getConfirmedAt());
+        item.put("paidAt", row.getPaidAt());
         item.put("remark", row.getRemark());
         item.put("updatedByName", row.getUpdatedBy() == null ? "" : names.getOrDefault(row.getUpdatedBy(), ""));
         item.put("updatedAt", row.getUpdatedAt());
         return item;
+    }
+
+    private String statusLabel(String status) {
+        return switch (status == null ? "" : status) {
+            case STATUS_DRAFT -> "待提交";
+            case STATUS_PENDING_REVIEW -> "待复核";
+            case STATUS_CONFIRMED -> "已确认";
+            case STATUS_PAID -> "已发放";
+            case STATUS_VOID -> "已作废";
+            case STATUS_SUPERSEDED -> "已被新版本替代";
+            default -> status;
+        };
     }
 
     private Map<String, Object> ruleView(Rule rule) {
@@ -547,6 +855,17 @@ public class PayrollService {
             throw new BizException("单价需在 0 ~ 100000 元之间");
         }
         return value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 补发差额允许负数：跨月改课时既可能补发也可能冲减
+     */
+    private BigDecimal requireSignedMoney(BigDecimal value) {
+        BigDecimal amount = value == null ? BigDecimal.ZERO : value;
+        if (amount.abs().compareTo(MAX_AMOUNT) > 0) {
+            throw new BizException("补发金额绝对值需在 0 ~ 10000000 元之间");
+        }
+        return amount.setScale(2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal requireMoney(Object raw) {

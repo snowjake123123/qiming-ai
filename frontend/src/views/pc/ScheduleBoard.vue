@@ -321,9 +321,15 @@ const planPreview = computed(() => {
 
 const lessonsAt = (day, hour) => (day.lessons || []).filter((l) => hourOf(l.startTime) === hour)
 const weekdayLabel = (weekday) => (weekdays[weekday - 1]?.label || '')
-const statusLabel = (status) => ({ PLANNED: '待上课', FINISHED: '已结课', CANCELED: '已取消' }[status] || status || '')
-const toneOf = (status) => (status === 'FINISHED' ? 'done' : status === 'CANCELED' ? 'canceled' : 'planned')
-const tagOf = (status) => (status === 'FINISHED' ? 'tag-plain' : status === 'CANCELED' ? 'tag-amber' : 'tag-jade')
+const statusLabel = (status) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', FINISHED: '已结课', CANCELED: '已取消'
+}[status] || status || '')
+const toneOf = (status) => (status === 'FINISHED' ? 'done'
+  : status === 'MISSED' ? 'missed' : status === 'CANCELED' ? 'canceled' : 'planned')
+const tagOf = (status) => (status === 'MISSED' ? 'tag-cinnabar'
+  : status === 'ONGOING' || status === 'PENDING_ROLLCALL' ? 'tag-amber'
+    : status === 'FINISHED' || status === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 
 const load = async () => {
   loading.value = true

@@ -89,8 +89,8 @@
                   <span v-if="row.campusName" class="small muted"> · {{ row.campusName }}</span>
                 </td>
                 <td>
-                  <span class="tag" :class="row.status === 'FINISHED' ? 'tag-plain' : 'tag-jade'">
-                    {{ row.status === 'FINISHED' ? '已结课' : '待上课' }}
+                  <span class="tag" :class="lessonTone(row.status)">
+                    {{ lessonStatusLabel(row.status) }}
                   </span>
                 </td>
                 <td>
@@ -173,6 +173,14 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+
+const lessonStatusLabel = (s) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', FINISHED: '已结课', CANCELED: '已取消'
+}[s] || '待上课')
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 import { api } from '../../api'
 import { oneOnOneApi } from '../../api/oneOnOne'
 import { useAuthStore } from '../../stores/auth'

@@ -112,7 +112,7 @@ const routes = [
       { path: 'album', component: () => import('../views/mobile/Album.vue'), meta: { title: '课堂相册', roles: TEACHING_ROLES } },
       { path: 'homework', component: () => import('../views/mobile/Homework.vue'), meta: { title: '作业批改', roles: TEACHING_ROLES } },
       // 经营类功能在手机上是只读视图：能看金额、状态与当天课次，写操作仍引导到电脑端
-      { path: 'payroll', component: () => import('../views/mobile/MobilePayroll.vue'), meta: { title: '教师课酬', roles: FINANCE_ROLES } },
+      { path: 'payroll', component: () => import('../views/mobile/MobilePayroll.vue'), meta: { title: '教师课酬', roles: [...FINANCE_ROLES, 'TEACHER'] } },
       { path: 'purchase', component: () => import('../views/mobile/MobilePurchase.vue'), meta: { title: '采购单', roles: FINANCE_ROLES } },
       { path: 'promotions', component: () => import('../views/mobile/MobilePromotions.vue'), meta: { title: '优惠方案', roles: FINANCE_ROLES } },
       { path: 'one-on-one', component: () => import('../views/mobile/MobileOneOnOne.vue'), meta: { title: '1 对 1 排课', roles: TEACHING_ROLES } },

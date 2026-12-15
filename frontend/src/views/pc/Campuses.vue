@@ -84,8 +84,8 @@
           </div>
         </div>
         <div class="field">
-          <label>校区地址</label>
-          <input v-model.trim="campusForm.address" class="input" placeholder="详细地址" />
+          <label>校区地址（必填）</label>
+          <input v-model.trim="campusForm.address" class="input" placeholder="详细地址，用于合同与上课提醒" />
         </div>
         <div class="field">
           <label>校区负责人</label>
@@ -165,6 +165,10 @@ const openCampus = (campus) => {
 const saveCampus = async () => {
   if (!campusForm.name) {
     notify('请填写校区名称')
+    return
+  }
+  if (!campusForm.address) {
+    notify('请填写校区地址，合同与上课提醒会用到')
     return
   }
   campusSaving.value = true
