@@ -1,0 +1,356 @@
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-title">渠道活码</div>
+        <div class="page-sub">每个顾问 / 每个投放入口一个专属码，扫码进来的家长自动归到对应渠道</div>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-sm" @click="load">刷新</button>
+        <button class="btn btn-sm btn-primary" @click="openCreate"><Icon name="plus" :size="14" /> 新建渠道</button>
+      </div>
+    </div>
+
+    <div class="info-line" style="margin-bottom: 14px">
+      每个渠道生成一张「扫码落地页」：家长扫码先看到专属顾问信息和顾问二维码，可加企微或直接留电话。
+      打开即记录扫码，留资自动进入线索公海并归属本渠道；企微未配置也能先投物料、收电话线索。
+    </div>
+
+    <div class="grid grid-2">
+      <div v-for="channel in channels" :key="channel.id" class="card channel-card">
+        <div class="row">
+          <div class="channel-icon"><Icon name="channel" :size="18" /></div>
+          <div style="min-width: 0">
+            <b style="font-size: 15px">{{ channel.name }}</b>
+            <div class="small muted mono">渠道码 {{ channel.code }}</div>
+          </div>
+          <span class="spacer"></span>
+          <span class="tag" :class="channel.status === 'ACTIVE' ? 'tag-jade' : 'tag-plain'">
+            {{ channel.status === 'ACTIVE' ? '使用中' : '已停用' }}
+          </span>
+        </div>
+
+        <div class="channel-stats">
+          <div><span class="small muted">扫码</span><b class="mono">{{ channel.scanCount || 0 }}</b></div>
+          <div><span class="small muted">线索</span><b class="mono">{{ channel.leadCount }}</b></div>
+          <div><span class="small muted">成交</span><b class="mono">{{ channel.signedCount }}</b></div>
+          <div><span class="small muted">转化率</span><b class="mono">{{ channel.conversion }}%</b></div>
+        </div>
+
+        <div class="small muted" style="margin-top: 8px">
+          投放成本 ￥{{ Number(channel.cost || 0).toFixed(2) }} · 今日扫码 {{ channel.scanToday || 0 }} 人 · 校区：{{ channel.campusName || '总部' }} · 负责人：{{ channel.ownerName || '未指定' }} · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
+        </div>
+
+        <div class="row" style="margin-top: 12px; flex-wrap: wrap">
+          <button class="btn btn-sm btn-pine" @click="openMaterial(channel)">渠道物料</button>
+          <button class="btn btn-sm" @click="copy(channel.publicUrl)">复制链接</button>
+          <span class="spacer"></span>
+          <button class="btn btn-sm" :disabled="busy === channel.id" @click="refreshQr(channel)">
+            {{ busy === channel.id ? '生成中…' : '生成顾问码' }}
+          </button>
+          <button class="btn btn-sm" @click="openEdit(channel)">编辑</button>
+          <button v-if="channel.status === 'ACTIVE'" class="btn btn-sm btn-ghost" @click="askStop(channel)">停用</button>
+          <button v-else class="btn btn-sm btn-ghost" @click="setStatus(channel, 'ACTIVE')">启用</button>
+          <button class="btn btn-sm btn-ghost danger" @click="askDelete(channel)">删除</button>
+        </div>
+      </div>
+      <div v-if="!channels.length" class="card empty" style="grid-column: 1 / -1">
+        <b>还没有渠道</b>点右上角「新建渠道」，给每位顾问或每个投放平台建一个专属码
+      </div>
+    </div>
+
+    <Drawer :open="formOpen" :title="editing ? '编辑渠道' : '新建渠道'" @close="formOpen = false">
+      <div class="stack">
+        <div class="field-row">
+          <div class="field"><label>渠道名称</label><input v-model="form.name" class="input" placeholder="如 抖音-陈老师" /></div>
+          <div class="field"><label>渠道码（可留空自动生成）</label><input v-model="form.code" class="input" placeholder="如 DY-CHEN" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>负责人</label>
+            <select v-model="form.ownerId" class="select">
+              <option :value="null">我自己</option>
+              <option v-for="m in members" :key="m.id" :value="m.id">{{ m.name }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>投放成本（元）</label>
+            <input v-model="form.cost" class="input" type="number" min="0" step="0.01" placeholder="用于渠道 ROI 报表" />
+          </div>
+        </div>
+        <div v-if="editing" class="info-line">
+          修改渠道码后旧二维码会失效，需要重新生成并更换投放物料；只改名称不影响已有二维码。
+        </div>
+        <div v-else class="info-line">渠道建好后，把它生成的链接或二维码投放到对应平台，扫码家长会自动进入线索公海。</div>
+        <div class="row">
+          <button class="btn" @click="formOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || !form.name.trim()" @click="submit">
+            {{ saving ? '保存中…' : editing ? '保存修改' : '创建渠道' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="materialOpen" title="渠道物料" @close="materialOpen = false">
+      <div v-if="material" class="stack">
+        <div class="row">
+          <div>
+            <b style="font-size: 15px">{{ material.name }}</b>
+            <div class="small muted mono">渠道码 {{ material.code }} · {{ material.campusName || '总部' }}</div>
+          </div>
+          <span class="spacer"></span>
+          <span class="tag tag-jade">扫码自动统计</span>
+        </div>
+
+        <div class="material-qr-wrap">
+          <img :src="material.qrImageUrl" alt="渠道二维码" class="material-qr" />
+          <div class="small muted">家长扫码进入渠道落地页，看到专属顾问和顾问二维码</div>
+        </div>
+
+        <div class="material-consultant">
+          <div class="material-avatar">{{ (material.ownerName || '顾').slice(0, 1) }}</div>
+          <div style="min-width: 0">
+            <b>{{ material.ownerName || '未指定顾问' }}</b>
+            <div class="small muted">{{ material.ownerTitle || '课程顾问' }}<template v-if="material.ownerPhone"> · {{ material.ownerPhone }}</template></div>
+          </div>
+          <span class="spacer"></span>
+          <span class="tag tag-plain">{{ material.campusName || '总部' }}</span>
+        </div>
+
+        <div class="field">
+          <label>落地页链接（也可以直接发给家长）</label>
+          <div class="material-link">{{ material.publicUrl }}</div>
+        </div>
+
+        <div class="row" style="flex-wrap: wrap">
+          <button class="btn btn-sm" @click="copy(material.publicUrl)">复制链接</button>
+          <a :href="material.publicUrl + '?preview=1'" target="_blank" class="btn btn-sm">预览落地页</a>
+          <a :href="material.qrImageUrl" target="_blank" class="btn btn-sm">打开二维码</a>
+          <span class="spacer"></span>
+          <a :href="material.qrImageUrl" :download="'渠道-' + material.code + '.png'" class="btn btn-sm btn-pine">下载二维码</a>
+        </div>
+
+        <div class="info-line">
+          投放闭环：扫码 → 落地页记录扫码并展示顾问 → 家长加企微或留电话 → 线索自动归属本渠道，可在「线索公海」继续跟进。
+        </div>
+
+        <div class="material-stats">
+          <span>累计扫码 <b>{{ material.scanCount || 0 }}</b></span>
+          <span>今日扫码 <b>{{ material.scanToday || 0 }}</b></span>
+          <span>线索 <b>{{ material.leadCount }}</b></span>
+          <span>成交 <b>{{ material.signedCount }}</b></span>
+        </div>
+      </div>
+    </Drawer>
+
+    <Teleport to="body">
+      <div v-if="confirmState" class="confirm-mask" @click.self="confirmState = null">
+        <div class="confirm-card">
+          <h3>{{ confirmState.title }}</h3>
+          <p class="small muted confirm-text">{{ confirmState.text }}</p>
+          <div class="row" style="margin-top: 16px">
+            <button class="btn btn-sm" @click="confirmState = null">取消</button>
+            <span class="spacer"></span>
+            <button class="btn btn-sm" :class="confirmState.okClass" :disabled="confirmBusy" @click="runConfirm">
+              {{ confirmBusy ? '处理中…' : confirmState.okText }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <Toast :text="toast" />
+  </div>
+</template>
+
+<script setup>
+import { onMounted, reactive, ref } from 'vue'
+import { api } from '../../api'
+import Icon from '../../components/Icon.vue'
+import Drawer from '../../components/Drawer.vue'
+import Toast from '../../components/Toast.vue'
+
+const channels = ref([])
+const members = ref([])
+const formOpen = ref(false)
+const editing = ref(null)
+const saving = ref(false)
+const busy = ref(null)
+const toast = ref('')
+const confirmState = ref(null)
+const confirmBusy = ref(false)
+const materialOpen = ref(false)
+const material = ref(null)
+const form = reactive({ name: '', code: '', ownerId: null, cost: '' })
+
+const notify = (text) => {
+  toast.value = text
+  setTimeout(() => (toast.value = ''), 2200)
+}
+
+const load = async () => {
+  try {
+    channels.value = await api.marketingChannels()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const openCreate = () => {
+  editing.value = null
+  Object.assign(form, { name: '', code: '', ownerId: null, cost: '' })
+  formOpen.value = true
+}
+
+const openMaterial = (channel) => {
+  material.value = channel
+  materialOpen.value = true
+}
+
+const openEdit = (channel) => {
+  editing.value = channel
+  Object.assign(form, {
+    name: channel.name,
+    code: channel.code,
+    ownerId: channel.ownerId ?? null,
+    cost: channel.cost ?? ''
+  })
+  formOpen.value = true
+}
+
+const submit = async () => {
+  saving.value = true
+  try {
+    if (editing.value) {
+      await api.updateMarketingChannel(editing.value.id, { ...form })
+      notify('渠道已更新')
+    } else {
+      const result = await api.createMarketingChannel({ ...form })
+      notify(result.qrUrl ? '渠道已创建并生成二维码' : '渠道已创建，配置企微后可在列表生成二维码')
+    }
+    formOpen.value = false
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const refreshQr = async (channel) => {
+  busy.value = channel.id
+  try {
+    const result = await api.marketingChannelQr(channel.id)
+    notify(result.qrUrl ? '二维码已生成' : '生成失败，请先完成企微配置')
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    busy.value = null
+  }
+}
+
+const setStatus = async (channel, status) => {
+  busy.value = channel.id
+  try {
+    await api.updateMarketingChannel(channel.id, { status })
+    notify(status === 'ACTIVE' ? '渠道已启用' : '渠道已停用')
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    busy.value = null
+  }
+}
+
+const askStop = (channel) => {
+  confirmState.value = {
+    title: '停用渠道',
+    text: `停用后「${channel.name}」不再统计新线索，二维码可以继续保留，需要时可随时重新启用。`,
+    okText: '确认停用',
+    okClass: '',
+    action: () => setStatus(channel, 'OFF')
+  }
+}
+
+const askDelete = (channel) => {
+  confirmState.value = {
+    title: '删除渠道',
+    text: `删除后「${channel.name}」会从列表中移除，渠道码不可再使用；已产生的线索和统计数据会保留。`,
+    okText: '确认删除',
+    okClass: 'btn-danger',
+    action: () => removeChannel(channel)
+  }
+}
+
+const removeChannel = async (channel) => {
+  try {
+    await api.deleteMarketingChannel(channel.id)
+    notify('渠道已删除')
+    await load()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const runConfirm = async () => {
+  const state = confirmState.value
+  if (!state) return
+  confirmBusy.value = true
+  try {
+    await state.action()
+    confirmState.value = null
+  } finally {
+    confirmBusy.value = false
+  }
+}
+
+const copy = async (url) => {
+  if (!url) {
+    notify('链接还没有生成')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(url)
+    notify('链接已复制')
+  } catch (e) {
+    notify(url)
+  }
+}
+
+onMounted(async () => {
+  await load()
+  try {
+    members.value = await api.members()
+  } catch (e) { /* 无权限时忽略 */ }
+})
+</script>
+
+<style scoped>
+.channel-card { display: flex; flex-direction: column; }
+.channel-icon { width: 38px; height: 38px; border-radius: 11px; background: var(--pine-soft); color: var(--pine); display: grid; place-items: center; flex: none; }
+.channel-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; padding: 10px 0; border-top: 1px dashed var(--line-2); border-bottom: 1px dashed var(--line-2); text-align: center; }
+.channel-stats b { display: block; font-size: 20px; color: var(--pine-deep); margin-top: 2px; }
+.danger { color: var(--cinnabar); }
+.danger:hover { border-color: var(--cinnabar); color: var(--cinnabar); background: var(--cinnabar-soft); }
+.btn-danger { border-color: var(--cinnabar); color: #fff; background: var(--cinnabar); }
+.material-qr-wrap { text-align: center; padding: 12px; background: #F7FAF6; border: 1px dashed #D7E4D8; border-radius: 13px; }
+.material-qr { width: 210px; height: 210px; object-fit: contain; background: #fff; border-radius: 10px; padding: 6px; border: 1px solid var(--line); }
+.material-qr-wrap .small { margin-top: 7px; }
+.material-consultant { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--card); }
+.material-avatar { width: 38px; height: 38px; border-radius: 11px; background: var(--pine); color: #F7EBD9; display: grid; place-items: center; font-family: var(--kai); font-size: 16px; flex: none; }
+.material-consultant b { font-size: 13.5px; color: var(--ink); }
+.material-link { background: #F7F5EE; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font-size: 11.5px; color: var(--pine-deep); word-break: break-all; font-family: var(--mono); }
+.material-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; padding: 10px 0; border-top: 1px dashed var(--line-2); }
+.material-stats span { font-size: 10.5px; color: var(--ink-3); }
+.material-stats b { display: block; font-size: 17px; color: var(--pine-deep); margin-top: 2px; }
+.confirm-mask { position: fixed; inset: 0; background: rgba(30, 41, 38, .34); display: grid; place-items: center; z-index: 1300; padding: 18px; }
+.confirm-card { width: 100%; max-width: 400px; background: #fff; border-radius: 16px; padding: 20px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
+.confirm-card h3 { font-size: 16px; color: var(--pine-deep); }
+.confirm-text { margin-top: 8px; line-height: 1.7; }
+@media (max-width: 860px) {
+  .channel-stats b { font-size: 18px; }
+  .channel-card .row { flex-wrap: wrap; }
+}
+</style>

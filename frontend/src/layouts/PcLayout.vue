@@ -1,0 +1,596 @@
+<template>
+  <div class="shell">
+    <!-- 键盘用户首个焦点即可跳过侧栏直达正文 -->
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <!-- 全局提示的屏幕阅读器播报区（视觉隐藏但仍可被朗读） -->
+    <div class="sr-only" role="status" aria-live="polite">{{ liveText }}</div>
+    <aside class="side">
+      <div class="brand">
+        <div class="seal">启明</div>
+        <div>
+          <b>启明AI</b>
+          <span>{{ auth.user?.orgName || '教育机构' }}</span>
+        </div>
+      </div>
+      <div class="nav-search">
+        <input v-model.trim="menuKeyword" class="input" placeholder="搜索菜单，如 学员 / 审批" />
+      </div>
+      <nav class="nav">
+        <template v-for="(group, gi) in searchGroups" :key="group.title">
+          <button type="button" class="nav-group nav-toggle"
+                  :aria-expanded="String(isGroupOpen(group))"
+                  :aria-controls="'side-nav-group-' + gi"
+                  :aria-label="`${isGroupOpen(group) ? '收起' : '展开'}${group.title}分组`"
+                  @click="toggleGroup(group)">
+            <span>{{ group.title }}</span>
+            <span class="nav-caret" aria-hidden="true">{{ isGroupOpen(group) ? '▾' : '▸' }}</span>
+          </button>
+          <div v-show="isGroupOpen(group)" :id="'side-nav-group-' + gi" class="nav-items">
+            <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
+                         :class="{ on: route.path === item.path }">
+              <Icon :name="item.icon" :size="17" />
+              <span>{{ item.label }}</span>
+              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot">{{ pending }}</i>
+            </router-link>
+          </div>
+        </template>
+        <div v-if="!searchGroups.length" class="small muted" style="padding: 10px 14px">没有匹配的菜单</div>
+      </nav>
+
+      <div class="side-foot">
+        <div class="quota">
+          <div class="row">
+            <span class="small muted">AI 积分余额</span>
+            <span class="spacer"></span>
+            <span class="small mono">{{ quota.remaining ?? '--' }} / {{ quota.capacity ?? quota.total ?? '--' }}</span>
+          </div>
+          <div class="progress" style="margin-top: 6px">
+            <i :style="{ width: usedPercent + '%', background: 'var(--cinnabar)' }"></i>
+          </div>
+          <div class="small muted" style="margin-top: 4px">
+            {{ quota.packageName || '套餐' }} · 模型：{{ quota.modelConfigured ? quota.model : '未配置' }}
+          </div>
+          <div v-if="quota.alertLevel && quota.alertLevel !== 'NORMAL'" class="small" style="margin-top: 4px; color: #E89A5A">
+            {{ quota.alertLevel === 'EMPTY' ? '积分已用完，AI 功能暂停' : '积分不足，请及时充值' }}
+          </div>
+        </div>
+        <router-link to="/m/home" class="btn btn-sm btn-block" style="margin-bottom: 8px">
+          <Icon name="user" :size="14" /> 切换到手机端
+        </router-link>
+        <div class="user-row">
+          <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
+          <div class="meta">
+            <b>{{ auth.user?.name }}</b>
+            <span>{{ roleName(auth.user?.role) }} · {{ auth.user?.title }}</span>
+          </div>
+          <button class="btn btn-sm btn-ghost" title="修改密码" @click="pwdOpen = true">改密</button>
+          <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
+            <Icon name="logout" :size="15" />
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div id="main-content" class="main" tabindex="-1">
+      <header class="top">
+        <button class="menu-btn" aria-label="打开菜单" @click="menuOpen = true">
+          <i></i><i></i><i></i>
+        </button>
+        <div class="top-title">
+          <h1 class="crumb">{{ route.meta.title }}</h1>
+          <div class="muted small top-sub">{{ route.meta.sub }}</div>
+        </div>
+        <div class="row">
+          <router-link v-if="canSeeNotices" to="/pc/notices" class="top-action" title="提醒中心">
+            <Icon name="bell" :size="16" /><span class="top-action-text">提醒中心</span>
+          </router-link>
+          <router-link v-if="canSeeApprovals" to="/pc/approvals" class="top-action" title="审批中心">
+            <Icon name="check" :size="16" /><span class="top-action-text">审批中心</span>
+            <i v-if="approvalPending > 0" class="top-action-badge">{{ approvalPending > 99 ? '99+' : approvalPending }}</i>
+          </router-link>
+          <span class="tag tag-plain today">{{ today }}</span>
+        <select v-if="campusSwitcher && campuses.length > 1" v-model="campusId" class="campus-select"
+                title="切换校区，数据按校区过滤" @change="changeCampus">
+          <option value="">全部校区</option>
+          <option v-for="c in campuses" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
+        </select>
+        <span v-if="auth.user?.platformAdmin && activeOrgName" class="tag tag-cinnabar org-tag">
+          当前企业：{{ activeOrgName }}
+        </span>
+          <router-link v-if="wecomManage" to="/pc/wecom" class="status-pill" :class="wecomTone">
+            <i></i>{{ wecomText }}
+          </router-link>
+          <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on">
+            <i></i>处理家长企微消息
+          </router-link>
+        </div>
+      </header>
+      <router-view />
+    </div>
+
+    <Teleport to="body">
+      <div v-if="menuOpen" class="nav-mask" @click.self="menuOpen = false">
+        <aside class="nav-panel">
+          <div class="nav-head">
+            <div class="brand">
+              <div class="seal">启明</div>
+              <div>
+                <b>启明AI</b>
+                <span>{{ auth.user?.orgName || '教育机构' }}</span>
+              </div>
+            </div>
+            <button class="btn btn-sm btn-ghost nav-close" aria-label="关闭菜单" @click="menuOpen = false">
+              <Icon name="close" :size="15" />
+            </button>
+          </div>
+          <nav class="nav">
+            <template v-for="(group, gi) in searchGroups" :key="group.title">
+              <button type="button" class="nav-group nav-toggle"
+                      :aria-expanded="String(isGroupOpen(group))"
+                      :aria-controls="'drawer-nav-group-' + gi"
+                      :aria-label="`${isGroupOpen(group) ? '收起' : '展开'}${group.title}分组`"
+                      @click="toggleGroup(group)">
+                <span>{{ group.title }}</span>
+                <span class="nav-caret" aria-hidden="true">{{ isGroupOpen(group) ? '▾' : '▸' }}</span>
+              </button>
+              <div v-show="isGroupOpen(group)" :id="'drawer-nav-group-' + gi" class="nav-items">
+                <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
+                             :class="{ on: route.path === item.path }" @click="menuOpen = false">
+                  <Icon :name="item.icon" :size="17" />
+                  <span>{{ item.label }}</span>
+                  <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot">{{ pending }}</i>
+                </router-link>
+              </div>
+            </template>
+          </nav>
+          <div class="side-foot">
+            <div class="quota">
+              <div class="row">
+                <span class="small muted">本月 AI 额度</span>
+                <span class="spacer"></span>
+                <span class="small mono">{{ quota.remaining ?? '--' }} / {{ quota.total ?? '--' }}</span>
+              </div>
+              <div class="progress" style="margin-top: 6px">
+                <i :style="{ width: usedPercent + '%', background: 'var(--cinnabar)' }"></i>
+              </div>
+            </div>
+            <router-link to="/m/home" class="btn btn-sm btn-block" style="margin-bottom: 8px" @click="menuOpen = false">
+              <Icon name="user" :size="14" /> 切换到手机端
+            </router-link>
+            <div class="user-row">
+              <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
+              <div class="meta">
+                <b>{{ auth.user?.name }}</b>
+                <span>{{ roleName(auth.user?.role) }}</span>
+              </div>
+              <button class="btn btn-sm btn-ghost" @click="menuOpen = false; pwdOpen = true">改密</button>
+              <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
+                <Icon name="logout" :size="15" />
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </Teleport>
+
+    <Drawer :open="pwdOpen" title="修改密码" @close="pwdOpen = false">
+      <div class="stack">
+        <div class="field"><label>原密码</label><input v-model="pwdForm.oldPassword" type="password" class="input" /></div>
+        <div class="field"><label>新密码（至少 6 位）</label><input v-model="pwdForm.newPassword" type="password" class="input" /></div>
+        <div class="field"><label>确认新密码</label><input v-model="pwdForm.confirm" type="password" class="input" /></div>
+        <button class="btn btn-primary btn-block" :disabled="pwdSaving" @click="savePassword">
+          {{ pwdSaving ? '保存中…' : '保存新密码' }}
+        </button>
+      </div>
+    </Drawer>
+    <Toast :text="toast" />
+    <!-- 全局操作反馈（由 utils/feedback.js 派发 qm-notify 事件触发） -->
+    <div v-if="toastText" class="toast toast-global" role="status" aria-live="polite">{{ toastText }}</div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api } from '../api'
+import { permissionApi } from '../api/permission'
+import { useAuthStore } from '../stores/auth'
+import Icon from '../components/Icon.vue'
+import Drawer from '../components/Drawer.vue'
+import Toast from '../components/Toast.vue'
+
+const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
+const quota = ref({})
+const features = ref({})
+const pending = ref(0)
+const wecom = ref({})
+// 角色权限矩阵里配置的可见菜单：空数组表示不限制（校长 / 平台管理员始终不限制）
+const permissionMenus = ref([])
+// 审批中心 / 提醒中心从侧边栏移到顶栏后，两处入口统一按路由 roles + 权限矩阵判断
+const approvalPending = ref(0)
+const canSeePath = (path) => {
+  const roles = router.resolve(path)?.meta?.roles
+  if (roles && !roles.includes(auth.user?.role)) return false
+  if (permissionMenus.value.length && !permissionMenus.value.includes(path)) return false
+  return true
+}
+const canSeeNotices = computed(() => canSeePath('/pc/notices'))
+const canSeeApprovals = computed(() => canSeePath('/pc/approvals'))
+const campuses = ref([])
+const campusId = ref(localStorage.getItem('qm_campus_id') || '')
+
+// 菜单搜索与分组折叠：默认只展开当前页面所在分组，减少菜单噪音
+const menuKeyword = ref('')
+const openGroups = ref(JSON.parse(localStorage.getItem('qm_menu_groups') || '{}'))
+const isGroupOpen = (group) => {
+  if (menuKeyword.value) return true
+  const saved = openGroups.value[group.title]
+  if (saved !== undefined) return saved
+  return group.items.some((item) => item.path === route.path)
+}
+const toggleGroup = (group) => {
+  openGroups.value = { ...openGroups.value, [group.title]: !isGroupOpen(group) }
+  localStorage.setItem('qm_menu_groups', JSON.stringify(openGroups.value))
+}
+const searchGroups = computed(() => {
+  const keyword = menuKeyword.value.toLowerCase()
+  if (!keyword) return visibleGroups.value
+  return visibleGroups.value
+    .map((group) => ({ ...group, items: group.items.filter((item) => item.label.toLowerCase().includes(keyword)) }))
+    .filter((group) => group.items.length)
+})
+const campusSwitcher = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+
+// 左侧菜单按业务过程（引流 → 线索 → 试听 → 物料 → 数据）排列，再进入内容与教务
+const navGroups = [
+  {
+    title: '概览',
+    items: [
+      { path: '/pc/dashboard', label: '经营工作台', icon: 'dashboard' },
+      { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/todos', label: '待办中心', icon: 'bell', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] }
+    ]
+  },
+  {
+    title: '招生与营销',
+    items: [
+      { path: '/pc/leads', label: '线索公海', icon: 'leads', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/trials', label: '试听转化', icon: 'target', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/channels', label: '渠道活码', icon: 'channel', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/intake', label: '线索接入', icon: 'data', roles: ['BOSS', 'PLATFORM_ADMIN'], feature: 'multi_intake' },
+      { path: '/pc/dormant', label: '沉睡客户', icon: 'bell', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/wecom', label: '企微会话', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/quality', label: '企微质检', icon: 'check', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'ai_quality' },
+      { path: '/pc/scripts', label: '销售话术库', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'script_library' },
+      { path: '/pc/referrals', label: '转介绍奖励', icon: 'gift', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/assets', label: '礼品与体验课', icon: 'gift', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/marketing', label: '内容工厂', icon: 'marketing', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/marketing-data', label: '营销数据', icon: 'data', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] }
+    ]
+  },
+  {
+    title: '教学教务',
+    items: [
+      { path: '/pc/courses', label: '课程与教材', icon: 'book', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/coursewares', label: '课件库', icon: 'book', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'], feature: 'courseware' },
+      { path: '/pc/lessons', label: 'AI 助教备课', icon: 'lessons', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/classes', label: '班级与排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/schedule-board', label: '智能排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/one-on-one', label: '1 对 1 排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/students', label: '学员档案', icon: 'students', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/leave', label: '请假审批', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/makeups', label: '补课管理', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+    ]
+  },
+  {
+    title: '家校服务',
+    items: [
+      { path: '/pc/checkin', label: '打卡纠音', icon: 'checkin', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/feedback', label: '课后反馈', icon: 'feedback', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/homework', label: '作业批改', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/album', label: '课堂相册', icon: 'image', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/assessments', label: '课后测验成绩', icon: 'check', roles: ['BOSS', 'TEACHER', 'SALES', 'PLATFORM_ADMIN'], feature: 'post_assessment' },
+      { path: '/pc/assessment', label: '新生潜能测评', icon: 'assessment', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/growth', label: '成长档案', icon: 'growth', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/survey', label: '满意度调查', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/parent-meetings', label: '家长会记录', icon: 'chat', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+    ]
+  },
+  {
+    title: '财务与经营',
+    items: [
+      { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/promotions', label: '优惠方案', icon: 'renew', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/shop', label: '报名商城', icon: 'channel', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/payroll', label: '教师课酬', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/inventory', label: '物资与采购', icon: 'work', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+    ]
+  },
+  {
+    title: '校区与系统',
+    items: [
+      { path: '/pc/campuses', label: '校区管理', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/staff', label: '员工与岗位', icon: 'students', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/wechat-mp', label: '微信触达', icon: 'bell', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/knowledge', label: '机构知识库', icon: 'book', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/import', label: '数据导入', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/credits', label: '积分与套餐', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/settings', label: '系统设置', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/platform', label: '平台管理', icon: 'work', platform: true }
+    ]
+  }
+]
+
+// 菜单与路由的权限只认一个来源：优先取路由 meta.roles，菜单项里的 roles 仅作兜底。
+// 这样新增页面时只改 router，避免两份配置漏改（本轮就漏过 2 个）。
+const rolesOf = (item) => {
+  const metaRoles = router.resolve(item.path)?.meta?.roles
+  return metaRoles || item.roles
+}
+
+const visibleGroups = computed(() => navGroups
+  .map((group) => ({
+    title: group.title,
+    items: group.items.filter((item) => {
+      if (item.platform && !auth.user?.platformAdmin) return false
+      const roles = rolesOf(item)
+      if (roles && !roles.includes(auth.user?.role)) return false
+      // 套餐未开通的功能不显示入口；后端同样会校验，避免直接调用接口绕过
+      if (item.feature && features.value[item.feature] === false) return false
+      // 角色与权限里勾选了可见菜单时按配置隐藏；没配置（空）则按角色默认展示
+      if (permissionMenus.value.length && !permissionMenus.value.includes(item.path)) return false
+      return true
+    })
+  }))
+  .filter((group) => group.items.length > 0))
+const activeOrgName = computed(() => {
+  if (!auth.user?.platformAdmin) return ''
+  return auth.user?.orgName || ''
+})
+const wecomManage = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+
+const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+const menuOpen = ref(false)
+const pwdOpen = ref(false)
+const pwdSaving = ref(false)
+const toast = ref('')
+const pwdForm = reactive({ oldPassword: '', newPassword: '', confirm: '' })
+
+const notify = (text) => {
+  toast.value = text
+  setTimeout(() => (toast.value = ''), 2000)
+}
+
+// 全局提示：sr-only 状态区负责朗读，可见 toast 负责视觉反馈
+const liveText = ref('')
+const toastText = ref('')
+let toastTimer = null
+const onGlobalNotify = (event) => {
+  const text = String(event.detail || '')
+  liveText.value = text
+  toastText.value = text
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastText.value = '' }, 2400)
+}
+
+// 页面内 Toast 触发的纯播报通道：只更新读屏状态区，不再弹可见 toast，避免视觉重复
+const onAnnounce = (event) => {
+  const text = String(event.detail || '').trim()
+  if (text) liveText.value = text
+}
+
+const savePassword = async () => {
+  if (pwdForm.newPassword.length < 6) {
+    notify('新密码至少 6 位')
+    return
+  }
+  if (pwdForm.newPassword !== pwdForm.confirm) {
+    notify('两次输入的新密码不一致')
+    return
+  }
+  pwdSaving.value = true
+  try {
+    await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    notify('密码已修改')
+    pwdOpen.value = false
+    Object.assign(pwdForm, { oldPassword: '', newPassword: '', confirm: '' })
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    pwdSaving.value = false
+  }
+}
+const usedPercent = computed(() => {
+  const capacity = quota.value.capacity ?? quota.value.total
+  if (!capacity) return 0
+  return Math.min(100, Math.round(((quota.value.used || 0) / capacity) * 100))
+})
+const wecomText = computed(() => {
+  if (!wecom.value.configured) return '企业微信未接入'
+  if (wecom.value.autoReply === 0) return '企业微信已接入 · 人工接待'
+  if (!quota.value.modelConfigured) return '企业微信已接入 · AI模板接待'
+  return '企业微信已接入 · AI接待中'
+})
+const wecomTone = computed(() => {
+  if (!wecom.value.configured) return 'pill-off'
+  return wecom.value.autoReply === 0 ? 'pill-warn' : 'pill-on'
+})
+
+const roleName = (role) => ({ BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
+
+const loadCampuses = async () => {
+  try {
+    const data = await api.campuses()
+    campuses.value = data.items || []
+    if (campusId.value && !campuses.value.some((c) => String(c.id) === campusId.value)) {
+      campusId.value = ''
+      localStorage.removeItem('qm_campus_id')
+    }
+  } catch (e) { /* 校区未配置时忽略 */ }
+}
+
+const changeCampus = () => {
+  if (campusId.value) localStorage.setItem('qm_campus_id', campusId.value)
+  else localStorage.removeItem('qm_campus_id')
+  location.reload()
+}
+
+const logout = () => {
+  menuOpen.value = false
+  localStorage.removeItem('qm_campus_id')
+  auth.logout()
+  router.push('/login')
+}
+
+watch(() => route.path, () => {
+  menuOpen.value = false
+})
+
+// 角色与权限：普通角色读取自己那份配置来隐藏菜单；校长 / 平台管理员不读也不隐藏
+const loadPermissionMenus = async () => {
+  if (['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role)) return
+  try {
+    const data = await permissionApi.get()
+    permissionMenus.value = data?.menus || []
+  } catch (e) { /* 接口异常时按角色默认菜单展示，避免整块导航消失 */ }
+}
+
+onMounted(async () => {
+  window.addEventListener('qm-notify', onGlobalNotify)
+  window.addEventListener('qm-announce', onAnnounce)
+  try {
+    await auth.refresh()
+  } catch (e) { /* 忽略身份刷新失败 */ }
+  await loadPermissionMenus()
+  if (campusSwitcher.value) {
+    await loadCampuses()
+  }
+  try {
+    quota.value = await api.quota()
+    const dashboard = await api.dashboard()
+    pending.value = dashboard.checkin?.pending || 0
+  } catch (e) {
+    /* 忽略顶部信息加载失败 */
+  }
+  try {
+    if (canSeeApprovals.value) {
+      const stats = await api.approvalStats()
+      approvalPending.value = stats?.pendingTotal || 0
+    }
+  } catch (e) {
+    /* 审批统计加载失败时只隐藏角标 */
+  }
+  try {
+    const featureData = await api.features()
+    features.value = featureData?.flags || {}
+  } catch (e) {
+    /* 套餐开关加载失败时按全部显示，避免误藏菜单 */
+  }
+  try {
+    if (wecomManage.value) {
+      wecom.value = await api.wecomConfig()
+    }
+  } catch (e) {
+    /* 企微未配置时忽略 */
+  }
+})
+
+// 审批处理完回到页面时刷新顶栏待办角标，避免角标停在旧数字
+watch(() => route.path, async (path) => {
+  if (path === '/pc/approvals' && canSeeApprovals.value) {
+    try {
+      const stats = await api.approvalStats()
+      approvalPending.value = stats?.pendingTotal || 0
+    } catch (e) {
+      /* 忽略统计刷新失败 */
+    }
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('qm-notify', onGlobalNotify)
+  window.removeEventListener('qm-announce', onAnnounce)
+  clearTimeout(toastTimer)
+})
+</script>
+
+<style scoped>
+.shell { display: flex; min-height: 100vh; }
+.side { width: 232px; flex: none; background: var(--pine-deep); color: #E9EFE9; padding: 22px 16px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+.brand { display: flex; align-items: center; gap: 11px; padding: 0 4px 18px; border-bottom: 1px solid rgba(255,255,255,.09); }
+.seal { width: 38px; height: 38px; border: 1.4px solid #D9755C; color: #E89A5A; border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
+.brand b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 2px; color: #F4F1E6; }
+.brand span { font-size: 10.5px; color: #9DB3A9; }
+.nav { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
+/* 分组标题改为按钮：颜色 / 字号 / 字间距与按钮基础复位统一在 global.css 的 .nav-group 中定义 */
+.nav-group { padding: 12px 11px 5px; }
+/* 分组内的菜单项容器，保持与 .nav 一致的纵向节奏 */
+.nav-items { display: flex; flex-direction: column; gap: 2px; }
+.nav-search { padding: 12px 8px 2px; }
+.nav-search .input { height: 32px; font-size: 12.5px; background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .14); color: #E9EFE9; }
+.nav-search .input::placeholder { color: #B9CCC2; }
+.nav-toggle { cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
+.nav-toggle:hover { color: #D7E3DA; }
+.nav-toggle:focus-visible { outline: 2px solid #B9CCC2; outline-offset: 2px; border-radius: 6px; }
+.nav-caret { font-size: 10px; opacity: .6; }
+.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: 9px; font-size: 13.5px; color: #C3D0C7; transition: .16s; position: relative; }
+.nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
+.nav-item.on { background: #1E6359; color: #fff; font-weight: 600; }
+.nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
+.side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
+.quota { background: rgba(255,255,255,.05); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+/* 深松绿底上提高积分说明文字对比度（#CBD7CF 对比度 ≥ 4.5:1），字号同步提到 12.5px */
+.quota .small { color: #CBD7CF; font-size: 12.5px; }
+.quota .progress { background: rgba(255,255,255,.12); }
+.user-row { display: flex; align-items: center; gap: 9px; }
+.user-row .meta { flex: 1; min-width: 0; }
+.user-row .meta b { display: block; font-size: 13px; color: #F4F1E6; }
+.user-row .meta span { font-size: 10.5px; color: #9DB3A9; display: block; }
+.user-row .btn { color: #C3D0C7; border-color: rgba(255,255,255,.18); background: transparent; }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 30px 12px; border-bottom: 1px solid var(--line); background: rgba(245,242,233,.86); backdrop-filter: blur(6px); position: sticky; top: 0; z-index: 20; flex-wrap: wrap; row-gap: 8px; }
+/* 右侧工具组在窄屏换行，避免整行把文档撑出横向滚动 */
+.top .row { flex-wrap: wrap; justify-content: flex-end; min-width: 0; row-gap: 8px; }
+.top-title { flex: 1 1 220px; min-width: 0; }
+.org-tag { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 页面主标题：h1 需清零浏览器默认外边距，字号沿用原 crumb 设定 */
+.crumb { margin: 0; font-family: var(--kai); font-size: 19px; font-weight: 600; line-height: 1.6; color: var(--pine-deep); letter-spacing: 1px; }
+.status-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); white-space: nowrap; transition: .16s; }
+.status-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+.status-pill.pill-on { border-color: #CFE0D6; background: #F7FBF8; color: var(--pine); }
+.status-pill.pill-on i { background: var(--jade); box-shadow: 0 0 0 3px rgba(46,125,91,.16); }
+.status-pill.pill-warn { border-color: #E4D5B4; background: #FDF9F0; color: var(--amber); }
+.status-pill.pill-warn i { background: var(--amber); }
+.status-pill.pill-off i { background: var(--ink-3); }
+.status-pill:hover { border-color: var(--pine); }
+/* 顶栏固定入口：审批中心 / 提醒中心，替代原侧边栏菜单项 */
+.top-action { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: .16s; }
+.top-action:hover { border-color: var(--pine); color: var(--pine-deep); background: #F7FBF8; }
+.top-action-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--cinnabar); color: #fff; font-size: 10.5px; font-style: normal; line-height: 17px; text-align: center; }
+.menu-btn { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 36px; height: 34px; border: 1px solid var(--line-2); background: #fff; border-radius: 9px; flex: none; cursor: pointer; }
+.campus-select { height: 30px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; font-size: 12.5px; color: var(--pine-deep); padding: 0 8px; max-width: 160px; }
+.menu-btn i { width: 15px; height: 1.6px; background: var(--pine-deep); border-radius: 2px; }
+.nav-mask { position: fixed; inset: 0; background: rgba(18, 36, 32, .42); z-index: 80; display: flex; }
+.nav-panel { width: min(310px, 86vw); height: 100%; background: var(--pine-deep); padding: 18px 16px 22px; display: flex; flex-direction: column; overflow-y: auto; }
+.nav-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(255,255,255,.09); padding-bottom: 14px; }
+.nav-close { color: #C3D0C7; border-color: rgba(255,255,255,.18); background: transparent; }
+.top-title { min-width: 0; }
+@media (max-width: 980px) {
+  .top-action-text { display: none; }
+  .top-action { padding: 0 9px; }
+  .side { display: none; }
+  .menu-btn { display: inline-flex; }
+  .top { padding: 12px 16px 10px; gap: 10px; }
+  .top-sub { display: none; }
+  .top .row { flex-wrap: nowrap; min-width: 0; }
+  .org-tag { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 700px) {
+  .today, .status-pill { display: none; }
+  .crumb { font-size: 17px; }
+  .top { padding: 10px 12px 8px; }
+}
+</style>

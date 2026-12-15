@@ -1,0 +1,64 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: qiming-ai
+  config:
+    # 本地密钥文件（默认存在；生产环境请移除并使用环境变量）
+    import: optional:classpath:application-local.yml
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:qiming_ai}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USER:qiming}
+    password: ${DB_PASSWORD:qiming123}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 60MB
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    db-config:
+      id-type: auto
+
+qiming:
+  upload-dir: ${UPLOAD_DIR:./uploads}
+  jwt:
+    secret: ${JWT_SECRET:qiming-ai-education-2026-secret-key-please-change-in-production}
+    expire-hours: 72
+  ai:
+    # 火山方舟 Ark（OpenAI 兼容），也可换成通义 / DeepSeek / OpenAI
+    base-url: ${AI_BASE_URL:https://ark.cn-beijing.volces.com/api/v3}
+    api-key: ${AI_API_KEY:}
+    model: ${AI_MODEL:deepseek-v4-1-flash-261017}
+    temperature: 0.6
+    max-tokens: 1200
+    timeout-seconds: 60
+  asr:
+    # 豆包（火山引擎）录音文件识别大模型：API Key 填开发 Key（Access Token）
+    enabled: ${ASR_ENABLED:true}
+    api-key: ${ASR_API_KEY:a3e0b1a4-88f7-492e-be96-6297e498e5e5}
+    resource-id: ${ASR_RESOURCE_ID:volc.seedasr.auc}
+    endpoint: ${ASR_ENDPOINT:https://openspeech.bytedance.com}
+  # 语音朗读（听写发音、问答题目与点评）：手机浏览器没有 speechSynthesis，改由服务端合成 mp3
+  tts:
+    enabled: ${TTS_ENABLED:true}
+    # 英文单词用有道词典发音，中文与长句用百度翻译发音，均为女声
+    youdao-endpoint: ${TTS_YOUDAO_ENDPOINT:https://dict.youdao.com/dictvoice}
+    baidu-endpoint: ${TTS_BAIDU_ENDPOINT:https://fanyi.baidu.com/gettts}
+    max-chars: ${TTS_MAX_CHARS:240}
+  # 供豆包拉取录音的公网地址（不带结尾斜杠）
+  public-base-url: ${PUBLIC_BASE_URL:https://www.doudouteng.com/qiming}
+  # 课件在线化：页图只下发带水印的图片，短时播放凭证默认 90 分钟
+  courseware:
+    play-token-minutes: ${COURSEWARE_PLAY_MINUTES:90}
+    # 服务器装了 LibreOffice 时填可执行文件路径即可在线转换 PPT
+    soffice: ${SOFFICE_PATH:}

@@ -1,0 +1,299 @@
+package com.qiming.ai.ai;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.UserContext;
+import com.qiming.ai.entity.AiCallLog;
+import com.qiming.ai.entity.AiQuota;
+import com.qiming.ai.entity.OrgAiConfig;
+import com.qiming.ai.mapper.AiCallLogMapper;
+import com.qiming.ai.mapper.AiQuotaMapper;
+import com.qiming.ai.mapper.OrgAiConfigMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class AiGateway {
+
+    private final AiProperties properties;
+    private final ObjectMapper objectMapper;
+    private final AiCallLogMapper callLogMapper;
+    private final AiQuotaMapper quotaMapper;
+    private final OrgAiConfigMapper orgAiConfigMapper;
+    private final com.qiming.ai.service.CreditService creditService;
+
+    public record AiText(String content, String source, int promptTokens, int completionTokens) {
+    }
+
+    /**
+     * 企业自有模型优先，未配置则回落到平台默认模型
+     */
+    public record AiSettings(String baseUrl, String apiKey, String model,
+                             double temperature, int maxTokens, String origin) {
+        public boolean configured() {
+            return apiKey != null && !apiKey.isBlank();
+        }
+    }
+
+    public AiSettings settings(Long orgId) {
+        OrgAiConfig own = orgAiConfigMapper.selectOne(new LambdaQueryWrapper<OrgAiConfig>()
+                .eq(OrgAiConfig::getOrgId, orgId).last("limit 1"));
+        if (own != null && (own.getEnabled() == null || own.getEnabled() == 1)
+                && own.getApiKey() != null && !own.getApiKey().isBlank()) {
+            return new AiSettings(
+                    notBlank(own.getBaseUrl()) ? own.getBaseUrl() : properties.getBaseUrl(),
+                    own.getApiKey(),
+                    notBlank(own.getModel()) ? own.getModel() : properties.getModel(),
+                    own.getTemperature() == null ? properties.getTemperature() : own.getTemperature(),
+                    own.getMaxTokens() == null ? properties.getMaxTokens() : own.getMaxTokens(),
+                    "ORG");
+        }
+        return new AiSettings(properties.getBaseUrl(), properties.getApiKey(), properties.getModel(),
+                properties.getTemperature(), properties.getMaxTokens(), "PLATFORM");
+    }
+
+    public AiText chat(String scene, String systemPrompt, String userPrompt, String fallback) {
+        return chatInternal(UserContext.orgId(), scene, systemPrompt, userPrompt, fallback, true, 0);
+    }
+
+    /**
+     * 需要输出较长 JSON 的场景（教材分析 / 图文课 / 测验），保证足够的输出长度
+     */
+    public AiText chat(String scene, String systemPrompt, String userPrompt, String fallback, int minMaxTokens) {
+        return chatInternal(UserContext.orgId(), scene, systemPrompt, userPrompt, fallback, true, minMaxTokens);
+    }
+
+    /**
+     * 指定企业执行一次调用（平台管理员测试企业模型时使用，不扣额度）
+     */
+    public AiText chatAs(Long orgId, String scene, String systemPrompt, String userPrompt, String fallback) {
+        return chatInternal(orgId, scene, systemPrompt, userPrompt, fallback, false, 0);
+    }
+
+    private AiText chatInternal(Long orgId, String scene, String systemPrompt, String userPrompt,
+                                String fallback, boolean consumeQuota, int minMaxTokens) {
+        if (consumeQuota) {
+            checkQuota(orgId);
+        }
+        AiSettings settings = settings(orgId);
+        if (!settings.configured()) {
+            record(orgId, scene, "template", 0, 0, true, null, consumeQuota);
+            return new AiText(fallback, "TEMPLATE", 0, 0);
+        }
+        try {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("model", settings.model());
+            body.put("temperature", settings.temperature());
+            body.put("max_tokens", Math.max(settings.maxTokens(), minMaxTokens));
+            // 火山方舟推理模型：结构化任务关闭思考过程，避免 token 全花在 reasoning 上导致正文为空
+            if (settings.baseUrl() != null && settings.baseUrl().contains("volces.com")) {
+                body.putObject("thinking").put("type", "disabled");
+            }
+            ArrayNode messages = body.putArray("messages");
+            messages.addObject().put("role", "system").put("content", systemPrompt);
+            messages.addObject().put("role", "user").put("content", userPrompt);
+            return invoke(orgId, scene, settings, body, fallback, consumeQuota);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("ai call failed", e);
+            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200), consumeQuota);
+            throw new BizException(502, "AI 调用失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 图片理解：把教材照片以 base64 传给多模态模型
+     */
+    public AiText vision(String scene, String systemPrompt, String userPrompt,
+                         String dataUrl, String fallback) {
+        return visionMulti(scene, systemPrompt, userPrompt, java.util.List.of(dataUrl), fallback);
+    }
+
+    /**
+     * 多图理解：一次调用把多张作业照片一起交给多模态模型
+     */
+    public AiText visionMulti(String scene, String systemPrompt, String userPrompt,
+                              java.util.List<String> dataUrls, String fallback) {
+        Long orgId = UserContext.orgId();
+        checkQuota(orgId);
+        AiSettings settings = settings(orgId);
+        if (!settings.configured()) {
+            throw new BizException(502, "尚未配置 AI 模型，无法识别图片，请先联系平台管理员配置模型");
+        }
+        try {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("model", settings.model());
+            body.put("temperature", Math.min(settings.temperature(), 0.3));
+            body.put("max_tokens", Math.max(settings.maxTokens(), 4096));
+            ArrayNode messages = body.putArray("messages");
+            messages.addObject().put("role", "system").put("content", systemPrompt);
+            ObjectNode user = messages.addObject();
+            user.put("role", "user");
+            ArrayNode content = user.putArray("content");
+            content.addObject().put("type", "text").put("text", userPrompt);
+            for (String dataUrl : dataUrls) {
+                if (dataUrl == null || dataUrl.isBlank()) {
+                    continue;
+                }
+                content.addObject().put("type", "image_url")
+                        .putObject("image_url").put("url", dataUrl);
+            }
+            AiText text = invoke(orgId, scene, settings, body, fallback, true);
+            if ("FALLBACK".equals(text.source())) {
+                throw new BizException(502, "AI 没有返回图片识别结果，请换一张更清晰的照片再试");
+            }
+            return text;
+        } catch (BizException e) {
+            throw new BizException(502, e.getMessage() + "；若当前模型不支持图片识别，请换用支持视觉的模型或让老师人工批改");
+        } catch (Exception e) {
+            log.warn("ai vision call failed", e);
+            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200), true);
+            throw new BizException(502, "AI 图片识别失败：" + e.getMessage());
+        }
+    }
+
+    private AiText invoke(Long orgId, String scene, AiSettings settings, ObjectNode body,
+                          String fallback, boolean consumeQuota) throws Exception {
+        HttpResponse<String> response = post(settings, body);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (response.statusCode() >= 500) {
+                record(orgId, scene, settings.model(), 0, 0, false,
+                        "gateway " + response.statusCode(), consumeQuota);
+                log.warn("ai gateway {} -> fallback, body={}", response.statusCode(), truncate(response.body(), 200));
+                return new AiText(fallback, "FALLBACK", 0, 0);
+            }
+            if (response.statusCode() >= 300) {
+                record(orgId, scene, settings.model(), 0, 0, false, truncate(response.body(), 240), consumeQuota);
+                throw new BizException(502, "AI 网关返回 " + response.statusCode()
+                        + "，请检查该企业的模型地址 / 密钥 / 模型名");
+            }
+            JsonNode root = objectMapper.readTree(response.body());
+            String content = root.path("choices").path(0).path("message").path("content").asText("");
+            int promptTokens = root.path("usage").path("prompt_tokens").asInt(0);
+            int completionTokens = root.path("usage").path("completion_tokens").asInt(0);
+            if (!content.isBlank()) {
+                record(orgId, scene, settings.model(), promptTokens, completionTokens,
+                        true, null, consumeQuota);
+                return new AiText(content.trim(), "MODEL", promptTokens, completionTokens);
+            }
+            // 推理模型可能把 token 预算全用在思考过程上导致正文为空：放大输出预算重试一次
+            int maxTokens = body.path("max_tokens").asInt(1200);
+            if (attempt == 0 && maxTokens < 8192) {
+                body.put("max_tokens", Math.min(8192, Math.max(maxTokens * 3, 2400)));
+                log.info("empty completion on scene {}, retry with max_tokens={}", scene, body.path("max_tokens").asInt());
+                response = post(settings, body);
+                continue;
+            }
+            record(orgId, scene, settings.model(), promptTokens, completionTokens,
+                    false, "empty completion", consumeQuota);
+            return new AiText(fallback, "FALLBACK", promptTokens, completionTokens);
+        }
+        return new AiText(fallback, "FALLBACK", 0, 0);
+    }
+
+    private HttpResponse<String> post(AiSettings settings, ObjectNode body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(trimSlash(settings.baseUrl()) + "/chat/completions"))
+                .timeout(Duration.ofSeconds(properties.getTimeoutSeconds()))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + settings.apiKey())
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                .build();
+        return HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build()
+                .send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    public void checkQuota() {
+        checkQuota(UserContext.orgId());
+    }
+
+    public void checkQuota(Long orgId) {
+        AiQuota quota = creditService.quota(orgId);
+        if (creditService.balance(quota) <= 0) {
+            throw new BizException(429, "该企业 AI 积分已用完，请联系平台管理员充值；教务功能不受影响");
+        }
+    }
+
+    private void record(Long orgId, String scene, String model, int promptTokens, int completionTokens,
+                        boolean success, String error, boolean consumeQuota) {
+        try {
+            AiCallLog logRow = new AiCallLog();
+            logRow.setOrgId(orgId);
+            logRow.setUserId(UserContext.userId());
+            logRow.setScene(scene);
+            logRow.setModel(model);
+            logRow.setPromptTokens(promptTokens);
+            logRow.setCompletionTokens(completionTokens);
+            logRow.setCost(BigDecimal.valueOf((promptTokens + completionTokens) * 0.000002));
+            logRow.setSuccess(success ? 1 : 0);
+            logRow.setErrorMsg(error);
+            logRow.setCreatedAt(LocalDateTime.now());
+            callLogMapper.insert(logRow);
+
+            if (!consumeQuota) {
+                return;
+            }
+            // 按动作扣积分并写积分明细：动作、模型、token、扣分与扣后余额都能追溯
+            creditService.consume(orgId, UserContext.userId(), scene, model, promptTokens,
+                    completionTokens, success, bizTypeOf(scene), null);
+        } catch (Exception e) {
+            log.warn("failed to record ai usage", e);
+        }
+    }
+
+    /**
+     * 动作归属的业务类型，积分明细里按备课 / 接待 / 批改 / 改版等归类
+     */
+    private String bizTypeOf(String scene) {
+        if (scene == null) {
+            return "AI";
+        }
+        return switch (scene) {
+            case "wecom_auto_reply", "sales_opening", "lead_reply", "parent_reply", "wecom_analysis",
+                 "wecom_memory", "quality_check", "script_generate" -> "RECEPTION";
+            case "lesson_plan" -> "LESSON_PLAN";
+            case "courseware_revision", "content_pack", "material_analyze", "material_ocr" -> "COURSEWARE";
+            case "homework_review", "checkin_comment", "checkin_comment_image", "checkin_audio", "quiz_voice" -> "HOMEWORK";
+            case "quiz_generate", "quiz_comment" -> "ASSESSMENT";
+            case "feedback_draft", "student_report", "renewal_plan" -> "TEACHING";
+            case "business_ask", "risk_alerts", "morning_brief", "marketing_script", "announcement" -> "OPERATION";
+            default -> "AI";
+        };
+    }
+
+    private String trimSlash(String url) {
+        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+    }
+
+    private String truncate(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
+    }
+
+    private boolean notBlank(String value) {
+        return value != null && !value.isBlank();
+    }
+}

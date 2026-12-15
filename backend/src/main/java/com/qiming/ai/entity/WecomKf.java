@@ -1,0 +1,40 @@
+package com.qiming.ai.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.time.LocalDateTime;
+
+@Data
+@TableName("wecom_kf")
+public class WecomKf {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private Long orgId;
+    private String openKfId;
+    private String name;
+    /**
+     * 该客服是否开启 AI 自动回复：1 开启，0 关闭（关闭后回落到人工接待）
+     */
+    private Integer aiEnabled;
+    /**
+     * AI 回复的补充要求 / 业务话术，可为空（为空时使用全局配置）
+     */
+    private String aiPrompt;
+    /**
+     * 该客服的 AI 每日回复上限，为空时使用全局配置
+     */
+    private Integer aiMax;
+    /**
+     * AI 回复可参考的数据范围，逗号分隔：ORG / COURSE / CLASS / TRIAL / GIFT / FAQ / STUDENT / MEMORY
+     */
+    private String aiScope;
+    /**
+     * 扩展接待策略 JSON：语气、欢迎语、字数、分段、服务时间、转人工关键词、禁答范围等
+     */
+    private String aiConfigJson;
+    private String syncCursor;
+    private LocalDateTime lastSyncAt;
+}

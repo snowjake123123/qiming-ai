@@ -1,0 +1,47 @@
+package com.qiming.ai.config;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+@Configuration
+@RequiredArgsConstructor
+public class WebConfig implements WebMvcConfigurer {
+
+    private final AuthInterceptor authInterceptor;
+    private final com.qiming.ai.config.WecomAccessInterceptor wecomAccessInterceptor;
+    private final com.qiming.ai.config.ParentAccessInterceptor parentAccessInterceptor;
+    private final com.qiming.ai.config.OperationLogInterceptor operationLogInterceptor;
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(authInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                        "/api/wecom/callback", "/api/wecom/callback/**",
+                        // 支付回调由第三方发起，没有登录态，靠验签保证安全
+                        "/api/payments/notify/**");
+        registry.addInterceptor(parentAccessInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                        "/api/wecom/callback", "/api/wecom/callback/**",
+                        "/api/payments/notify/**");
+        registry.addInterceptor(wecomAccessInterceptor)
+                .addPathPatterns("/api/wecom/**")
+                .excludePathPatterns("/api/wecom/callback", "/api/wecom/callback/**");
+        // 操作审计只负责计时，落库在 OperationLogAdvice 里做
+        registry.addInterceptor(operationLogInterceptor)
+                .addPathPatterns("/api/**");
+    }
+
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/**")
+                .allowedOriginPatterns("*")
+                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                .allowedHeaders("*")
+                .maxAge(3600);
+    }
+}

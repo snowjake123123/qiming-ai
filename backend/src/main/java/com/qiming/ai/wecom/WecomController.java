@@ -1,0 +1,363 @@
+package com.qiming.ai.wecom;
+
+import com.qiming.ai.ai.AiService;
+import com.qiming.ai.common.Result;
+import com.qiming.ai.common.UserContext;
+import com.qiming.ai.entity.WecomMessage;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+@RestController
+@RequestMapping("/api/wecom")
+@RequiredArgsConstructor
+public class WecomController {
+
+    private final WecomService service;
+    private final AiService aiService;
+    private final com.qiming.ai.service.LeadCommunicationService communicationService;
+    private final com.qiming.ai.service.StudentWecomService studentWecomService;
+
+    @GetMapping("/config")
+    public Result<Map<String, Object>> config(HttpServletRequest request) {
+        return Result.ok(service.configView(UserContext.orgId(), callbackUrl(request)));
+    }
+
+    @PutMapping("/config")
+    public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        service.saveConfig(UserContext.orgId(), body);
+        return Result.ok(service.configView(UserContext.orgId(), callbackUrl(request)));
+    }
+
+    @PostMapping("/test")
+    public Result<Map<String, Object>> test() {
+        return Result.ok(service.test(UserContext.orgId()));
+    }
+
+    @PostMapping("/sync")
+    public Result<Map<String, Object>> sync() {
+        return Result.ok(service.syncAll(UserContext.orgId()));
+    }
+
+    @GetMapping("/kf-accounts")
+    public Result<List<Map<String, Object>>> kfAccounts() {
+        return Result.ok(service.kfViews(UserContext.orgId()));
+    }
+
+    @GetMapping("/kf-accounts/remote")
+    public Result<List<Map<String, Object>>> remoteKfAccounts() {
+        return Result.ok(service.remoteKfAccounts(UserContext.orgId()));
+    }
+
+    @PostMapping("/kf-accounts")
+    public Result<Map<String, Object>> addKfAccount(@RequestBody Map<String, Object> body) {
+        String openKfId = service.addKfAccount(UserContext.orgId(), Objects.toString(body.get("name"), ""));
+        return Result.ok(Map.of("openKfId", openKfId));
+    }
+
+    @PutMapping("/kf-accounts")
+    public Result<Void> updateKfAccount(@RequestBody Map<String, Object> body) {
+        service.updateKfAccount(UserContext.orgId(),
+                Objects.toString(body.get("openKfId"), ""),
+                Objects.toString(body.get("name"), ""));
+        return Result.ok();
+    }
+
+    @PostMapping("/ai-preview")
+    public Result<Map<String, Object>> aiPreview(@RequestBody Map<String, Object> body) {
+        return Result.ok(service.previewAi(UserContext.orgId(), body));
+    }
+
+    @GetMapping("/ai-sources")
+    public Result<Map<String, Object>> aiSources() {
+        return Result.ok(service.aiSourceStats(UserContext.orgId()));
+    }
+
+    @PostMapping("/conversations/{externalUserId}/memory")
+    public Result<Map<String, Object>> refreshMemory(@PathVariable String externalUserId,
+                                                     @RequestBody(required = false) Map<String, Object> body) {
+        String openKfId = body == null ? null : Objects.toString(body.get("openKfId"), null);
+        return Result.ok(service.refreshMemory(UserContext.orgId(), externalUserId, openKfId));
+    }
+
+    @PutMapping("/kf-accounts/ai")
+    public Result<Map<String, Object>> saveKfAi(@RequestBody Map<String, Object> body) {
+        return Result.ok(service.saveKfAi(UserContext.orgId(), body));
+    }
+
+    @DeleteMapping("/kf-accounts/{openKfId}")
+    public Result<Void> deleteKfAccount(@PathVariable String openKfId) {
+        service.deleteKfAccount(UserContext.orgId(), openKfId);
+        return Result.ok();
+    }
+
+    @PostMapping("/kf-accounts/link")
+    public Result<Map<String, Object>> contactWay(@RequestBody Map<String, Object> body) {
+        String url = service.contactWay(UserContext.orgId(),
+                Objects.toString(body.get("openKfId"), ""),
+                Objects.toString(body.get("scene"), "qiming"));
+        return Result.ok(Map.of("url", url));
+    }
+
+    @GetMapping("/kf-accounts/{openKfId}/servicers")
+    public Result<Map<String, Object>> servicers(@PathVariable String openKfId) {
+        return Result.ok(service.servicersResult(UserContext.orgId(), openKfId));
+    }
+
+    @PostMapping("/kf-accounts/{openKfId}/servicers")
+    public Result<Void> addServicer(@PathVariable String openKfId, @RequestBody Map<String, Object> body) {
+        service.addServicer(UserContext.orgId(), openKfId, userIds(body));
+        return Result.ok();
+    }
+
+    @DeleteMapping("/kf-accounts/{openKfId}/servicers")
+    public Result<Void> deleteServicer(@PathVariable String openKfId, @RequestBody Map<String, Object> body) {
+        service.deleteServicer(UserContext.orgId(), openKfId, userIds(body));
+        return Result.ok();
+    }
+
+    @GetMapping("/members")
+    public Result<Map<String, Object>> members() {
+        return Result.ok(service.membersResult(UserContext.orgId()));
+    }
+
+    @PostMapping("/service-state")
+    public Result<Map<String, Object>> serviceState(@RequestBody Map<String, Object> body) {
+        return Result.ok(service.serviceState(UserContext.orgId(),
+                Objects.toString(body.get("openKfId"), ""),
+                Objects.toString(body.get("externalUserId"), "")));
+    }
+
+    @PostMapping("/transfer")
+    public Result<Void> transfer(@RequestBody Map<String, Object> body) {
+        service.transfer(UserContext.orgId(),
+                Objects.toString(body.get("openKfId"), ""),
+                Objects.toString(body.get("externalUserId"), ""),
+                Objects.toString(body.get("servicerUserId"), ""));
+        return Result.ok();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> userIds(Map<String, Object> body) {
+        Object value = body.get("userIds");
+        if (value instanceof List<?> list) {
+            return list.stream().map(String::valueOf).toList();
+        }
+        String single = Objects.toString(body.get("userId"), "");
+        return single.isBlank() ? List.of() : List.of(single);
+    }
+
+    @GetMapping("/conversations")
+    public Result<List<Map<String, Object>>> conversations() {
+        return Result.ok(service.conversations(UserContext.orgId()));
+    }
+
+    /**
+     * 聊天窗口里给未关联的微信客户挑选线索
+     */
+    @GetMapping("/conversations/{externalUserId}/lead-candidates")
+    public Result<List<Map<String, Object>>> leadCandidates(@PathVariable String externalUserId,
+                                                            @RequestParam(required = false) String keyword) {
+        return Result.ok(communicationService.unboundLeads(keyword));
+    }
+
+    /**
+     * 把聊天窗口里的微信客户关联到某条线索，并自动同步历史聊天
+     */
+    @PostMapping("/conversations/{externalUserId}/bind")
+    public Result<Map<String, Object>> bindLead(@PathVariable String externalUserId,
+                                                @RequestBody Map<String, Object> body) {
+        Object leadId = body.get("leadId");
+        if (leadId == null) {
+            throw new com.qiming.ai.common.BizException("请选择要关联的线索");
+        }
+        return Result.ok(communicationService.bind(Long.valueOf(String.valueOf(leadId)), externalUserId));
+    }
+
+    @GetMapping("/messages")
+    public Result<List<WecomMessage>> messages(@RequestParam String externalUserId,
+                                               @RequestParam(required = false) String openKfId) {
+        return Result.ok(service.messages(UserContext.orgId(), externalUserId, openKfId));
+    }
+
+    /**
+     * 单条消息的媒体字节：语音（AMR）/ 图片 / 文件回看。
+     * audio 标签带不了 Authorization 头，登录 token 允许走 query（仅 GET，由 AuthInterceptor 放行）
+     */
+    @GetMapping("/messages/{id}/media")
+    public ResponseEntity<byte[]> messageMedia(@PathVariable Long id,
+                                               @RequestParam(required = false) String download,
+                                               @RequestParam(required = false) String format) {
+        WecomService.MediaPayload payload = service.messageMedia(UserContext.orgId(), id, format);
+        String encoded = URLEncoder.encode(payload.filename(), StandardCharsets.UTF_8).replace("+", "%20");
+        String disposition = (download == null || download.isBlank() ? "inline" : "attachment")
+                + "; filename*=UTF-8''" + encoded;
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "private, max-age=600")
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .contentType(MediaType.parseMediaType(payload.contentType()))
+                .body(payload.bytes());
+    }
+
+    // ==================== 学员家长 ↔ 企微客户 ====================
+
+    /**
+     * 学员档案里的企微绑定信息
+     */
+    @GetMapping("/students/{studentId}/binding")
+    public Result<Map<String, Object>> studentBinding(@PathVariable Long studentId) {
+        return Result.ok(studentWecomService.binding(studentId));
+    }
+
+    /**
+     * 可关联的微信客户（排除已绑定其他学员的）
+     */
+    @GetMapping("/students/{studentId}/candidates")
+    public Result<List<Map<String, Object>>> studentCandidates(@PathVariable Long studentId,
+                                                               @RequestParam(required = false) String keyword) {
+        return Result.ok(studentWecomService.candidates(keyword));
+    }
+
+    @PostMapping("/students/{studentId}/bind")
+    public Result<Map<String, Object>> bindStudent(@PathVariable Long studentId,
+                                                    @RequestBody Map<String, Object> body) {
+        return Result.ok(studentWecomService.bind(studentId,
+                Objects.toString(body.get("externalUserId"), "")));
+    }
+
+    @DeleteMapping("/students/{studentId}/binding")
+    public Result<Map<String, Object>> unbindStudent(@PathVariable Long studentId) {
+        return Result.ok(studentWecomService.unbind(studentId));
+    }
+
+    /**
+     * 会话窗口里挑还没绑微信的学员家长
+     */
+    @GetMapping("/conversations/{externalUserId}/student-candidates")
+    public Result<List<Map<String, Object>>> conversationStudentCandidates(
+            @PathVariable String externalUserId,
+            @RequestParam(required = false) String keyword) {
+        return Result.ok(studentWecomService.studentCandidates(keyword));
+    }
+
+    /**
+     * 给家长推送提醒：不传内容时按学员下一节课自动生成上课提醒
+     */
+    @PostMapping("/students/{studentId}/push-reminder")
+    public Result<Map<String, Object>> pushReminder(@PathVariable Long studentId,
+                                                    @RequestBody(required = false) Map<String, Object> body) {
+        String content = body == null ? null : Objects.toString(body.get("content"), null);
+        String type = body == null ? null : Objects.toString(body.get("type"), null);
+        return Result.ok(studentWecomService.pushReminder(studentId, content, type));
+    }
+
+    @PostMapping("/read")
+    public Result<Void> read(@RequestBody Map<String, Object> body) {
+        service.markRead(UserContext.orgId(),
+                Objects.toString(body.get("externalUserId"), ""),
+                Objects.toString(body.get("openKfId"), null));
+        return Result.ok();
+    }
+
+    @PostMapping("/send")
+    public Result<WecomMessage> send(@RequestBody Map<String, Object> body) {
+        return Result.ok(service.send(UserContext.orgId(),
+                Objects.toString(body.get("externalUserId"), ""),
+                Objects.toString(body.get("content"), "").trim(),
+                Objects.toString(body.get("openKfId"), null)));
+    }
+
+    @PostMapping("/send-media")
+    public Result<WecomMessage> sendMedia(@RequestParam("file") MultipartFile file,
+                                          @RequestParam String externalUserId,
+                                          @RequestParam(required = false) String openKfId) {
+        return Result.ok(service.sendMedia(UserContext.orgId(), externalUserId, openKfId, file));
+    }
+
+    @PostMapping("/analyze")
+    public Result<Map<String, Object>> analyze(@RequestBody Map<String, Object> body) {
+        String externalUserId = Objects.toString(body.get("externalUserId"), "");
+        String openKfId = Objects.toString(body.get("openKfId"), null);
+        List<WecomMessage> messages = service.messages(UserContext.orgId(), externalUserId, openKfId);
+        List<String> lines = messages.stream()
+                .map(m -> ("IN".equals(m.getDirection()) ? "家长：" : "我方：") + m.getContent())
+                .toList();
+        return Result.ok(aiService.conversationAnalysis(externalUserId, lines));
+    }
+
+    @GetMapping(value = "/callback", produces = "text/plain;charset=UTF-8")
+    public String verifyCallback(@RequestParam(value = "msg_signature", required = false) String signature,
+                                 @RequestParam(value = "timestamp", required = false) String timestamp,
+                                 @RequestParam(value = "nonce", required = false) String nonce,
+                                 @RequestParam(value = "echostr", required = false) String echostr) {
+        return service.verifyCallback(null, signature, timestamp, nonce, echostr);
+    }
+
+    @GetMapping(value = "/callback/{orgId}", produces = "text/plain;charset=UTF-8")
+    public String verifyCallbackOf(@PathVariable Long orgId,
+                                   @RequestParam(value = "msg_signature", required = false) String signature,
+                                   @RequestParam(value = "timestamp", required = false) String timestamp,
+                                   @RequestParam(value = "nonce", required = false) String nonce,
+                                   @RequestParam(value = "echostr", required = false) String echostr) {
+        return service.verifyCallback(orgId, signature, timestamp, nonce, echostr);
+    }
+
+    @PostMapping(value = "/callback", produces = "text/plain;charset=UTF-8")
+    public String callback(@RequestParam(value = "msg_signature", required = false) String signature,
+                           @RequestParam(value = "timestamp", required = false) String timestamp,
+                           @RequestParam(value = "nonce", required = false) String nonce,
+                           @RequestBody String body) {
+        return service.handleCallback(null, signature, timestamp, nonce, body);
+    }
+
+    @PostMapping(value = "/callback/{orgId}", produces = "text/plain;charset=UTF-8")
+    public String callbackOf(@PathVariable Long orgId,
+                             @RequestParam(value = "msg_signature", required = false) String signature,
+                             @RequestParam(value = "timestamp", required = false) String timestamp,
+                             @RequestParam(value = "nonce", required = false) String nonce,
+                             @RequestBody String body) {
+        return service.handleCallback(orgId, signature, timestamp, nonce, body);
+    }
+
+    private String callbackUrl(HttpServletRequest request) {
+        // 线上 nginx 直接把 /api 反代到后端，回调地址保持 https://域名/api/wecom/callback
+        String scheme = header(request, "X-Forwarded-Proto", request.getScheme());
+        String host = header(request, "X-Forwarded-Host", request.getHeader("Host"));
+        if (host == null || host.isBlank()) {
+            host = request.getServerName();
+        }
+        host = stripPort(host);
+        if (host.contains(":") || host.startsWith("127.0.0.1") || host.startsWith("localhost")) {
+            // 直接访问后端端口时，补上端口便于本地调试
+            String port = request.getHeader("X-Forwarded-Port");
+            String suffix = port != null && !port.isBlank() ? ":" + port
+                    : (request.getServerPort() == 80 || request.getServerPort() == 443
+                    ? "" : ":" + request.getServerPort());
+            host = host + suffix;
+        }
+        return scheme + "://" + host + "/api/wecom/callback";
+    }
+
+    private String stripPort(String host) {
+        int idx = host.lastIndexOf(':');
+        if (idx > 0 && host.indexOf(']') < 0) {
+            return host.substring(0, idx);
+        }
+        return host;
+    }
+
+    private String header(HttpServletRequest request, String name, String fallback) {
+        String value = request.getHeader(name);
+        return value == null || value.isBlank() ? fallback : value;
+    }
+}

@@ -1,0 +1,459 @@
+<template>
+  <div class="shop-page">
+    <div class="shop-shell">
+      <div class="shop-brand">
+        <div class="shop-logo" aria-hidden="true">启</div>
+        <div class="shop-who">
+          <h1 class="shop-org-name">{{ info.orgName || '豆豆藤少儿英语' }}</h1>
+          <span>报名商城 · 名额实时同步</span>
+        </div>
+        <span class="spacer"></span>
+        <span v-if="info.enrollEnabled === false" class="shop-badge off">报名已暂停</span>
+      </div>
+
+      <div v-if="error" class="shop-card shop-error">
+        <b>报名页暂时打不开</b>
+        <p class="small muted">{{ error }}</p>
+        <p class="small muted">请核对链接，或直接联系校区老师报名</p>
+      </div>
+
+      <template v-else>
+        <div class="shop-card shop-intro">
+          <h2 class="shop-sec-title">报名流程</h2>
+          <div class="steps">
+            <span :class="{ active: !selected.classId && !result }"><i>1</i>选课程与班级</span>
+            <span :class="{ active: selected.classId && !result }"><i>2</i>填写孩子信息</span>
+            <span :class="{ active: !!result }"><i>3</i>{{ stepThreeText }}</span>
+          </div>
+          <p class="shop-notice">{{ info.notice }}</p>
+        </div>
+
+        <div v-if="!courses.length && !loading" class="shop-card shop-empty">
+          <b>暂时没有开放报名的班级</b>
+          <p class="small muted">名额已满或课程调整中，请联系校区老师预留名额</p>
+        </div>
+
+        <div v-for="course in courses" :key="course.courseId" class="shop-card">
+          <div class="course-head">
+            <div class="course-title">
+              <h2 class="course-name">{{ course.name }}</h2>
+              <span class="course-meta">共 {{ course.lessons || 0 }} 课时 · 可选 {{ course.classes.length }} 个班</span>
+            </div>
+            <span class="course-price">{{ course.priceText }}</span>
+          </div>
+          <p v-if="course.description" class="course-desc">{{ course.description }}</p>
+
+          <div v-if="course.promotions && course.promotions.length" class="course-promo">
+            <span v-for="p in course.promotions" :key="p.id" class="promo-chip">{{ promotionRuleText(p) }}</span>
+          </div>
+
+          <div class="class-list">
+            <button v-for="clazz in course.classes" :key="clazz.classId" class="class-item"
+                    :class="{ on: selected.classId === clazz.classId, full: clazz.full }"
+                    :disabled="clazz.full || info.enrollEnabled === false"
+                    :aria-pressed="selected.classId === clazz.classId"
+                    @click="pick(course, clazz)">
+              <b>{{ clazz.name }}<i v-if="selected.classId === clazz.classId" class="picked">已选 · 再点取消</i></b>
+              <span>{{ clazz.teacherName }} · {{ clazz.scheduleText || '上课时间待定' }}</span>
+              <em>{{ clazz.full ? '已满' : '余 ' + clazz.remaining + ' 位' }}</em>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="selected.classId && !result" ref="formCard" class="shop-card">
+          <div class="form-title">
+            <h3 class="form-heading">报名 {{ selected.className }}</h3>
+            <span class="form-sub">{{ selected.courseName }}</span>
+            <span class="spacer"></span>
+            <button type="button" class="form-change" @click="clearSelection">更换班级</button>
+          </div>
+
+          <div class="field">
+            <label>孩子姓名 <i>*</i></label>
+            <input v-model.trim="form.childName" class="shop-input" maxlength="20" placeholder="请填写孩子姓名" />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>家长姓名</label>
+              <input v-model.trim="form.parentName" class="shop-input" maxlength="20" placeholder="选填" />
+            </div>
+            <div class="field">
+              <label>手机号 <i>*</i></label>
+              <input v-model.trim="form.phone" class="shop-input" type="tel" maxlength="11"
+                     placeholder="用于老师联系您" />
+            </div>
+          </div>
+
+          <div v-if="selected.promotions && selected.promotions.length" class="field">
+            <label>优惠方案</label>
+            <select v-model="form.promotionId" class="shop-input">
+              <option :value="null">自动使用最优优惠</option>
+              <option v-for="p in selected.promotions" :key="p.id" :value="p.id">{{ promotionRuleText(p) }}</option>
+            </select>
+          </div>
+
+          <div v-if="payable > 0" class="field">
+            <label>支付方式</label>
+            <div class="pay-list">
+              <button v-for="option in payOptions" :key="option.value" class="pay-item"
+                      :class="{ on: channel === option.value }" :disabled="option.disabled"
+                      @click="channel = option.value">
+                <b>{{ option.label }}</b>
+                <span>{{ option.hint }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="amount-line">
+            <span>应付金额</span>
+            <b>{{ payable > 0 ? '￥' + money(payable) : (selected.price == null ? '待校区确认' : '￥0.00') }}</b>
+          </div>
+          <p v-if="discount > 0" class="small muted">已优惠 ￥{{ money(discount) }}（原价 ￥{{ money(selected.price) }}）</p>
+
+          <button class="shop-btn primary block" :disabled="submitting || info.enrollEnabled === false"
+                  @click="submit">
+            {{ submitting ? '提交中…' : '确认报名' }}
+          </button>
+          <p class="shop-privacy">提交即同意校区老师通过电话与您联系；信息仅用于课程报名，不对外公开</p>
+        </div>
+
+        <div v-if="result" class="shop-card shop-result">
+          <div class="result-icon" :class="{ paid: paid }">{{ paid ? '✓' : '待' }}</div>
+          <b>{{ result.duplicate ? '您已经提交过报名' : (paid ? '支付成功，报名完成' : '报名已提交') }}</b>
+          <div class="result-order">
+            <div><span>订单号</span><b>{{ result.orderNo }}</b></div>
+            <div><span>课程 / 班级</span><b>{{ result.courseName }} · {{ result.className }}</b></div>
+            <div><span>应付金额</span><b>{{ '￥' + money(result.payable) }}</b></div>
+            <div><span>订单状态</span><b>{{ paid ? '已支付' : result.statusText }}</b></div>
+          </div>
+
+          <div v-if="qrImage && !paid" class="result-qr">
+            <img :src="qrImage" alt="支付二维码" />
+            <span>请用微信 / 支付宝扫码完成支付</span>
+          </div>
+          <a v-if="h5Url && !paid" :href="h5Url" class="shop-btn primary block" style="margin-top: 10px">
+            去 {{ result.payment.channel === 'ALIPAY' ? '支付宝' : '微信' }} 支付
+          </a>
+
+          <p class="result-tip">{{ result.tip }}</p>
+          <p v-if="!paid && result.payable > 0" class="small muted">
+            支付完成后本页会自动刷新；也可稍后用订单号 + 手机号后 4 位查询订单状态
+          </p>
+          <button class="shop-btn block" @click="reset">再报一个班</button>
+        </div>
+
+        <div class="shop-foot">遇到问题请直接联系校区老师，名额以实际收银确认为准</div>
+      </template>
+    </div>
+
+    <div v-if="tipText" class="shop-toast">{{ tipText }}</div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { shopApi } from '../../api/publicShop'
+import { promotionRuleText } from '../../utils/promotion'
+
+const route = useRoute()
+const orgCode = computed(() => String(route.params.orgCode || '').trim())
+const info = ref({})
+const courses = ref([])
+const error = ref('')
+const loading = ref(false)
+const submitting = ref(false)
+const channel = ref('OFFLINE')
+const result = ref(null)
+const paid = ref(false)
+const qrImage = ref('')
+const h5Url = ref('')
+const formCard = ref(null)
+const selected = reactive({
+  classId: null, className: '', courseName: '', courseId: null,
+  price: null, priceText: '', bestPromotionId: null, promotions: []
+})
+const form = reactive({ childName: '', parentName: '', phone: '', promotionId: null })
+let timer = null
+
+const money = (value) => Number(value || 0).toFixed(2)
+
+const channels = computed(() => info.value.payChannels || {})
+
+// 支付方式：只展示已配置好的渠道，都没有时只留线下收款
+const payOptions = computed(() => {
+  const list = []
+  if (channels.value.wechat) {
+    list.push({ value: 'WECHAT', label: '微信支付', hint: '扫码或跳转微信付款', disabled: false })
+  }
+  if (channels.value.alipay) {
+    list.push({ value: 'ALIPAY', label: '支付宝', hint: '扫码或跳转支付宝付款', disabled: false })
+  }
+  list.push({ value: 'OFFLINE', label: '线下收款', hint: '到校区前台缴费，老师登记后自动发放课时', disabled: false })
+  if (!channels.value.wechat && !channels.value.alipay) {
+    list[0].hint = '在线支付暂未开通，可到校缴费或联系老师'
+  }
+  return list
+})
+
+const discount = computed(() => {
+  const price = Number(selected.price || 0)
+  const chosen = selected.promotions.find((p) => p.id === form.promotionId)
+  const auto = selected.promotions.find((p) => p.id === selected.bestPromotionId)
+  return Number((chosen || auto)?.discount || 0)
+})
+
+const payable = computed(() => {
+  if (selected.price == null) return 0
+  return Math.max(0, Number(selected.price || 0) - discount.value)
+})
+
+// 有价格且至少配置了一个在线渠道才承诺在线支付；否则明确告诉家长「提交后老师联系确认费用」
+const stepThreeText = computed(() => {
+  const online = channels.value.wechat || channels.value.alipay
+  return Number(selected.price || 0) > 0 && online ? '在线支付或到校缴费' : '提交后老师联系确认费用'
+})
+
+const pick = (course, clazz) => {
+  if (clazz.full) return
+  // 再点一次已选班级即取消选择：家长选错班又没有其它合适班级时，需要能回到未选状态
+  if (selected.classId === clazz.classId) {
+    clearSelection()
+    return
+  }
+  selected.classId = clazz.classId
+  selected.className = clazz.name
+  selected.courseName = course.name
+  selected.courseId = course.courseId
+  selected.price = course.price
+  selected.priceText = course.priceText
+  selected.bestPromotionId = course.bestPromotionId
+  selected.promotions = course.promotions || []
+  form.promotionId = null
+  result.value = null
+  paid.value = false
+  qrImage.value = ''
+  h5Url.value = ''
+  // 选班后表单在首屏外：自动滚到报名表单，避免家长以为点击没反应
+  nextTick(() => {
+    formCard.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+
+// 取消已选班级，回到「选课程与班级」这一步；已填的孩子信息保留，换班后不用重填
+const clearSelection = () => {
+  selected.classId = null
+  selected.className = ''
+  selected.courseName = ''
+  selected.courseId = null
+  selected.price = null
+  selected.priceText = ''
+  selected.bestPromotionId = null
+  selected.promotions = []
+  form.promotionId = null
+}
+
+const load = async () => {
+  loading.value = true
+  try {
+    const data = await shopApi.courses(orgCode.value)
+    info.value = data || {}
+    courses.value = data?.courses || []
+    if (data?.orgName) document.title = `${data.orgName} · 在线报名`
+    if (channels.value.wechat) {
+      channel.value = 'WECHAT'
+    } else if (channels.value.alipay) {
+      channel.value = 'ALIPAY'
+    } else {
+      channel.value = 'OFFLINE'
+    }
+  } catch (e) {
+    error.value = e.message
+    // 家长看到的是机构报名页，链接失效时也不要露出平台品牌名
+    document.title = '报名商城'
+  } finally {
+    loading.value = false
+  }
+}
+
+const stopPoll = () => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+// 支付后轮询：扫码付完不等回调页面也能自己刷出「已支付」
+const startPoll = () => {
+  stopPoll()
+  const tradeNo = result.value?.payment?.outTradeNo || result.value?.orderNo
+  if (!tradeNo || !form.phone) return
+  let times = 0
+  timer = setInterval(async () => {
+    times += 1
+    if (times > 40) {
+      stopPoll()
+      return
+    }
+    try {
+      const data = await shopApi.order(orgCode.value, tradeNo, form.phone)
+      if (data && data.status === 'PAID') {
+        paid.value = true
+        result.value.statusText = data.statusText
+        stopPoll()
+      }
+    } catch (e) {
+      // 查单失败不打断家长操作，下一轮继续
+    }
+  }, 5000)
+}
+
+const submit = async () => {
+  if (submitting.value) return
+  if (!selected.classId) return
+  if (!form.childName) {
+    alertTip('请填写孩子姓名')
+    return
+  }
+  if (!/^1\d{10}$/.test(form.phone)) {
+    alertTip('请填写正确的手机号')
+    return
+  }
+  submitting.value = true
+  try {
+    const data = await shopApi.enroll(orgCode.value, {
+      classId: selected.classId,
+      childName: form.childName,
+      parentName: form.parentName,
+      phone: form.phone,
+      promotionId: form.promotionId,
+      channel: payable.value > 0 ? channel.value : 'OFFLINE',
+      clientType: window.innerWidth < 860 ? 'H5' : 'PC'
+    })
+    result.value = data || {}
+    paid.value = data?.status === 'PAID'
+    qrImage.value = data?.payment?.qrImage || ''
+    h5Url.value = data?.payment?.h5Url || ''
+    if (!result.value.tip) result.value.tip = '报名已提交，校区老师会尽快与您确认'
+    if (!paid.value && result.value.payable > 0) startPoll()
+  } catch (e) {
+    alertTip(e.message)
+  } finally {
+    submitting.value = false
+  }
+}
+
+// 公开页不引第三方弹层：用极简提示条，避免因为提示组件缺失导致页面报错
+const tipText = ref('')
+const alertTip = (text) => {
+  tipText.value = text
+  setTimeout(() => (tipText.value = ''), 2600)
+}
+
+const reset = () => {
+  stopPoll()
+  result.value = null
+  paid.value = false
+  qrImage.value = ''
+  h5Url.value = ''
+  selected.classId = null
+  form.childName = ''
+  form.parentName = ''
+  form.promotionId = null
+  load()
+}
+
+onMounted(load)
+onBeforeUnmount(stopPoll)
+</script>
+
+<style scoped>
+.shop-page { min-height: 100vh; background: radial-gradient(120% 80% at 50% 0%, #EAF2EA 0%, #F7F3E8 46%, #F5F1E6 100%); padding: 18px 14px 40px; }
+.shop-shell { max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.shop-brand { display: flex; align-items: center; gap: 10px; padding: 4px 4px 2px; }
+.shop-logo { width: 36px; height: 36px; border-radius: 10px; background: var(--pine, #17524A); color: #F7EBD9; display: grid; place-items: center; font-family: var(--kai, serif); font-size: 18px; }
+.shop-who b { display: block; font-size: 15px; color: var(--pine-deep, #123D37); }
+.shop-org-name { margin: 0; font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--pine-deep, #123D37); }
+.shop-who span { display: block; font-size: 10.5px; color: var(--ink-3, #8A8579); margin-top: 1px; }
+.spacer { flex: 1; }
+.shop-badge { font-size: 10px; border-radius: 999px; padding: 3px 8px; }
+.shop-badge.off { color: var(--cinnabar, #C0452F); background: var(--cinnabar-soft, #FBEAE4); border: 1px solid #EAC9BE; }
+.shop-card { background: rgba(255, 253, 247, .97); border: 1px solid rgba(214, 203, 181, .7); border-radius: 18px; padding: 16px; box-shadow: 0 14px 34px rgba(52, 66, 55, .07); }
+.shop-intro b { font-size: 14px; color: var(--pine-deep, #123D37); }
+.shop-sec-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--pine-deep, #123D37); }
+.steps { display: flex; flex-direction: column; gap: 5px; margin: 10px 0 8px; }
+.steps span { font-size: 11.5px; color: var(--ink-2, #5A564C); display: flex; align-items: center; gap: 7px; }
+.steps span.active { color: var(--pine-deep, #123D37); font-weight: 600; }
+.steps span.active i { background: var(--pine, #17524A); color: #F7EDDD; }
+.steps i { width: 17px; height: 17px; border-radius: 50%; background: var(--jade-soft, #E4EFE6); color: var(--pine, #17524A); font-style: normal; font-size: 10px; display: grid; place-items: center; flex: none; }
+.shop-notice { font-size: 11px; color: var(--ink-3, #8A8579); line-height: 1.7; margin: 0; }
+.course-head { display: flex; align-items: flex-start; gap: 10px; }
+.course-title { flex: 1; min-width: 0; }
+.course-title b { font-size: 16px; color: var(--pine-deep, #123D37); }
+.course-name { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.35; color: var(--pine-deep, #123D37); }
+.course-meta { display: block; font-size: 11px; color: var(--ink-3, #8A8579); margin-top: 3px; }
+.course-price { font-size: 15px; font-weight: 600; color: var(--cinnabar, #C0452F); white-space: nowrap; }
+.course-desc { font-size: 12px; color: var(--ink-2, #5A564C); line-height: 1.7; margin: 8px 0 0; }
+.course-promo { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.promo-chip { font-size: 10.5px; color: #A05A22; background: #FCF1DF; border: 1px solid #EEDCBB; border-radius: 999px; padding: 3px 9px; }
+.class-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.class-item { text-align: left; border: 1px solid var(--line, #E2DACA); background: #fff; border-radius: 12px; padding: 10px 12px; display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; cursor: pointer; }
+.class-item b { font-size: 13.5px; color: var(--pine-deep, #123D37); }
+.class-item b .picked { font-style: normal; font-size: 10px; font-weight: 600; color: #fff; background: var(--pine, #17524A); border-radius: 999px; padding: 1px 7px; margin-left: 6px; vertical-align: 1px; }
+.class-item span { grid-column: 1; font-size: 11px; color: var(--ink-3, #8A8579); }
+.class-item em { grid-row: 1; grid-column: 2; align-self: center; font-style: normal; font-size: 11.5px; color: var(--jade, #2E7D5B); font-weight: 600; }
+.class-item.on { border-color: var(--pine, #17524A); background: #F4F8F4; }
+.class-item.on em { color: var(--pine, #17524A); }
+.class-item.full { background: #F6F4EE; cursor: not-allowed; }
+.class-item.full b, .class-item.full span, .class-item.full em { color: #A9A29A; }
+.form-title { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.form-heading { margin: 0; font-size: 14.5px; font-weight: 600; color: var(--pine-deep, #123D37); }
+.form-sub { font-size: 11px; font-weight: 400; color: var(--ink-3, #8A8579); }
+.form-change { flex: none; height: 30px; padding: 0 10px; border: 1px solid var(--line, #E2DACA); background: #fff; border-radius: 999px; font-size: 11.5px; color: var(--pine, #17524A); cursor: pointer; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
+.field label { font-size: 11px; color: var(--ink-2, #5A564C); }
+.field label i { color: var(--cinnabar, #C0452F); font-style: normal; }
+.field-row { display: flex; gap: 8px; }
+.field-row .field { flex: 1; }
+.shop-input { height: 42px; border: 1px solid var(--line, #E2DACA); border-radius: 10px; padding: 0 11px; font-size: 15px; background: #fff; color: var(--ink, #2E2B25); outline: none; }
+.shop-input:focus { border-color: var(--pine, #17524A); }
+.pay-list { display: flex; flex-direction: column; gap: 8px; }
+.pay-item { text-align: left; border: 1px solid var(--line, #E2DACA); background: #fff; border-radius: 11px; padding: 9px 12px; cursor: pointer; }
+.pay-item b { font-size: 13px; color: var(--pine-deep, #123D37); }
+.pay-item span { display: block; font-size: 10.5px; color: var(--ink-3, #8A8579); margin-top: 2px; }
+.pay-item.on { border-color: var(--pine, #17524A); background: #F4F8F4; }
+.amount-line { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 4px; padding-top: 10px; border-top: 1px dashed var(--line, #E2DACA); }
+.amount-line span { font-size: 12px; color: var(--ink-2, #5A564C); }
+.amount-line b { font-size: 19px; color: var(--cinnabar, #C0452F); }
+.shop-btn { height: 44px; border-radius: 11px; border: 1px solid var(--line-2, #D3C9B4); background: #fff; font-size: 14px; color: var(--ink, #2E2B25); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.shop-btn.primary { background: var(--pine, #17524A); border-color: var(--pine, #17524A); color: #F7EDDD; font-weight: 600; }
+.shop-btn.block { width: 100%; margin-top: 12px; }
+.shop-btn:disabled { opacity: .6; }
+.shop-privacy { margin: 8px 0 0; text-align: center; font-size: 10px; color: var(--ink-3, #8A8579); line-height: 1.6; }
+.shop-result { text-align: center; }
+.result-icon { width: 48px; height: 48px; border-radius: 50%; margin: 0 auto 10px; display: grid; place-items: center; background: #FCF1DF; color: #A05A22; font-size: 20px; font-weight: 600; }
+.result-icon.paid { background: var(--jade-soft, #E4EFE6); color: var(--jade, #2E7D5B); }
+.shop-result > b { font-size: 15.5px; color: var(--pine-deep, #123D37); }
+.result-order { margin: 12px 0 0; text-align: left; display: flex; flex-direction: column; gap: 7px; }
+.result-order > div { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.result-order span { color: var(--ink-3, #8A8579); }
+.result-order b { color: var(--ink, #2E2B25); font-weight: 600; text-align: right; }
+.result-qr { margin-top: 14px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.result-qr img { width: 190px; height: 190px; object-fit: contain; background: #fff; border: 1px solid var(--line, #E2DACA); border-radius: 12px; padding: 8px; }
+.result-qr span { font-size: 10.5px; color: var(--ink-3, #8A8579); }
+.result-tip { margin: 12px 0 0; font-size: 12px; color: var(--ink-2, #5A564C); line-height: 1.7; }
+.shop-empty, .shop-error { text-align: center; padding: 26px 18px; }
+.shop-empty b, .shop-error b { font-size: 15px; color: var(--pine-deep, #123D37); }
+.shop-error b { color: var(--cinnabar, #C0452F); }
+.shop-foot { text-align: center; font-size: 10.5px; color: var(--ink-3, #8A8579); line-height: 1.6; padding: 0 10px; }
+.small { font-size: 11px; }
+.muted { color: var(--ink-3, #8A8579); }
+.shop-toast { position: fixed; left: 50%; bottom: 15%; transform: translateX(-50%); max-width: 78%; background: rgba(29, 40, 35, .92); color: #F7EDDD; font-size: 12.5px; line-height: 1.6; padding: 9px 15px; border-radius: 10px; z-index: 30; }
+@media (min-width: 860px) {
+  .shop-page { padding-top: 36px; }
+  .shop-shell { max-width: 720px; }
+  .shop-card { padding: 20px; }
+  .pay-list { flex-direction: row; }
+  .pay-item { flex: 1; }
+}
+</style>

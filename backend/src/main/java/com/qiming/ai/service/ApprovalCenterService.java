@@ -1,0 +1,809 @@
+package com.qiming.ai.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.common.UserContext;
+import com.qiming.ai.entity.Attendance;
+import com.qiming.ai.entity.EduClass;
+import com.qiming.ai.entity.EduOrder;
+import com.qiming.ai.entity.EduPayment;
+import com.qiming.ai.entity.EduRefund;
+import com.qiming.ai.entity.EduStudentChange;
+import com.qiming.ai.entity.LeaveRequest;
+import com.qiming.ai.entity.Lesson;
+import com.qiming.ai.entity.Student;
+import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.AttendanceMapper;
+import com.qiming.ai.mapper.EduClassMapper;
+import com.qiming.ai.mapper.EduOrderMapper;
+import com.qiming.ai.mapper.EduPaymentMapper;
+import com.qiming.ai.mapper.EduRefundMapper;
+import com.qiming.ai.mapper.EduStudentChangeMapper;
+import com.qiming.ai.mapper.LeaveRequestMapper;
+import com.qiming.ai.mapper.LessonMapper;
+import com.qiming.ai.mapper.StudentMapper;
+import com.qiming.ai.mapper.SysUserMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 审批中心：把请假、退费、学员异动三类待审批单据聚合成一张列表。
+ * 审批动作不重写业务，请假与退费复用本类里的公共方法（原有 Controller 也改为调用这里），
+ * 学员异动直接转调 {@link StudentChangeService#review}。
+ */
+@Service
+@RequiredArgsConstructor
+public class ApprovalCenterService {
+
+    public static final String TYPE_LEAVE = "LEAVE";
+    public static final String TYPE_REFUND = "REFUND";
+    public static final String TYPE_CHANGE = "CHANGE";
+
+    private static final List<String> PENDING = List.of("PENDING");
+    private static final List<String> LEAVE_DONE = List.of("APPROVED", "REJECTED");
+    private static final List<String> REFUND_DONE = List.of("DONE", "REJECTED");
+    private static final List<String> CHANGE_DONE = List.of("APPROVED", "REJECTED");
+    private static final Map<String, String> CHANGE_LABELS = Map.of(
+            "TRANSFER", "转班",
+            "QUIT", "退班",
+            "SUSPEND", "休学",
+            "RESUME", "复学");
+
+    private static final int DONE_LIMIT = 200;
+
+    private final LeaveRequestMapper leaveMapper;
+    private final EduRefundMapper refundMapper;
+    private final EduPaymentMapper paymentMapper;
+    private final EduStudentChangeMapper changeMapper;
+    private final StudentMapper studentMapper;
+    private final SysUserMapper userMapper;
+    private final LessonMapper lessonMapper;
+    private final AttendanceMapper attendanceMapper;
+    private final EduOrderMapper orderMapper;
+    private final EduClassMapper classMapper;
+    private final ScopeService scopeService;
+    private final MakeupService makeupService;
+    private final EnrollmentService enrollmentService;
+    private final StudentChangeService studentChangeService;
+    private final PromotionService promotionService;
+    private final InvoiceService invoiceService;
+    private final ContractService contractService;
+
+    // ==================== 列表 ====================
+
+    /**
+     * 聚合列表：status 为空或 PENDING 只查待审批；DONE 查最近 200 条已处理记录（按时间倒序）。
+     * type 为空返回三类，否则按 LEAVE / REFUND / CHANGE 过滤。
+     */
+    public List<Map<String, Object>> list(String status, String type) {
+        boolean done = "DONE".equalsIgnoreCase(safe(status));
+        String kind = safe(type).toUpperCase();
+        boolean all = kind.isBlank() || "ALL".equals(kind);
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (all || TYPE_LEAVE.equals(kind)) {
+            items.addAll(leaveItems(done));
+        }
+        if (all || TYPE_REFUND.equals(kind)) {
+            items.addAll(refundItems(done));
+        }
+        if (all || TYPE_CHANGE.equals(kind)) {
+            items.addAll(changeItems(done));
+        }
+        items.sort((left, right) -> {
+            LocalDateTime a = (LocalDateTime) left.get("createdAt");
+            LocalDateTime b = (LocalDateTime) right.get("createdAt");
+            if (a == null && b == null) {
+                return 0;
+            }
+            if (a == null) {
+                return 1;
+            }
+            if (b == null) {
+                return -1;
+            }
+            return b.compareTo(a);
+        });
+        return items.size() > DONE_LIMIT ? new ArrayList<>(items.subList(0, DONE_LIMIT)) : items;
+    }
+
+    // ==================== 统计 ====================
+
+    public Map<String, Object> stats() {
+        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
+        long pendingLeave = leaveCount(PENDING, null);
+        long pendingRefund = refundCount(PENDING, null);
+        long pendingChange = changeCount(PENDING, null);
+        long todayApproved = leaveCount(List.of("APPROVED"), todayStart)
+                + refundCount(List.of("DONE"), todayStart)
+                + changeCount(List.of("APPROVED"), todayStart);
+        long todayRejected = leaveCount(List.of("REJECTED"), todayStart)
+                + refundCount(List.of("REJECTED"), todayStart)
+                + changeCount(List.of("REJECTED"), todayStart);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("pendingTotal", pendingLeave + pendingRefund + pendingChange);
+        result.put("pendingLeave", pendingLeave);
+        result.put("pendingRefund", pendingRefund);
+        result.put("pendingChange", pendingChange);
+        result.put("todayApproved", todayApproved);
+        result.put("todayRejected", todayRejected);
+        return result;
+    }
+
+    // ==================== 统一审批 ====================
+
+    /**
+     * 统一审批入口：不管来自审批中心还是原业务页面，都走同一套服务端逻辑。
+     * lessonId 仅在请假审批时使用：审批人在通过前补选的课次。
+     */
+    @Transactional
+    public Map<String, Object> review(String type, Long id, boolean approve, String remark, Long lessonId) {
+        String kind = safe(type).toUpperCase();
+        return switch (kind) {
+            case TYPE_LEAVE -> reviewLeave(id, approve, remark, lessonId);
+            case TYPE_REFUND -> reviewRefund(id, approve ? "DONE" : "REJECTED",
+                    null, null, null, null, remark);
+            case TYPE_CHANGE -> studentChangeService.review(id, approve, remark);
+            default -> throw new BizException("审批类型不合法");
+        };
+    }
+
+    /**
+     * 请假审批（可带补选课次）：通过后先把来源课次落到请假单上，再交给 MakeupService 建补课单。
+     * 请假没绑课次时：能按「学员 + 日期」唯一匹配就自动补齐绑定并建单；
+     * 匹配不到或匹配到多节不静默失败，回传提示让审批人补选（已绑定的不会重复建单）。
+     */
+    @Transactional
+    public Map<String, Object> reviewLeave(Long id, boolean approve, String remark, Long lessonId) {
+        LeaveRequest leave = requireLeave(id);
+        requireLeaveReviewer();
+        if (!"PENDING".equals(leave.getStatus())) {
+            throw new BizException("该请假申请已处理");
+        }
+        Student student = requireLeaveStudent(leave);
+        if (approve && lessonId != null) {
+            // 审批人在通过前补选了课次：先绑定，后面就能带上来源课次建补课单
+            leave.setLessonId(requireLesson(lessonId).getId());
+        }
+        leave.setStatus(approve ? "APPROVED" : "REJECTED");
+        leave.setReviewerId(UserContext.userId());
+        leave.setReviewedAt(LocalDateTime.now());
+        if (remark != null && !remark.isBlank()) {
+            leave.setReason(appendRemark(leave.getReason(), "审批备注：" + remark));
+        }
+        // 条件更新兜住并发重复审批：只有仍处于 PENDING 的那一次能改成功，重复提交直接提示已处理
+        int updated = leaveMapper.update(null, new LambdaUpdateWrapper<LeaveRequest>()
+                .eq(LeaveRequest::getId, leave.getId())
+                .eq(LeaveRequest::getOrgId, UserContext.orgId())
+                .eq(LeaveRequest::getStatus, "PENDING")
+                .set(LeaveRequest::getStatus, leave.getStatus())
+                .set(LeaveRequest::getLessonId, leave.getLessonId())
+                .set(LeaveRequest::getReviewerId, leave.getReviewerId())
+                .set(LeaveRequest::getReviewedAt, leave.getReviewedAt())
+                .set(LeaveRequest::getReason, leave.getReason()));
+        if (updated == 0) {
+            throw new BizException("该请假申请已处理");
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", leave.getId());
+        result.put("status", leave.getStatus());
+        if (approve) {
+            // 请假通过即生成补课单，形成「请假—补课—结课」闭环；唯一匹配时会回填来源课次
+            MakeupService.LeaveMakeupResult makeup = makeupService.applyFromLeave(leave);
+            markLeaveAttendance(student.getId(), leave.getLessonId(), leave.getLeaveDate());
+            result.put("lessonId", leave.getLessonId());
+            result.put("needsLesson", leave.getLessonId() == null);
+            result.put("needLessonSelection", makeup.needLessonSelection());
+            result.put("makeupId", makeup.makeup() == null ? null : makeup.makeup().getId());
+            result.put("makeupStatus", makeup.makeup() == null ? null : makeup.makeup().getStatus());
+            result.put("makeupCreated", makeup.makeup() != null);
+            result.put("notice", makeup.message());
+        }
+        return result;
+    }
+
+    /**
+     * 审批详情用：请假未绑定课次时，返回该学员当天及近期可补选的课次
+     */
+    public Map<String, Object> leaveLessonOptions(Long id) {
+        LeaveRequest leave = requireLeave(id);
+        requireLeaveReviewer();
+        Student student = requireLeaveStudent(leave);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("leaveId", leave.getId());
+        result.put("studentId", student.getId());
+        result.put("studentName", student.getName());
+        result.put("leaveDate", leave.getLeaveDate());
+        result.put("lessonId", leave.getLessonId());
+        result.put("needsLesson", leave.getLessonId() == null);
+        result.put("status", leave.getStatus());
+        result.put("options", makeupService.lessonOptions(leave));
+        return result;
+    }
+
+    /**
+     * 补选课次：待审批的先绑定，审批通过后自动建补课单；
+     * 已通过的补选后立即补建补课单（MakeupService 幂等，不会出现第二张）
+     */
+    @Transactional
+    public Map<String, Object> bindLeaveLesson(Long id, Long lessonId) {
+        LeaveRequest leave = requireLeave(id);
+        requireLeaveReviewer();
+        if ("REJECTED".equals(leave.getStatus())) {
+            throw new BizException("已驳回的请假不能补选课次");
+        }
+        Student student = requireLeaveStudent(leave);
+        Lesson lesson = requireLesson(lessonId);
+        leave.setLessonId(lesson.getId());
+        leaveMapper.updateById(leave);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("leaveId", leave.getId());
+        result.put("lessonId", lesson.getId());
+        result.put("lessonDate", lesson.getLessonDate());
+        result.put("status", leave.getStatus());
+        result.put("needsLesson", false);
+        if ("APPROVED".equals(leave.getStatus())) {
+            markLeaveAttendance(student.getId(), lesson.getId(), leave.getLeaveDate());
+            MakeupService.LeaveMakeupResult makeup = makeupService.applyFromLeave(leave);
+            result.put("makeupId", makeup.makeup() == null ? null : makeup.makeup().getId());
+            result.put("makeupCreated", makeup.makeup() != null);
+            result.put("notice", makeup.message());
+        } else {
+            result.put("notice", "已补选课次，审批通过后自动生成补课单");
+        }
+        return result;
+    }
+
+    /**
+     * 退费审批：通过时登记退款方式与流水号，并扣回课时；驳回则订单保持原状
+     */
+    @Transactional
+    public Map<String, Object> reviewRefund(Long id, String status, String refundMethod, String refundNo,
+                                            BigDecimal amount, Integer refundLessons, String reviewRemark) {
+        EduRefund refund = id == null ? null : refundMapper.selectById(id);
+        if (refund == null || !Objects.equals(refund.getOrgId(), UserContext.orgId())) {
+            throw new BizException("退费申请不存在");
+        }
+        if (!"PENDING".equals(refund.getStatus())) {
+            throw new BizException("该退费申请已处理");
+        }
+        String nextStatus = safe(status);
+        if (!List.of("DONE", "REJECTED").contains(nextStatus)) {
+            throw new BizException("审批结果不合法");
+        }
+        refund.setStatus(nextStatus);
+        refund.setReviewerId(UserContext.userId());
+        refund.setReviewedAt(LocalDateTime.now());
+        refund.setReviewRemark(reviewRemark);
+        if ("REJECTED".equals(nextStatus)) {
+            refundMapper.updateById(refund);
+            Map<String, Object> rejected = new LinkedHashMap<>();
+            rejected.put("id", refund.getId());
+            rejected.put("status", refund.getStatus());
+            return rejected;
+        }
+
+        EduOrder order = requireOrder(refund.getOrderId());
+        if ("REFUNDED".equals(order.getStatus())) {
+            throw new BizException("该订单已退费");
+        }
+        BigDecimal finalAmount = amount == null ? nzMoney(refund.getAmount()) : nzMoney(amount);
+        if (finalAmount.compareTo(nzMoney(order.getPaid())) > 0) {
+            throw new BizException("退款金额不能超过实收金额");
+        }
+        int finalLessons = refundLessons == null ? nz(refund.getLessons()) : Math.max(0, refundLessons);
+        // 退费课时上限：订单课时减去已完成的退费课时，避免退超把课包退成负数
+        int refundedLessons = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+                        .eq(EduRefund::getOrgId, UserContext.orgId())
+                        .eq(EduRefund::getOrderId, order.getId())
+                        .eq(EduRefund::getStatus, "DONE"))
+                .stream().mapToInt(r -> nz(r.getLessons())).sum();
+        int refundableLessons = Math.max(0, nz(order.getLessons()) - refundedLessons);
+        if (finalLessons > refundableLessons) {
+            throw new BizException("退费课时不能超过剩余可退课时（最多 " + refundableLessons + " 节）");
+        }
+        if (refundMethod != null && !refundMethod.isBlank()) {
+            refund.setRefundMethod(refundMethod);
+        }
+        if (refundNo != null && !refundNo.isBlank()) {
+            refund.setRefundNo(refundNo);
+        }
+        if (refund.getAppliedAmount() == null) {
+            refund.setAppliedAmount(nzMoney(refund.getAmount()));
+        }
+        refund.setAmount(finalAmount);
+        refund.setApprovedAmount(finalAmount);
+        refund.setLessons(finalLessons);
+        refundMapper.updateById(refund);
+        enrollmentService.executeRefund(order, finalLessons, finalAmount, refund.getReason());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", refund.getId());
+        result.put("status", refund.getStatus());
+        result.put("amount", finalAmount);
+        result.put("lessons", finalLessons);
+        // 返回订单真实状态：部分退费仍是 PAID，整单退才是 REFUNDED
+        EduOrder latest = orderMapper.selectById(order.getId());
+        result.put("orderStatus", latest == null ? order.getStatus() : latest.getStatus());
+        // 整单退费后做完整级联：支付单退款、优惠回滚、发票红冲、合同作废
+        if (latest != null && "REFUNDED".equals(latest.getStatus())) {
+            paymentMapper.update(null, new LambdaUpdateWrapper<EduPayment>()
+                    .eq(EduPayment::getOrderId, order.getId())
+                    .eq(EduPayment::getStatus, "PAID")
+                    .set(EduPayment::getStatus, "REFUNDED")
+                    .set(EduPayment::getUpdatedAt, LocalDateTime.now()));
+            promotionService.revokeApply(latest.getOrgId(), latest.getId());
+            invoiceService.voidByOrder(latest.getOrgId(), latest.getId(), "订单整单退费，发票红冲");
+            contractService.voidByOrder(latest.getOrgId(), latest.getId());
+        }
+        return result;
+    }
+
+    /**
+     * 审批通过后：该节课点名记为请假（不扣课时）；没指定课程则把当天该学员的课都标记请假
+     */
+    private void markLeaveAttendance(Long studentId, Long lessonId, LocalDate leaveDate) {
+        List<Lesson> targets = new ArrayList<>();
+        if (lessonId != null) {
+            Lesson lesson = lessonMapper.selectById(lessonId);
+            if (lesson != null && Objects.equals(lesson.getOrgId(), UserContext.orgId())) {
+                targets.add(lesson);
+            }
+        } else if (leaveDate != null) {
+            Student student = studentMapper.selectById(studentId);
+            if (student != null && student.getClassId() != null) {
+                targets.addAll(lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
+                        .eq(Lesson::getOrgId, UserContext.orgId())
+                        .eq(Lesson::getClassId, student.getClassId())
+                        .eq(Lesson::getLessonDate, leaveDate)));
+            }
+        }
+        for (Lesson lesson : targets) {
+            Attendance existing = attendanceMapper.selectOne(new LambdaQueryWrapper<Attendance>()
+                    .eq(Attendance::getLessonId, lesson.getId())
+                    .eq(Attendance::getStudentId, studentId).last("limit 1"));
+            if (existing == null) {
+                existing = new Attendance();
+                existing.setLessonId(lesson.getId());
+                existing.setStudentId(studentId);
+                existing.setStatus("LEAVE");
+                existing.setCheckedAt(LocalDateTime.now());
+                attendanceMapper.insert(existing);
+            } else {
+                existing.setStatus("LEAVE");
+                existing.setCheckedAt(LocalDateTime.now());
+                attendanceMapper.updateById(existing);
+            }
+        }
+    }
+
+    // ==================== 请假列表 ====================
+
+    private List<Map<String, Object>> leaveItems(boolean done) {
+        LambdaQueryWrapper<LeaveRequest> query = leaveQuery(done);
+        if (query == null) {
+            return List.of();
+        }
+        List<LeaveRequest> records = leaveMapper.selectList(query.last("limit " + DONE_LIMIT));
+        if (records.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, String> students = studentNames(records.stream().map(LeaveRequest::getStudentId).toList());
+        Map<Long, String> reviewers = userNames(records.stream().map(LeaveRequest::getReviewerId).toList());
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (LeaveRequest leave : records) {
+            String studentName = students.getOrDefault(leave.getStudentId(), "学员");
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("leaveDate", leave.getLeaveDate());
+            extra.put("lessonId", leave.getLessonId());
+            // 未绑定课次的请假，审批通过前要么自动唯一匹配，要么需要审批人补选
+            extra.put("needsLesson", leave.getLessonId() == null);
+            extra.put("applyBy", leave.getApplyBy());
+            extra.put("reason", leave.getReason());
+            extra.put("reviewerName", reviewers.getOrDefault(leave.getReviewerId(), ""));
+            extra.put("reviewedAt", leave.getReviewedAt());
+            items.add(item(leave.getId(), TYPE_LEAVE, "请假",
+                    leave.getStudentId(), studentName,
+                    "请假申请",
+                    "请假日期 " + (leave.getLeaveDate() == null ? "-" : leave.getLeaveDate())
+                            + " · " + text(leave.getReason(), "未填写原因"),
+                    null,
+                    "PARENT".equals(leave.getApplyBy()) ? "家长" : "教务",
+                    leave.getStatus(), leave.getCreatedAt(), extra));
+        }
+        return items;
+    }
+
+    private LambdaQueryWrapper<LeaveRequest> leaveQuery(boolean done) {
+        if (!canSeeLeaves()) {
+            return null;
+        }
+        LambdaQueryWrapper<LeaveRequest> query = new LambdaQueryWrapper<LeaveRequest>()
+                .eq(LeaveRequest::getOrgId, UserContext.orgId());
+        if (done) {
+            query.in(LeaveRequest::getStatus, LEAVE_DONE)
+                    .orderByDesc(LeaveRequest::getReviewedAt);
+        } else {
+            query.eq(LeaveRequest::getStatus, "PENDING")
+                    .orderByDesc(LeaveRequest::getCreatedAt);
+        }
+        query.orderByDesc(LeaveRequest::getId);
+        return applyLeaveScope(query) ? query : null;
+    }
+
+    // ==================== 退费列表 ====================
+
+    private List<Map<String, Object>> refundItems(boolean done) {
+        LambdaQueryWrapper<EduRefund> query = refundQuery(done);
+        if (query == null) {
+            return List.of();
+        }
+        List<EduRefund> records = refundMapper.selectList(query.last("limit " + DONE_LIMIT));
+        if (records.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, String> students = studentNames(records.stream().map(EduRefund::getStudentId).toList());
+        List<Long> userIds = new ArrayList<>();
+        records.forEach(r -> {
+            userIds.add(r.getApplicantId());
+            userIds.add(r.getReviewerId());
+        });
+        Map<Long, String> users = userNames(userIds);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EduRefund refund : records) {
+            String studentName = students.getOrDefault(refund.getStudentId(),
+                    text(refund.getStudentName(), "学员"));
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("orderId", refund.getOrderId());
+            extra.put("orderNo", refund.getOrderNo());
+            extra.put("amount", nzMoney(refund.getAmount()));
+            extra.put("lessons", nz(refund.getLessons()));
+            extra.put("refundMethod", refund.getRefundMethod());
+            extra.put("refundNo", refund.getRefundNo());
+            extra.put("reason", refund.getReason());
+            extra.put("reviewRemark", refund.getReviewRemark());
+            extra.put("reviewerName", users.getOrDefault(refund.getReviewerId(), ""));
+            extra.put("reviewedAt", refund.getReviewedAt());
+            items.add(item(refund.getId(), TYPE_REFUND, "退费",
+                    refund.getStudentId(), studentName,
+                    "退费申请",
+                    "订单 " + text(refund.getOrderNo(), "-")
+                            + " · 退款 ¥" + nzMoney(refund.getAmount()).setScale(2, RoundingMode.HALF_UP)
+                            + " · 退回 " + nz(refund.getLessons()) + " 课时"
+                            + (refund.getReason() == null || refund.getReason().isBlank()
+                            ? "" : " · " + refund.getReason()),
+                    refund.getApplicantId(), users.getOrDefault(refund.getApplicantId(), ""),
+                    "DONE".equals(refund.getStatus()) ? "APPROVED" : refund.getStatus(),
+                    refund.getCreatedAt(), extra));
+        }
+        return items;
+    }
+
+    private LambdaQueryWrapper<EduRefund> refundQuery(boolean done) {
+        LambdaQueryWrapper<EduRefund> query = new LambdaQueryWrapper<EduRefund>()
+                .eq(EduRefund::getOrgId, UserContext.orgId());
+        if (done) {
+            query.in(EduRefund::getStatus, REFUND_DONE)
+                    .orderByDesc(EduRefund::getReviewedAt);
+        } else {
+            query.eq(EduRefund::getStatus, "PENDING")
+                    .orderByDesc(EduRefund::getCreatedAt);
+        }
+        query.orderByDesc(EduRefund::getId);
+        if (isManager()) {
+            return applyRefundScope(query) ? query : null;
+        }
+        // 非校长只看自己提交的单据
+        query.eq(EduRefund::getApplicantId, UserContext.userId());
+        return query;
+    }
+
+    // ==================== 异动列表 ====================
+
+    private List<Map<String, Object>> changeItems(boolean done) {
+        LambdaQueryWrapper<EduStudentChange> query = changeQuery(done);
+        if (query == null) {
+            return List.of();
+        }
+        List<EduStudentChange> records = changeMapper.selectList(query.last("limit " + DONE_LIMIT));
+        if (records.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, String> students = studentNames(records.stream().map(EduStudentChange::getStudentId).toList());
+        Map<Long, String> classes = classNames(records);
+        List<Long> userIds = new ArrayList<>();
+        records.forEach(c -> {
+            userIds.add(c.getApplicantId());
+            userIds.add(c.getReviewerId());
+        });
+        Map<Long, String> users = userNames(userIds);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EduStudentChange change : records) {
+            String studentName = students.getOrDefault(change.getStudentId(), "学员");
+            String typeLabel = CHANGE_LABELS.getOrDefault(change.getType(), change.getType());
+            String fromName = change.getFromClassId() == null ? "未分班"
+                    : classes.getOrDefault(change.getFromClassId(), "未知班级");
+            String toName = change.getToClassId() == null ? "未选班级"
+                    : classes.getOrDefault(change.getToClassId(), "未知班级");
+            String summary = "TRANSFER".equals(change.getType())
+                    ? fromName + " → " + toName
+                    : fromName;
+            summary = summary + " · 生效 " + (change.getEffectiveDate() == null ? "-" : change.getEffectiveDate())
+                    + (change.getReason() == null || change.getReason().isBlank() ? "" : " · " + change.getReason());
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("changeType", change.getType());
+            extra.put("fromClassId", change.getFromClassId());
+            extra.put("fromClassName", fromName);
+            extra.put("toClassId", change.getToClassId());
+            extra.put("toClassName", toName);
+            extra.put("effectiveDate", change.getEffectiveDate());
+            extra.put("reason", change.getReason());
+            extra.put("reviewRemark", change.getReviewRemark());
+            extra.put("reviewerName", users.getOrDefault(change.getReviewerId(), ""));
+            extra.put("reviewedAt", change.getReviewedAt());
+            items.add(item(change.getId(), TYPE_CHANGE, "学员异动",
+                    change.getStudentId(), studentName,
+                    typeLabel + "申请", summary,
+                    change.getApplicantId(), users.getOrDefault(change.getApplicantId(), ""),
+                    change.getStatus(), change.getCreatedAt(), extra));
+        }
+        return items;
+    }
+
+    private LambdaQueryWrapper<EduStudentChange> changeQuery(boolean done) {
+        LambdaQueryWrapper<EduStudentChange> query = new LambdaQueryWrapper<EduStudentChange>()
+                .eq(EduStudentChange::getOrgId, UserContext.orgId());
+        if (done) {
+            query.in(EduStudentChange::getStatus, CHANGE_DONE)
+                    .orderByDesc(EduStudentChange::getReviewedAt);
+        } else {
+            query.eq(EduStudentChange::getStatus, "PENDING")
+                    .orderByDesc(EduStudentChange::getCreatedAt);
+        }
+        query.orderByDesc(EduStudentChange::getId);
+        if (isManager()) {
+            return applyChangeScope(query) ? query : null;
+        }
+        query.eq(EduStudentChange::getApplicantId, UserContext.userId());
+        return query;
+    }
+
+    // ==================== 统计计数 ====================
+
+    private long leaveCount(List<String> statuses, LocalDateTime reviewedFrom) {
+        if (!canSeeLeaves()) {
+            return 0;
+        }
+        LambdaQueryWrapper<LeaveRequest> query = new LambdaQueryWrapper<LeaveRequest>()
+                .eq(LeaveRequest::getOrgId, UserContext.orgId())
+                .in(LeaveRequest::getStatus, statuses)
+                .ge(reviewedFrom != null, LeaveRequest::getReviewedAt, reviewedFrom);
+        if (!applyLeaveScope(query)) {
+            return 0;
+        }
+        Long count = leaveMapper.selectCount(query);
+        return count == null ? 0 : count;
+    }
+
+    private long refundCount(List<String> statuses, LocalDateTime reviewedFrom) {
+        LambdaQueryWrapper<EduRefund> query = new LambdaQueryWrapper<EduRefund>()
+                .eq(EduRefund::getOrgId, UserContext.orgId())
+                .in(EduRefund::getStatus, statuses)
+                .ge(reviewedFrom != null, EduRefund::getReviewedAt, reviewedFrom);
+        if (isManager()) {
+            if (!applyRefundScope(query)) {
+                return 0;
+            }
+        } else {
+            query.eq(EduRefund::getApplicantId, UserContext.userId());
+        }
+        Long count = refundMapper.selectCount(query);
+        return count == null ? 0 : count;
+    }
+
+    private long changeCount(List<String> statuses, LocalDateTime reviewedFrom) {
+        LambdaQueryWrapper<EduStudentChange> query = new LambdaQueryWrapper<EduStudentChange>()
+                .eq(EduStudentChange::getOrgId, UserContext.orgId())
+                .in(EduStudentChange::getStatus, statuses)
+                .ge(reviewedFrom != null, EduStudentChange::getReviewedAt, reviewedFrom);
+        if (isManager()) {
+            if (!applyChangeScope(query)) {
+                return 0;
+            }
+        } else {
+            query.eq(EduStudentChange::getApplicantId, UserContext.userId());
+        }
+        Long count = changeMapper.selectCount(query);
+        return count == null ? 0 : count;
+    }
+
+    // ==================== 公共小工具 ====================
+
+    private boolean isManager() {
+        return scopeService.isBoss() || scopeService.isPlatformAdmin();
+    }
+
+    /**
+     * 请假没有申请人字段：校长看全企业（含校区切换），老师看自己班级学员，其余角色看不到请假单
+     */
+    private boolean canSeeLeaves() {
+        return isManager() || scopeService.isTeacher();
+    }
+
+    /**
+     * 按可见学员收窄；返回 false 表示当前账号没有任何可见学员，调用方直接返回空结果
+     */
+    private boolean applyLeaveScope(LambdaQueryWrapper<LeaveRequest> query) {
+        List<Long> visible = scopeService.visibleStudentIds();
+        if (visible == null) {
+            return true;
+        }
+        if (visible.isEmpty()) {
+            return false;
+        }
+        query.in(LeaveRequest::getStudentId, visible);
+        return true;
+    }
+
+    private boolean applyRefundScope(LambdaQueryWrapper<EduRefund> query) {
+        List<Long> visible = scopeService.visibleStudentIds();
+        if (visible == null) {
+            return true;
+        }
+        if (visible.isEmpty()) {
+            return false;
+        }
+        query.in(EduRefund::getStudentId, visible);
+        return true;
+    }
+
+    private boolean applyChangeScope(LambdaQueryWrapper<EduStudentChange> query) {
+        List<Long> visible = scopeService.visibleStudentIds();
+        if (visible == null) {
+            return true;
+        }
+        if (visible.isEmpty()) {
+            return false;
+        }
+        query.in(EduStudentChange::getStudentId, visible);
+        return true;
+    }
+
+    private Map<String, Object> item(Long id, String type, String typeLabel, Long studentId, String studentName,
+                                     String title, String summary, Long applicantId, String applicantName,
+                                     String status, LocalDateTime createdAt, Map<String, Object> extra) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", id);
+        view.put("type", type);
+        view.put("typeLabel", typeLabel);
+        view.put("studentId", studentId);
+        view.put("studentName", studentName);
+        view.put("title", title);
+        view.put("summary", summary);
+        view.put("applicantId", applicantId);
+        view.put("applicantName", applicantName);
+        view.put("status", status);
+        view.put("createdAt", createdAt);
+        view.put("extra", extra);
+        return view;
+    }
+
+    private Map<Long, String> studentNames(Collection<Long> ids) {
+        Set<Long> valid = ids.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        if (valid.isEmpty()) {
+            return new HashMap<>();
+        }
+        return studentMapper.selectBatchIds(valid).stream()
+                .collect(Collectors.toMap(Student::getId, s -> text(s.getName(), "学员"), (a, b) -> a));
+    }
+
+    private Map<Long, String> userNames(Collection<Long> ids) {
+        Set<Long> valid = ids.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        if (valid.isEmpty()) {
+            return new HashMap<>();
+        }
+        return userMapper.selectBatchIds(valid).stream()
+                .collect(Collectors.toMap(SysUser::getId, u -> text(u.getName(), ""), (a, b) -> a));
+    }
+
+    private Map<Long, String> classNames(Collection<EduStudentChange> records) {
+        Set<Long> ids = new HashSet<>();
+        for (EduStudentChange change : records) {
+            if (change.getFromClassId() != null) {
+                ids.add(change.getFromClassId());
+            }
+            if (change.getToClassId() != null) {
+                ids.add(change.getToClassId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return classMapper.selectBatchIds(ids).stream()
+                .collect(Collectors.toMap(EduClass::getId, EduClass::getName, (a, b) -> a));
+    }
+
+    private EduOrder requireOrder(Long id) {
+        EduOrder order = id == null ? null : orderMapper.selectById(id);
+        if (order == null || !Objects.equals(order.getOrgId(), UserContext.orgId())) {
+            throw new BizException("订单不存在");
+        }
+        return order;
+    }
+
+    private LeaveRequest requireLeave(Long id) {
+        LeaveRequest leave = id == null ? null : leaveMapper.selectById(id);
+        if (leave == null || !Objects.equals(leave.getOrgId(), UserContext.orgId())) {
+            throw new BizException("请假申请不存在");
+        }
+        return leave;
+    }
+
+    private Student requireLeaveStudent(LeaveRequest leave) {
+        Student student = leave.getStudentId() == null ? null : studentMapper.selectById(leave.getStudentId());
+        if (student == null) {
+            throw new BizException("学员不存在");
+        }
+        if (!scopeService.canAccessStudent(student)) {
+            throw new BizException(403, "该学员不在你负责的班级");
+        }
+        return student;
+    }
+
+    private Lesson requireLesson(Long lessonId) {
+        Lesson lesson = lessonId == null ? null : lessonMapper.selectById(lessonId);
+        if (lesson == null || !Objects.equals(lesson.getOrgId(), UserContext.orgId())) {
+            throw new BizException("课次不存在");
+        }
+        return lesson;
+    }
+
+    /**
+     * 家长与招生顾问不能审批请假，也不能替请假补选课次
+     */
+    private void requireLeaveReviewer() {
+        if (scopeService.isParent() || scopeService.isSales()) {
+            throw new BizException(403, "无权限审批请假");
+        }
+    }
+
+    private static String safe(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static String text(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
+    }
+
+    private static int nz(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private static BigDecimal nzMoney(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
+
+    private static String appendRemark(String origin, String extra) {
+        if (origin == null || origin.isBlank()) {
+            return extra;
+        }
+        return origin + " · " + extra;
+    }
+}

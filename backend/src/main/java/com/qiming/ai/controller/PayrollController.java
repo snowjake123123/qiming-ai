@@ -1,0 +1,128 @@
+package com.qiming.ai.controller;
+
+import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.Result;
+import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.PayrollService;
+import com.qiming.ai.service.PermissionService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
+
+/**
+ * P1-11 教师课酬与工资结算：规则配置、月度生成、复核与导出
+ */
+@RestController
+@RequestMapping("/api/payroll")
+@RequiredArgsConstructor
+public class PayrollController {
+
+    private final PayrollService payrollService;
+    private final ScopeService scopeService;
+    private final PermissionService permissionService;
+
+    /**
+     * 月度课酬列表与合计
+     */
+    @GetMapping
+    public Result<Map<String, Object>> list(@RequestParam(required = false) String month) {
+        requireManager();
+        return Result.ok(payrollService.view(UserContext.orgId(), month));
+    }
+
+    /**
+     * 课酬规则：机构默认 + 老师覆盖（teacherId 为空时只返回机构默认）
+     */
+    @GetMapping("/rules")
+    public Result<Map<String, Object>> rules(@RequestParam(required = false) Long teacherId) {
+        requireManager();
+        return Result.ok(payrollService.rules(UserContext.orgId(), teacherId));
+    }
+
+    @PutMapping("/rules")
+    public Result<Map<String, Object>> saveRules(@RequestParam(required = false) Long teacherId,
+                                                 @RequestBody Map<String, Object> body) {
+        requireManager();
+        return Result.ok(payrollService.saveRules(UserContext.orgId(), teacherId, body));
+    }
+
+    /**
+     * 按月生成课酬表：重复生成覆盖待复核，已确认的跳过
+     */
+    @PostMapping("/generate")
+    public Result<Map<String, Object>> generate(@RequestParam(required = false) String month) {
+        requireManager();
+        return Result.ok(payrollService.generate(UserContext.orgId(), UserContext.userId(), month));
+    }
+
+    /**
+     * 单条课酬详情：支持深链、刷新与分享
+     */
+    @GetMapping("/{id}")
+    public Result<Map<String, Object>> detail(@PathVariable Long id) {
+        requireManager();
+        return Result.ok(payrollService.detail(UserContext.orgId(), id));
+    }
+
+    /**
+     * 撤回已确认课酬为待复核：独立接口，避免 PUT 同时承担确认与撤回两种状态迁移
+     */
+    @PostMapping("/{id}/reset")
+    public Result<Map<String, Object>> reset(@PathVariable Long id) {
+        requireManager();
+        return Result.ok(payrollService.reset(UserContext.orgId(), UserContext.userId(), id));
+    }
+
+    /**
+     * 删除待复核的课酬记录（误生成 / 测试数据清理）
+     */
+    @DeleteMapping("/{id}")
+    public Result<Map<String, Object>> delete(@PathVariable Long id) {
+        requireManager();
+        return Result.ok(payrollService.delete(UserContext.orgId(), id));
+    }
+
+    /**
+     * 复核：改金额 / 备注 / 确认状态
+     */
+    @PutMapping("/{id}")
+    public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        requireManager();
+        return Result.ok(payrollService.update(UserContext.orgId(), UserContext.userId(), id, body));
+    }
+
+    /**
+     * 导出当月课酬 CSV：UTF-8 BOM + 中文表头 + 合计行，Excel 可直接打开
+     */
+    @GetMapping("/export")
+    public ResponseEntity<byte[]> export(@RequestParam(required = false) String month) {
+        requireManager();
+        // 角色权限矩阵里 export=false 时禁止导出，返回 403 中文提示
+        permissionService.requireExport(UserContext.orgId(), UserContext.get().role(), "教师课酬");
+        byte[] content = payrollService.exportCsv(UserContext.orgId(), month);
+        String fileName = "teacher-payroll-" + payrollService.monthKey(month) + ".csv";
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                .body(content);
+    }
+
+    private void requireManager() {
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "仅校长或平台管理员可查看教师课酬");
+        }
+    }
+}

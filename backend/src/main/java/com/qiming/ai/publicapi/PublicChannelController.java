@@ -1,0 +1,296 @@
+package com.qiming.ai.publicapi;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.Result;
+import com.qiming.ai.entity.Campus;
+import com.qiming.ai.entity.Lead;
+import com.qiming.ai.entity.MktChannel;
+import com.qiming.ai.entity.MktChannelScan;
+import com.qiming.ai.entity.Org;
+import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.CampusMapper;
+import com.qiming.ai.mapper.LeadMapper;
+import com.qiming.ai.mapper.MktChannelMapper;
+import com.qiming.ai.mapper.MktChannelScanMapper;
+import com.qiming.ai.mapper.OrgMapper;
+import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.service.QrCodeService;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+/**
+ * 渠道活码落地页：家长扫码先看到顾问与二维码，再决定加微信或留电话
+ * 打开即记录扫码，留资直接进入线索公海并归属渠道，形成投放闭环。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/public/channels")
+@RequiredArgsConstructor
+public class PublicChannelController {
+
+    private static final Pattern PHONE = Pattern.compile("^1\\d{10}$");
+
+    private final MktChannelMapper channelMapper;
+    private final MktChannelScanMapper scanMapper;
+    private final OrgMapper orgMapper;
+    private final CampusMapper campusMapper;
+    private final SysUserMapper userMapper;
+    private final LeadMapper leadMapper;
+    private final QrCodeService qrCodeService;
+
+    @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
+    private String publicBaseUrl;
+
+    public record LeadRequest(String name, String phone, String childName, String age,
+                              String note, String scanId) {
+    }
+
+    @GetMapping("/{code}")
+    public Result<Map<String, Object>> view(@PathVariable String code,
+                                            @RequestParam(required = false) String scanId,
+                                            @RequestParam(required = false) String preview,
+                                            HttpServletRequest request) {
+        MktChannel channel = activeChannel(code);
+        boolean isPreview = "1".equals(preview) || "true".equalsIgnoreCase(preview);
+        if (!isPreview) {
+            recordScan(channel, scanId, request);
+        }
+        Map<String, Object> view = channelView(channel, isPreview);
+        view.put("scanCount", channel.getScanCount() == null ? 0 : channel.getScanCount());
+        view.put("leadCount", leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, channel.getOrgId())
+                .eq(Lead::getChannelCode, channel.getCode())
+                .eq(Lead::getDeleted, 0)));
+        view.put("preview", isPreview);
+        return Result.ok(view);
+    }
+
+    /**
+     * 落地页二维码：印在物料上的码，扫码进入本页并统计
+     */
+    @GetMapping(value = "/{code}/qr.png", produces = MediaType.IMAGE_PNG_VALUE)
+    public ResponseEntity<byte[]> qr(@PathVariable String code) {
+        MktChannel channel = activeChannel(code);
+        byte[] png = qrCodeService.png(shareUrl(channel), 720);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.maxAge(1, TimeUnit.HOURS))
+                .contentType(MediaType.IMAGE_PNG)
+                .body(png);
+    }
+
+    /**
+     * 顾问企微二维码：由企微客服链接现场生成图片，可直接长按识别添加
+     */
+    @GetMapping(value = "/{code}/wecom-qr.png", produces = MediaType.IMAGE_PNG_VALUE)
+    public ResponseEntity<byte[]> wecomQr(@PathVariable String code) {
+        MktChannel channel = activeChannel(code);
+        if (channel.getQrUrl() == null || channel.getQrUrl().isBlank()) {
+            throw new BizException("顾问企微二维码尚未生成，请先留电话由顾问联系您");
+        }
+        byte[] png = qrCodeService.png(channel.getQrUrl(), 720);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.maxAge(30, TimeUnit.MINUTES))
+                .contentType(MediaType.IMAGE_PNG)
+                .body(png);
+    }
+
+    @PostMapping("/{code}/leads")
+    public Result<Map<String, Object>> submit(@PathVariable String code,
+                                              @RequestBody LeadRequest request) {
+        MktChannel channel = activeChannel(code);
+        String name = clip(request.name(), 20);
+        if (name == null || name.isBlank()) {
+            throw new BizException("请填写您的称呼");
+        }
+        String phone = request.phone() == null ? "" : request.phone().trim().replace(" ", "");
+        if (!PHONE.matcher(phone).matches()) {
+            throw new BizException("请填写正确的手机号");
+        }
+        Lead existing = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, channel.getOrgId())
+                .eq(Lead::getPhone, phone)
+                .eq(Lead::getDeleted, 0)
+                .orderByDesc(Lead::getId)
+                .last("limit 1"));
+        if (existing != null) {
+            // 老家长扫新渠道：不重复建线索，但补记渠道触点，保证渠道归因与转化统计完整
+            if (existing.getChannelCode() == null || existing.getChannelCode().isBlank()) {
+                existing.setChannelCode(channel.getCode());
+            }
+            if (existing.getOwnerId() == null && channel.getOwnerId() != null) {
+                existing.setOwnerId(channel.getOwnerId());
+            }
+            if (existing.getCampusId() == null && channel.getCampusId() != null) {
+                existing.setCampusId(channel.getCampusId());
+            }
+            String touch = "再次扫码渠道：" + channel.getName();
+            existing.setRemark((existing.getRemark() == null || existing.getRemark().isBlank())
+                    ? touch : existing.getRemark() + "；" + touch);
+            existing.setUpdatedAt(LocalDateTime.now());
+            leadMapper.updateById(existing);
+            markConverted(channel, request.scanId(), existing.getId());
+            log.info("channel touch recorded channel={}, leadId={}", channel.getCode(), existing.getId());
+            return Result.ok(Map.of("duplicate", true, "leadId", existing.getId(),
+                    "message", "您的信息已经收到，顾问会尽快与您联系"));
+        }
+
+        Lead lead = new Lead();
+        lead.setOrgId(channel.getOrgId());
+        lead.setCampusId(channel.getCampusId());
+        String childName = clip(request.childName(), 30);
+        lead.setChildName(childName == null || childName.isBlank() ? "新线索" : childName);
+        lead.setParentName(name);
+        lead.setPhone(phone);
+        lead.setSource("渠道活码 · " + channel.getName());
+        lead.setStage("NEW");
+        lead.setIntentLevel("B");
+        lead.setIntentScore(60);
+        lead.setOwnerId(channel.getOwnerId());
+        StringBuilder remark = new StringBuilder("家长扫码留资，来源渠道：").append(channel.getName());
+        if (request.age() != null && !request.age().isBlank()) {
+            remark.append("；孩子年龄：").append(clip(request.age(), 12));
+        }
+        if (request.note() != null && !request.note().isBlank()) {
+            remark.append("；留言：").append(clip(request.note(), 120));
+        }
+        lead.setRemark(remark.toString());
+        lead.setChannelCode(channel.getCode());
+        lead.setDeleted(0);
+        lead.setCreatedAt(LocalDateTime.now());
+        lead.setUpdatedAt(LocalDateTime.now());
+        leadMapper.insert(lead);
+
+        channel.setLeadCount((channel.getLeadCount() == null ? 0 : channel.getLeadCount()) + 1);
+        channelMapper.updateById(channel);
+        markConverted(channel, request.scanId(), lead.getId());
+        log.info("channel lead captured channel={}, leadId={}", channel.getCode(), lead.getId());
+        return Result.ok(Map.of("duplicate", false, "leadId", lead.getId(),
+                "message", "留资成功，顾问会尽快联系您"));
+    }
+
+    private MktChannel activeChannel(String code) {
+        if (code == null || code.isBlank()) {
+            throw new BizException("渠道码缺失");
+        }
+        MktChannel channel = channelMapper.selectOne(new LambdaQueryWrapper<MktChannel>()
+                .eq(MktChannel::getCode, code.trim().toUpperCase()).last("limit 1"));
+        if (channel == null) {
+            throw new BizException("渠道不存在或已下线");
+        }
+        if (!"ACTIVE".equalsIgnoreCase(channel.getStatus())) {
+            throw new BizException("该渠道已停用，请联系顾问");
+        }
+        return channel;
+    }
+
+    private void recordScan(MktChannel channel, String scanId, HttpServletRequest request) {
+        try {
+            if (scanId != null && !scanId.isBlank()) {
+                Long exists = scanMapper.selectCount(new LambdaQueryWrapper<MktChannelScan>()
+                        .eq(MktChannelScan::getOrgId, channel.getOrgId())
+                        .eq(MktChannelScan::getChannelId, channel.getId())
+                        .eq(MktChannelScan::getScanId, scanId.trim()));
+                if (exists != null && exists > 0) {
+                    return;
+                }
+            }
+            MktChannelScan scan = new MktChannelScan();
+            scan.setOrgId(channel.getOrgId());
+            scan.setChannelId(channel.getId());
+            scan.setCode(channel.getCode());
+            scan.setScanId(clip(scanId, 64));
+            scan.setIp(clientIp(request));
+            scan.setUserAgent(clip(request.getHeader("User-Agent"), 280));
+            scan.setCreatedAt(LocalDateTime.now());
+            scanMapper.insert(scan);
+            channel.setScanCount((channel.getScanCount() == null ? 0 : channel.getScanCount()) + 1);
+            channelMapper.updateById(channel);
+        } catch (Exception e) {
+            log.warn("channel scan record failed: {}", e.getMessage());
+        }
+    }
+
+    private void markConverted(MktChannel channel, String scanId, Long leadId) {
+        if (scanId == null || scanId.isBlank()) {
+            return;
+        }
+        try {
+            MktChannelScan scan = scanMapper.selectOne(new LambdaQueryWrapper<MktChannelScan>()
+                    .eq(MktChannelScan::getChannelId, channel.getId())
+                    .eq(MktChannelScan::getScanId, scanId.trim())
+                    .orderByDesc(MktChannelScan::getId).last("limit 1"));
+            if (scan != null) {
+                scan.setConvertedLeadId(leadId);
+                scanMapper.updateById(scan);
+            }
+        } catch (Exception e) {
+            log.warn("channel scan convert mark failed: {}", e.getMessage());
+        }
+    }
+
+    private Map<String, Object> channelView(MktChannel channel, boolean preview) {
+        Org org = orgMapper.selectById(channel.getOrgId());
+        Campus campus = channel.getCampusId() == null ? null : campusMapper.selectById(channel.getCampusId());
+        SysUser consultant = channel.getOwnerId() == null ? null : userMapper.selectById(channel.getOwnerId());
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("code", channel.getCode());
+        view.put("name", channel.getName());
+        view.put("orgName", org == null ? "启明AI" : org.getName());
+        view.put("orgCategory", org == null ? "" : Objects.toString(org.getCategory(), ""));
+        view.put("orgPhone", org == null ? "" : Objects.toString(org.getContactPhone(), ""));
+        view.put("campusName", campus == null ? "" : campus.getName());
+        view.put("campusAddress", campus == null ? "" : Objects.toString(campus.getAddress(), ""));
+        view.put("campusPhone", campus == null ? "" : Objects.toString(campus.getPhone(), ""));
+        view.put("consultantName", consultant == null ? "课程顾问" : consultant.getName());
+        view.put("consultantTitle", consultant == null ? "课程顾问" : Objects.toString(consultant.getTitle(), "课程顾问"));
+        view.put("consultantPhone", consultant == null || consultant.getPhone() == null
+                ? (org == null ? "" : Objects.toString(org.getContactPhone(), "")) : consultant.getPhone());
+        view.put("qrUrl", channel.getQrUrl() == null ? "" : channel.getQrUrl());
+        view.put("hasWecomQr", channel.getQrUrl() != null && !channel.getQrUrl().isBlank());
+        view.put("wecomQrImageUrl", "/api/public/channels/" + channel.getCode() + "/wecom-qr.png");
+        view.put("shareUrl", shareUrl(channel));
+        view.put("preview", preview);
+        return view;
+    }
+
+    private String shareUrl(MktChannel channel) {
+        return trimSlash(publicBaseUrl) + "/c/" + channel.getCode();
+    }
+
+    private String clientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            return forwarded.split(",")[0].trim();
+        }
+        return request.getRemoteAddr();
+    }
+
+    private static String clip(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.trim();
+        return text.length() <= max ? text : text.substring(0, max);
+    }
+
+    private static String trimSlash(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+    }
+}

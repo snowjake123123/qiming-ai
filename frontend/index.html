@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>启明AI · 教育机构的三个AI员工</title>
+</head>
+<body>
+  <div id="app"></div>
+  <!-- 启动兜底：public/boot-guard.js 不参与打包，路径固定（%BASE_URL% 由 Vite 替换成部署 base），
+       必须排在入口 module 脚本之前——入口 chunk 自身 404 时，main.js 内的兜底不会被执行 -->
+  <script src="%BASE_URL%boot-guard.js"></script>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+package com.qiming.ai.controller;
+
+import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.Result;
+import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.service.ApprovalCenterService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 审批中心：请假、退费、学员异动统一列表与统一审批入口
+ */
+@RestController
+@RequestMapping("/api/approvals")
+@RequiredArgsConstructor
+public class ApprovalController {
+
+    private final ApprovalCenterService approvalCenterService;
+    private final ScopeService scopeService;
+
+    /**
+     * status 为空或 PENDING 只查待审批；DONE 查已处理记录（最近 200 条）
+     * type 为空返回三类，可取 LEAVE / REFUND / CHANGE
+     */
+    @GetMapping
+    public Result<List<Map<String, Object>>> list(@RequestParam(required = false) String status,
+                                                  @RequestParam(required = false) String type) {
+        return Result.ok(approvalCenterService.list(status, type));
+    }
+
+    @GetMapping("/stats")
+    public Result<Map<String, Object>> stats() {
+        return Result.ok(approvalCenterService.stats());
+    }
+
+    /**
+     * 审批结果；lessonId 仅请假使用：审批前给未绑定课次的请假补选来源课次
+     */
+    public record ReviewRequest(Boolean approve, String remark, Long lessonId) {
+    }
+
+    /**
+     * 统一审批：type 为 LEAVE / REFUND / CHANGE，内部转调各自原有的审批业务
+     */
+    @PostMapping("/{type}/{id}/review")
+    public Result<Map<String, Object>> review(@PathVariable String type, @PathVariable Long id,
+                                              @RequestBody ReviewRequest request) {
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "仅校长或平台管理员可审批");
+        }
+        if (request.approve() == null) {
+            throw new BizException("请选择审批结果");
+        }
+        return Result.ok(approvalCenterService.review(type, id, request.approve(), request.remark(),
+                request.lessonId()));
+    }
+}

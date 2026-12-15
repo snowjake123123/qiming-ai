@@ -1,0 +1,367 @@
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-title">待办中心</div>
+        <div class="page-sub">AI 转人工、低分回访、家长会跟进、课时不足统一在这里跟进，逾期会自动升级给校长</div>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-sm" :disabled="refreshing" :aria-busy="refreshing" @click="refresh">
+          {{ refreshing ? '刷新中…' : '刷新' }}
+        </button>
+        <button class="btn btn-sm btn-primary" @click="openCreate"><Icon name="plus" :size="14" /> 新建待办</button>
+      </div>
+    </div>
+
+    <div class="grid grid-4" style="margin-bottom: 14px">
+      <div class="metric">
+        <div class="m-label">待处理</div>
+        <div class="m-value">{{ counts.pending }}<small>条</small></div>
+        <div class="m-hint muted">包含已逾期与即将到期</div>
+      </div>
+      <div class="metric accent">
+        <div class="m-label">已逾期</div>
+        <div class="m-value">{{ counts.overdue }}<small>条</small></div>
+        <div class="m-hint muted">超 24 小时自动升级给校长</div>
+      </div>
+      <div class="metric">
+        <div class="m-label">今日到期</div>
+        <div class="m-value">{{ counts.today }}<small>条</small></div>
+        <div class="m-hint muted">今天需要跟完</div>
+      </div>
+      <div class="metric">
+        <div class="m-label">已完成</div>
+        <div class="m-value">{{ counts.done }}<small>条</small></div>
+        <div class="m-hint muted">共 {{ items.length }} 条待办统计</div>
+      </div>
+    </div>
+
+    <div class="seg" style="margin-bottom: 14px">
+      <button :class="{ on: tab === 'PENDING' }" @click="tab = 'PENDING'">待处理 ({{ counts.pending }})</button>
+      <button :class="{ on: tab === 'OVERDUE' }" @click="tab = 'OVERDUE'">已逾期 ({{ counts.overdue }})</button>
+      <button :class="{ on: tab === 'DONE' }" @click="tab = 'DONE'">已完成 ({{ counts.done }})</button>
+      <button :class="{ on: tab === 'ALL' }" @click="tab = 'ALL'">全部</button>
+    </div>
+
+    <div class="card pad-sm">
+      <div v-if="!visible.length" class="empty">
+        <b>没有待办</b>
+        AI 转人工、低分回访、家长会跟进与课时不足会自动生成待办
+      </div>
+      <div v-else class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>类型</th>
+              <th>待办</th>
+              <th>负责人</th>
+              <th>校区</th>
+              <th>截止</th>
+              <th>状态</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="todo in visible" :key="todo.id">
+              <tr>
+                <td><span class="tag" :class="typeTone(todo)">{{ typeLabel(todo) }}</span></td>
+                <td>
+                  <b class="small">{{ todo.title }}</b>
+                  <div class="small muted" style="margin-top: 2px">{{ todo.content }}</div>
+                </td>
+                <td class="small">{{ todo.assigneeName || '未分配' }}</td>
+                <td class="small">{{ todo.campusName || '—' }}</td>
+                <td class="mono small">
+                  {{ (todo.dueAt || '').replace('T', ' ').slice(0, 16) || '—' }}
+                  <span v-if="todo.overdue" class="tag tag-cinnabar" style="margin-left: 4px">逾期 {{ todo.overdueHours }}h</span>
+                </td>
+                <td>
+                  <span class="tag" :class="todo.status === 'DONE' ? 'tag-jade' : 'tag-amber'">
+                    {{ todo.status === 'DONE' ? '已完成' : '待处理' }}
+                  </span>
+                </td>
+                <td>
+                  <!-- 待分班：就地选班，分班成功后后端自动收掉这条待办 -->
+                  <button v-if="todo.status !== 'DONE' && canAssign && isPendingClass(todo)"
+                          class="btn btn-sm btn-pine" @click="startAssign(todo)">
+                    {{ assignTodo && assignTodo.id === todo.id ? '收起' : '选班' }}
+                  </button>
+                  <button v-if="todo.status !== 'DONE'" class="btn btn-sm btn-primary" :disabled="working"
+                          @click="complete(todo)">标记完成</button>
+                  <span v-else class="small muted">{{ (todo.doneAt || '').replace('T', ' ').slice(5, 16) }}</span>
+                </td>
+              </tr>
+              <tr v-if="assignTodo && assignTodo.id === todo.id">
+                <td colspan="7" style="text-align: left; background: #FBF7EC; padding: 10px 12px">
+                  <div class="assign-box">
+                    <span class="small muted">选择要分入的班级：</span>
+                    <select v-model="assignClassId" class="select" style="max-width: 300px">
+                      <option :value="null">请选择要分入的班级</option>
+                      <option v-for="c in classes" :key="c.id" :value="c.id">
+                        {{ c.name }}{{ c.capacity ? '（' + (c.studentCount || 0) + '/' + c.capacity + '）' : '' }}
+                      </option>
+                    </select>
+                    <span v-if="!classes.length" class="small muted">还没有班级，请先到「班级与排课」建班后再分班</span>
+                    <button class="btn btn-sm" :disabled="assigning" @click="cancelAssign">取消</button>
+                    <button class="btn btn-sm btn-primary" :disabled="!assignClassId || assigning" @click="confirmAssign">
+                      {{ assigning ? '分班中…' : '分班并完成' }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <Drawer :open="createOpen" title="新建待办" @close="createOpen = false">
+      <div class="stack">
+        <div class="field"><label>标题</label><input v-model="form.title" class="input" placeholder="如 回访本周试听未报名家长" /></div>
+        <div class="field"><label>内容</label><textarea v-model="form.content" class="input" rows="3" placeholder="补充背景，方便负责人直接跟进"></textarea></div>
+        <div class="field">
+          <label>负责人</label>
+          <select v-model="form.assigneeId" class="select">
+            <option :value="null">不指定</option>
+            <option v-for="u in assigneeOptions" :key="u.id" :value="u.id">{{ u.name }}</option>
+          </select>
+          <div v-if="!canPickAssignee" class="small muted" style="margin-top: 4px">
+            当前岗位没有员工列表权限，负责人只能在本人与已有待办负责人中选择
+          </div>
+        </div>
+        <div class="field"><label>截止时间</label><input v-model="form.dueAt" type="datetime-local" class="input" /></div>
+        <div class="info-line">未填写截止时间默认明天；逾期超过 24 小时未完成会自动升级给校长。</div>
+        <div class="row">
+          <button class="btn" @click="createOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || !form.title" @click="submitCreate">
+            {{ saving ? '提交中…' : '创建待办' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Toast :text="toast" />
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
+import Icon from '../../components/Icon.vue'
+import Drawer from '../../components/Drawer.vue'
+import Toast from '../../components/Toast.vue'
+
+const auth = useAuthStore()
+// 员工列表接口只有校长 / 平台管理员有权限，其他岗位请求会 403，这里直接不请求
+const canPickAssignee = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+// 待分班选班与员工列表同权限：只放给校长 / 平台管理员，其他岗位不显示也不请求班级
+const canAssign = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+
+const items = ref([])
+const staff = ref([])
+// 待分班选班面板：一次只展开一条，选班确认即分班并完成待办
+const classes = ref([])
+const assignTodo = ref(null)
+const assignClassId = ref(null)
+const assigning = ref(false)
+const tab = ref('PENDING')
+const working = ref(false)
+const saving = ref(false)
+const createOpen = ref(false)
+const toast = ref('')
+const refreshing = ref(false)
+const form = reactive({ title: '', content: '', assigneeId: null, dueAt: '' })
+
+const notify = (text) => {
+  toast.value = text
+  setTimeout(() => (toast.value = ''), 1800)
+}
+
+const today = () => {
+  const d = new Date()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() + '-' + m + '-' + day
+}
+
+const counts = computed(() => {
+  const pending = items.value.filter((t) => t.status !== 'DONE')
+  const overdue = pending.filter((t) => t.overdue)
+  const todayDue = pending.filter((t) => !t.overdue && String(t.dueAt || '').startsWith(today()))
+  return {
+    pending: pending.length,
+    overdue: overdue.length,
+    today: todayDue.length,
+    done: items.value.filter((t) => t.status === 'DONE').length
+  }
+})
+
+const visible = computed(() => {
+  if (tab.value === 'ALL') return items.value
+  if (tab.value === 'DONE') return items.value.filter((t) => t.status === 'DONE')
+  if (tab.value === 'OVERDUE') return items.value.filter((t) => t.status !== 'DONE' && t.overdue)
+  return items.value.filter((t) => t.status !== 'DONE')
+})
+
+const typeName = (type) => ({
+  AI_HANDOFF: '转人工',
+  SURVEY_FOLLOWUP: '低分回访',
+  PARENT_MEETING: '家长会跟进',
+  LESSON_OVERDRAFT: '课时不足',
+  TODO_ESCALATED: '超时升级',
+  MANUAL: '手动待办'
+}[type] || '待办')
+
+const typeClass = (type) => ({
+  AI_HANDOFF: 'tag-cinnabar',
+  SURVEY_FOLLOWUP: 'tag-amber',
+  LESSON_OVERDRAFT: 'tag-cinnabar',
+  PARENT_MEETING: 'tag-jade',
+  TODO_ESCALATED: 'tag-cinnabar'
+}[type] || 'tag-plain')
+
+// 待分班待办沿用通用待办类型，靠「STUDENT + 待分班标题」识别，行内可直接选班
+const isPendingClass = (todo) => todo.type === 'MANUAL' && todo.refType === 'STUDENT'
+  && !!todo.refId && String(todo.title || '').startsWith('待分班')
+
+const typeLabel = (todo) => (isPendingClass(todo) ? '待分班' : typeName(todo.type))
+const typeTone = (todo) => (isPendingClass(todo) ? 'tag-amber' : typeClass(todo.type))
+
+// 班级列表按需加载：只有校长 / 平台管理员会请求
+const loadClasses = async () => {
+  try {
+    classes.value = (await api.classes()) || []
+  } catch (e) {
+    classes.value = []
+  }
+}
+
+const startAssign = (todo) => {
+  if (assignTodo.value && assignTodo.value.id === todo.id) {
+    cancelAssign()
+    return
+  }
+  assignTodo.value = todo
+  assignClassId.value = null
+  if (!classes.value.length) loadClasses()
+}
+
+const cancelAssign = () => {
+  assignTodo.value = null
+  assignClassId.value = null
+}
+
+const confirmAssign = async () => {
+  if (!assignTodo.value || !assignClassId.value || assigning.value) return
+  assigning.value = true
+  try {
+    const data = await api.assignStudentClass(assignTodo.value.refId, assignClassId.value)
+    notify(`已分到「${data.className || '班级'}」`)
+    cancelAssign()
+    // 分班成功后后端会自动收掉这条待分班待办，重拉列表后计数一起更新
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    assigning.value = false
+  }
+}
+
+// 无员工列表权限时，负责人下拉改用待办数据里已有的 assigneeName，避免额外请求 403 接口
+const assigneeOptions = computed(() => {
+  if (canPickAssignee.value) return staff.value
+  const map = new Map()
+  if (auth.user?.id) {
+    map.set(auth.user.id, { id: auth.user.id, name: (auth.user.name || '我') + '（我）' })
+  }
+  items.value.forEach((todo) => {
+    if (todo.assigneeId && todo.assigneeName && !map.has(todo.assigneeId)) {
+      map.set(todo.assigneeId, { id: todo.assigneeId, name: todo.assigneeName })
+    }
+  })
+  return [...map.values()]
+})
+
+// 返回是否加载成功，供刷新按钮判断是否提示「已刷新」
+const load = async () => {
+  try {
+    items.value = await api.todos({ status: 'ALL' })
+    return true
+  } catch (e) {
+    notify(e.message)
+    return false
+  }
+}
+
+// 刷新按钮：刷新期间禁用并改文案，结束后给出提示
+const refresh = async () => {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    if (await load()) notify('已刷新')
+  } finally {
+    refreshing.value = false
+  }
+}
+
+const complete = async (todo) => {
+  working.value = true
+  try {
+    await api.todoDone(todo.id)
+    notify('已完成')
+    load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    working.value = false
+  }
+}
+
+const openCreate = async () => {
+  createOpen.value = true
+  if (!canPickAssignee.value) {
+    // 招生顾问 / 老师新建待办默认指派给自己，否则创建后自己列表里看不到
+    form.assigneeId = auth.user?.id ?? null
+    return
+  }
+  if (staff.value.length) return
+  try {
+    const data = await api.staff()
+    staff.value = data?.items || []
+  } catch (e) {
+    staff.value = []
+  }
+}
+
+const submitCreate = async () => {
+  saving.value = true
+  try {
+    const payload = { title: form.title, content: form.content, assigneeId: form.assigneeId }
+    if (form.dueAt) payload.dueAt = form.dueAt.replace('T', ' ').slice(0, 16)
+    await api.createTodo(payload)
+    notify('待办已创建')
+    createOpen.value = false
+    form.title = ''
+    form.content = ''
+    form.assigneeId = null
+    form.dueAt = ''
+    load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+onMounted(() => {
+  load()
+  if (canAssign.value) loadClasses()
+})
+</script>
+
+<style scoped>
+/* 展开的分班行：下拉与按钮排成一行，窄屏自动换行 */
+.assign-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+</style>

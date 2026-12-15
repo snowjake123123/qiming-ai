@@ -1,0 +1,291 @@
+package com.qiming.ai.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.qiming.ai.entity.OrgSetting;
+import com.qiming.ai.mapper.OrgSettingMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 机构级设置读写。未配置时使用默认值，保证老机构升级后行为不变。
+ */
+@Service
+@RequiredArgsConstructor
+public class SettingService {
+
+    public static final String KEY_CLAIM_DAILY_LIMIT = "lead_claim_daily_limit";
+    public static final String KEY_RELEASE_COOLDOWN_DAYS = "lead_release_cooldown_days";
+    public static final String KEY_REFERRAL_REWARD_HOURS = "referral_reward_hours";
+    public static final String KEY_REFERRAL_REWARD_AMOUNT = "referral_reward_amount";
+    /** 沉睡客户：多少天未跟进且未成交算沉睡 */
+    public static final String KEY_DORMANT_INACTIVE_DAYS = "dormant_inactive_days";
+    /** 沉睡客户：试听后多少天未转化算沉睡 */
+    public static final String KEY_DORMANT_TRIAL_DAYS = "dormant_trial_days";
+    /** 沉睡超过多少天自动回收到公海，0 表示不回收 */
+    public static final String KEY_DORMANT_RECYCLE_DAYS = "dormant_recycle_days";
+    /** 唤醒时自动发企微 */
+    public static final String KEY_WAKE_WECOM_ENABLED = "wake_wecom_enabled";
+    /** 唤醒时自动发短信 */
+    public static final String KEY_WAKE_SMS_ENABLED = "wake_sms_enabled";
+    /** 考勤规则：迟到超过多少分钟算异常 */
+    public static final String KEY_ATTENDANCE_LATE_TOLERANCE = "attendance_late_tolerance_minutes";
+    /** 考勤规则：缺勤且未请假是否生成提醒待办 */
+    public static final String KEY_ATTENDANCE_ABSENT_NOTICE = "attendance_absent_notice_enabled";
+    /** 考勤规则：每日异常扫描时间，HH:mm */
+    public static final String KEY_ATTENDANCE_SCAN_HOUR = "attendance_scan_hour";
+
+    public static final int DEFAULT_CLAIM_DAILY_LIMIT = 10;
+    public static final int DEFAULT_RELEASE_COOLDOWN_DAYS = 7;
+    public static final int DEFAULT_REFERRAL_REWARD_HOURS = 4;
+    public static final BigDecimal DEFAULT_REFERRAL_REWARD_AMOUNT = new BigDecimal("200");
+    public static final int DEFAULT_DORMANT_INACTIVE_DAYS = 30;
+    public static final int DEFAULT_DORMANT_TRIAL_DAYS = 14;
+    public static final int DEFAULT_DORMANT_RECYCLE_DAYS = 0;
+    public static final int DEFAULT_ATTENDANCE_LATE_TOLERANCE = 15;
+    public static final boolean DEFAULT_ATTENDANCE_ABSENT_NOTICE = true;
+    public static final String DEFAULT_ATTENDANCE_SCAN_HOUR = "20:30";
+
+    private final OrgSettingMapper settingMapper;
+
+    public int claimDailyLimit(Long orgId) {
+        return intValue(KEY_CLAIM_DAILY_LIMIT, orgId, DEFAULT_CLAIM_DAILY_LIMIT);
+    }
+
+    /**
+     * 转介绍默认奖励课时：新发起推荐时带出，校长发放时可改
+     */
+    public int referralRewardHours(Long orgId) {
+        return intValue(KEY_REFERRAL_REWARD_HOURS, orgId, DEFAULT_REFERRAL_REWARD_HOURS);
+    }
+
+    /**
+     * 转介绍默认礼金：现金奖励发放时带出
+     */
+    public BigDecimal referralRewardAmount(Long orgId) {
+        String raw = get(orgId, KEY_REFERRAL_REWARD_AMOUNT);
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_REFERRAL_REWARD_AMOUNT;
+        }
+        try {
+            return new BigDecimal(raw.trim());
+        } catch (Exception e) {
+            return DEFAULT_REFERRAL_REWARD_AMOUNT;
+        }
+    }
+
+    /**
+     * 释放后同一顾问多少天内不能再次认领同一客户；0 表示永久不能再认领
+     */
+    public int releaseCooldownDays(Long orgId) {
+        return intValue(KEY_RELEASE_COOLDOWN_DAYS, orgId, DEFAULT_RELEASE_COOLDOWN_DAYS);
+    }
+
+    /**
+     * 长期未跟进且未成交，超过多少天算沉睡客户
+     */
+    public int dormantInactiveDays(Long orgId) {
+        return intValue(KEY_DORMANT_INACTIVE_DAYS, orgId, DEFAULT_DORMANT_INACTIVE_DAYS);
+    }
+
+    /**
+     * 试听完超过多少天还没转化，算沉睡客户
+     */
+    public int dormantTrialDays(Long orgId) {
+        return intValue(KEY_DORMANT_TRIAL_DAYS, orgId, DEFAULT_DORMANT_TRIAL_DAYS);
+    }
+
+    /**
+     * 沉睡超过多少天自动回收到公海；0 表示只提醒不回收
+     */
+    public int dormantRecycleDays(Long orgId) {
+        return intValue(KEY_DORMANT_RECYCLE_DAYS, orgId, DEFAULT_DORMANT_RECYCLE_DAYS);
+    }
+
+    public boolean wakeWecomEnabled(Long orgId) {
+        return boolValue(KEY_WAKE_WECOM_ENABLED, orgId, false);
+    }
+
+    public boolean wakeSmsEnabled(Long orgId) {
+        return boolValue(KEY_WAKE_SMS_ENABLED, orgId, false);
+    }
+
+    /**
+     * 迟到多少分钟以上算异常：点名提示与异常扫描共用这一口径
+     */
+    public int attendanceLateToleranceMinutes(Long orgId) {
+        return intValue(KEY_ATTENDANCE_LATE_TOLERANCE, orgId, DEFAULT_ATTENDANCE_LATE_TOLERANCE);
+    }
+
+    /**
+     * 缺勤且没有请假记录时是否生成提醒待办；关掉后只统计异常不打扰老师
+     */
+    public boolean attendanceAbsentNoticeEnabled(Long orgId) {
+        return boolValue(KEY_ATTENDANCE_ABSENT_NOTICE, orgId, DEFAULT_ATTENDANCE_ABSENT_NOTICE);
+    }
+
+    /**
+     * 每日异常扫描时间 HH:mm；配置损坏时回落到默认 20:30
+     */
+    public String attendanceScanTime(Long orgId) {
+        return timeOfDay(get(orgId, KEY_ATTENDANCE_SCAN_HOUR), DEFAULT_ATTENDANCE_SCAN_HOUR);
+    }
+
+    public Map<String, Object> view(Long orgId) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("claimDailyLimit", claimDailyLimit(orgId));
+        view.put("releaseCooldownDays", releaseCooldownDays(orgId));
+        view.put("referralRewardHours", referralRewardHours(orgId));
+        view.put("referralRewardAmount", referralRewardAmount(orgId));
+        view.put("dormantInactiveDays", dormantInactiveDays(orgId));
+        view.put("dormantTrialDays", dormantTrialDays(orgId));
+        view.put("dormantRecycleDays", dormantRecycleDays(orgId));
+        view.put("wakeWecomEnabled", wakeWecomEnabled(orgId));
+        view.put("wakeSmsEnabled", wakeSmsEnabled(orgId));
+        view.put("attendanceLateToleranceMinutes", attendanceLateToleranceMinutes(orgId));
+        view.put("attendanceAbsentNoticeEnabled", attendanceAbsentNoticeEnabled(orgId));
+        view.put("attendanceScanTime", attendanceScanTime(orgId));
+        return view;
+    }
+
+    public void save(Long orgId, Map<String, Object> body) {
+        if (body == null) {
+            return;
+        }
+        put(orgId, KEY_CLAIM_DAILY_LIMIT, clamp(body.get("claimDailyLimit"), 1, 200));
+        put(orgId, KEY_RELEASE_COOLDOWN_DAYS, clamp(body.get("releaseCooldownDays"), 0, 3650));
+        put(orgId, KEY_REFERRAL_REWARD_HOURS, clamp(body.get("referralRewardHours"), 1, 120));
+        put(orgId, KEY_REFERRAL_REWARD_AMOUNT, money(body.get("referralRewardAmount")));
+        if (body.containsKey("dormantInactiveDays")) {
+            put(orgId, KEY_DORMANT_INACTIVE_DAYS, clamp(body.get("dormantInactiveDays"), 1, 365));
+        }
+        if (body.containsKey("dormantTrialDays")) {
+            put(orgId, KEY_DORMANT_TRIAL_DAYS, clamp(body.get("dormantTrialDays"), 1, 365));
+        }
+        if (body.containsKey("dormantRecycleDays")) {
+            put(orgId, KEY_DORMANT_RECYCLE_DAYS, clamp(body.get("dormantRecycleDays"), 0, 3650));
+        }
+        if (body.containsKey("wakeWecomEnabled")) {
+            put(orgId, KEY_WAKE_WECOM_ENABLED, bool(body.get("wakeWecomEnabled")) ? "1" : "0");
+        }
+        if (body.containsKey("wakeSmsEnabled")) {
+            put(orgId, KEY_WAKE_SMS_ENABLED, bool(body.get("wakeSmsEnabled")) ? "1" : "0");
+        }
+        if (body.containsKey("attendanceLateToleranceMinutes")) {
+            put(orgId, KEY_ATTENDANCE_LATE_TOLERANCE, clamp(body.get("attendanceLateToleranceMinutes"), 0, 240));
+        }
+        if (body.containsKey("attendanceAbsentNoticeEnabled")) {
+            put(orgId, KEY_ATTENDANCE_ABSENT_NOTICE, bool(body.get("attendanceAbsentNoticeEnabled")) ? "1" : "0");
+        }
+        if (body.containsKey("attendanceScanTime")) {
+            Object rawTime = body.get("attendanceScanTime");
+            put(orgId, KEY_ATTENDANCE_SCAN_HOUR,
+                    timeOfDay(rawTime == null ? null : String.valueOf(rawTime), DEFAULT_ATTENDANCE_SCAN_HOUR));
+        }
+    }
+
+    /**
+     * HH:mm 时间规范化；空值或格式不对时用默认值，避免脏配置让定时任务跑偏
+     */
+    private String timeOfDay(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String text = raw.trim();
+        try {
+            String hm = text.length() > 5 ? text.substring(0, 5) : text;
+            return LocalTime.parse(hm).format(DateTimeFormatter.ofPattern("HH:mm"));
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private boolean bool(Object raw) {
+        if (raw instanceof Boolean value) {
+            return value;
+        }
+        String text = raw == null ? "" : String.valueOf(raw).trim();
+        return "1".equals(text) || "true".equalsIgnoreCase(text) || "on".equalsIgnoreCase(text);
+    }
+
+    private boolean boolValue(String key, Long orgId, boolean fallback) {
+        String raw = get(orgId, key);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        return "1".equals(raw.trim()) || "true".equalsIgnoreCase(raw.trim());
+    }
+
+    private String money(Object raw) {
+        BigDecimal value;
+        try {
+            value = raw == null ? DEFAULT_REFERRAL_REWARD_AMOUNT : new BigDecimal(String.valueOf(raw).trim());
+        } catch (Exception e) {
+            value = DEFAULT_REFERRAL_REWARD_AMOUNT;
+        }
+        return value.max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private String clamp(Object raw, int min, int max) {
+        int value;
+        try {
+            value = raw == null ? min : Integer.parseInt(String.valueOf(raw).trim());
+        } catch (Exception e) {
+            value = min;
+        }
+        return String.valueOf(Math.max(min, Math.min(max, value)));
+    }
+
+    private int intValue(String key, Long orgId, int fallback) {
+        String raw = get(orgId, key);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    public String get(Long orgId, String key) {
+        OrgSetting setting = settingMapper.selectOne(new LambdaQueryWrapper<OrgSetting>()
+                .eq(OrgSetting::getOrgId, orgId)
+                .eq(OrgSetting::getSettingKey, key)
+                .last("limit 1"));
+        return setting == null ? null : setting.getSettingValue();
+    }
+
+    /**
+     * 供业务侧写入原始设置值（如课酬规则的 JSON 配置），已存在则覆盖
+     */
+    public void saveValue(Long orgId, String key, String value) {
+        put(orgId, key, value);
+    }
+
+    private void put(Long orgId, String key, String value) {
+        OrgSetting setting = settingMapper.selectOne(new LambdaQueryWrapper<OrgSetting>()
+                .eq(OrgSetting::getOrgId, orgId)
+                .eq(OrgSetting::getSettingKey, key)
+                .last("limit 1"));
+        if (setting == null) {
+            setting = new OrgSetting();
+            setting.setOrgId(orgId);
+            setting.setSettingKey(key);
+            setting.setSettingValue(value);
+            setting.setUpdatedAt(LocalDateTime.now());
+            settingMapper.insert(setting);
+            return;
+        }
+        setting.setSettingValue(value);
+        setting.setUpdatedAt(LocalDateTime.now());
+        settingMapper.updateById(setting);
+    }
+}

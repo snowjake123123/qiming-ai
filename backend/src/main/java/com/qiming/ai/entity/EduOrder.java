@@ -1,0 +1,43 @@
+package com.qiming.ai.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+/**
+ * 收费订单：报名 / 续费 / 零售，支持部分收款与退费
+ */
+@Data
+@TableName("edu_order")
+public class EduOrder {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private Long orgId;
+    /** 所属校区 */
+    private Long campusId;
+    private String orderNo;
+    private Long studentId;
+    private Long courseId;
+    private String courseName;
+    /** ENROLL 报名 / RENEW 续费 / RETAIL 零售 */
+    private String type;
+    private Integer lessons;
+    /** 应收 */
+    private BigDecimal amount;
+    private BigDecimal discount;
+    /** 实收 */
+    private BigDecimal paid;
+    private String payMethod;
+    /** UNPAID / PARTIAL / PAID / REFUNDED / CANCELLED */
+    private String status;
+    private Long salesId;
+    private String remark;
+    /** 0 元单定价方式：NORMAL / GIFT 赠课 / DISCOUNT 全额减免 / PENDING_PRICING 待定价 */
+    private String pricingMode;
+    private LocalDateTime paidAt;
+    private LocalDateTime createdAt;
+}

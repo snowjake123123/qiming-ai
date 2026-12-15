@@ -1,0 +1,1463 @@
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-title">收费与课时</div>
+        <div class="page-sub">开单收款 → 欠费跟进 → 退费退课，课时余额与消课流水全程可查</div>
+      </div>
+      <div class="page-actions">
+        <input v-model="range.from" type="date" class="input" style="width: 148px" />
+        <span class="small muted">至</span>
+        <input v-model="range.to" type="date" class="input" style="width: 148px" />
+        <button class="btn btn-sm" :disabled="refreshing" :aria-busy="refreshing" @click="refresh">
+          {{ refreshing ? '查询中…' : '查询' }}
+        </button>
+        <button v-if="canCreateOrder" class="btn btn-sm btn-primary" @click="openCreateOrder"><Icon name="plus" :size="14" /> 开收费单</button>
+      </div>
+    </div>
+
+    <ModuleTabs :items="moduleTabs" label="收费模块" />
+
+    <div v-if="canCreateOrder" class="grid grid-4" style="margin-bottom: 14px">
+      <div class="metric">
+        <div class="m-label">应收合计</div>
+        <div class="m-value">￥{{ money(summary.receivable) }}</div>
+        <div class="m-hint muted">
+          原价 ￥{{ money(summary.grossAmount) }} · 优惠 ￥{{ money(summary.discount) }} · {{ summary.count || 0 }} 张单
+        </div>
+      </div>
+      <div class="metric">
+        <div class="m-label">实收合计</div>
+        <div class="m-value">￥{{ money(summary.received) }}</div>
+        <div class="m-hint" style="color: var(--jade)">已到账</div>
+      </div>
+      <div class="metric">
+        <div class="m-label">欠费</div>
+        <div class="m-value">￥{{ money(summary.unpaid) }}</div>
+        <div class="m-hint">待跟进催收</div>
+      </div>
+      <div class="metric accent">
+        <div class="m-label">退费</div>
+        <div class="m-value">￥{{ money(summary.refunded) }}<small>元</small></div>
+        <div class="m-hint">已办理退费</div>
+      </div>
+    </div>
+
+    <div class="seg" style="margin-bottom: 12px">
+      <button :class="{ on: tab === 'orders' }" @click="tab = 'orders'">收费订单 ({{ orders.length }})</button>
+      <button :class="{ on: tab === 'hours' }" @click="switchHours">课时账户</button>
+      <button v-if="canCreateOrder" :class="{ on: tab === 'refunds' }" @click="switchRefunds">退费台账 ({{ refunds.length }})</button>
+    </div>
+
+    <div v-if="tab === 'orders'" class="card pad-sm">
+      <div class="row">
+        <b class="card-title">收费订单</b>
+        <div class="chip-tabs" style="margin-left: 6px">
+          <button v-for="s in statusOptions" :key="s.value" :class="{ on: status === s.value }"
+                  @click="status = s.value; loadOrders()">
+            {{ s.label }}
+          </button>
+          <button v-if="canCreateOrder" :class="{ on: enrollOnly }" @click="enrollOnly = !enrollOnly">
+            报名单待补录 ({{ enrollPending.length }})
+          </button>
+        </div>
+        <span class="spacer"></span>
+        <span class="small muted">共 {{ displayOrders.length }} 单</span>
+      </div>
+
+      <div v-if="displayOrders.length" class="table-wrap" style="margin-top: 10px">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>单号</th><th>学员</th><th>类型</th><th>课时</th>
+              <th v-if="canCreateOrder">应收</th><th v-if="canCreateOrder">优惠</th>
+              <th v-if="canCreateOrder">实收</th><th v-if="canCreateOrder">欠费</th>
+              <th>状态</th><th>备注</th><th>开单时间</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="o in displayOrders" :key="o.id">
+              <td class="mono small">{{ o.orderNo }}</td>
+              <td>
+                <div class="row" style="gap: 6px">
+                  <span class="avatar sm" :style="{ background: o.avatarColor || '#17524A' }">{{ o.studentName?.slice(0, 1) }}</span>
+                  <span class="name">{{ o.studentName }}</span>
+                </div>
+              </td>
+              <td><span class="tag tag-plain">{{ typeLabel(o.type) }}</span></td>
+              <td class="mono">{{ o.lessons || '-' }}</td>
+              <td v-if="canCreateOrder" class="mono">￥{{ money(o.netAmount) }}</td>
+              <td v-if="canCreateOrder" class="mono">
+                <span v-if="Number(o.discount) > 0" style="color: var(--cinnabar)">-￥{{ money(o.discount) }}</span>
+                <span v-else class="muted">—</span>
+                <div v-if="o.promotionName" class="small muted" style="max-width: 150px">{{ o.promotionName }}</div>
+                <div v-if="o.giftDesc" class="small muted">赠：{{ o.giftDesc }}</div>
+              </td>
+              <td v-if="canCreateOrder" class="mono">￥{{ money(o.received != null ? o.received : o.paid) }}
+                <div v-if="Number(o.refunded) > 0" class="small" style="color: var(--cinnabar)">
+                  已退 ￥{{ money(o.refunded) }}
+                </div>
+              </td>
+              <td v-if="canCreateOrder" class="mono" :style="{ color: Number(o.unpaid) > 0 ? 'var(--cinnabar)' : 'inherit' }">￥{{ money(o.unpaid) }}</td>
+              <td><span class="tag" :class="statusTone(o.status)">{{ statusLabel(o.status) }}</span></td>
+              <td class="small muted" style="max-width: 190px">{{ o.remark || '-' }}</td>
+              <td class="small muted">{{ (o.createdAt || '').slice(0, 10) }}</td>
+              <td>
+                <div class="row" style="gap: 4px">
+                  <button class="btn btn-sm btn-ghost" @click="openDetail(o)">详情</button>
+                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || Number(o.netAmount) === 0)"
+                          class="btn btn-sm btn-ghost" @click="openEdit(o)">补录</button>
+                  <button v-if="canCreateOrder && ['UNPAID', 'PARTIAL'].includes(o.status)" class="btn btn-sm" @click="openPay(o)">收款</button>
+                  <button v-if="canCreateOrder && o.status === 'UNPAID' && Number(o.paid) === 0"
+                          class="btn btn-sm btn-ghost" @click="cancelEnroll(o)">取消报名</button>
+                  <button v-if="canCreateOrder && !['REFUNDED', 'CANCELLED'].includes(o.status)" class="btn btn-sm btn-ghost" @click="openRefund(o)">退费</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="empty">
+        <b>还没有收费订单</b>
+        点右上角「开收费单」，收款到账后自动发放课时
+      </div>
+    </div>
+
+    <div v-else-if="tab === 'refunds'" class="stack">
+      <div class="grid grid-4">
+        <div class="metric">
+          <div class="m-label">已退金额</div>
+          <div class="m-value">￥{{ money(refundSummary.doneAmount) }}</div>
+          <div class="m-hint muted">{{ refundSummary.doneCount || 0 }} 笔已退款</div>
+        </div>
+        <div class="metric">
+          <div class="m-label">待审批</div>
+          <div class="m-value">￥{{ money(refundSummary.pendingAmount) }}</div>
+          <div class="m-hint">提交后需校长审批</div>
+        </div>
+        <div class="metric">
+          <div class="m-label">申请单数</div>
+          <div class="m-value">{{ refundSummary.count || 0 }}<small>笔</small></div>
+          <div class="m-hint">{{ range.from }} 至 {{ range.to }}</div>
+        </div>
+        <div class="metric accent">
+          <div class="m-label">退款方式</div>
+          <div class="m-hint" style="margin-top: 6px">
+            <div v-for="(v, k) in refundSummary.byMethod || {}" :key="k" class="row" style="justify-content: space-between">
+              <span class="small">{{ methodLabel(k) }}</span>
+              <b class="mono small">￥{{ money(v) }}</b>
+            </div>
+            <span v-if="!Object.keys(refundSummary.byMethod || {}).length" class="small muted">暂无</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">退费台账</b>
+          <div class="chip-tabs" style="margin-left: 6px">
+            <button v-for="s in refundStatusOptions" :key="s.value" :class="{ on: refundStatus === s.value }"
+                    @click="refundStatus = s.value; loadRefunds()">
+              {{ s.label }}
+            </button>
+          </div>
+          <span class="spacer"></span>
+          <span class="small muted">审批通过后自动扣课时并作废订单</span>
+        </div>
+        <div v-if="refunds.length" class="table-wrap" style="margin-top: 10px">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>申请时间</th><th>学员</th><th>单号</th><th>申请金额</th><th>审批金额</th><th>扣回课时</th>
+                <th>状态</th><th>退款方式</th><th>流水号</th><th>申请人 / 审批人</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in refunds" :key="r.id">
+                <td class="small muted">{{ (r.createdAt || '').replace('T', ' ').slice(0, 16) }}</td>
+                <td class="small">{{ r.studentName }}</td>
+                <td class="mono small">{{ r.orderNo }}</td>
+                <td class="mono">￥{{ money(r.appliedAmount != null ? r.appliedAmount : r.amount) }}</td>
+                <td class="mono">{{ r.status === 'DONE' ? '￥' + money(r.approvedAmount) : '-' }}</td>
+                <td class="mono">{{ r.lessons || '-' }}</td>
+                <td><span class="tag" :class="refundTone(r.status)">{{ refundLabel(r.status) }}</span></td>
+                <td class="small">{{ r.refundMethod ? methodLabel(r.refundMethod) : '-' }}</td>
+                <td class="small muted">{{ r.refundNo || '-' }}</td>
+                <td class="small muted">{{ r.applicantName || '-' }} / {{ r.reviewerName || '-' }}</td>
+                <td>
+                  <button class="btn btn-sm btn-ghost" @click="openRefundDetail(r)">详情</button>
+                  <button v-if="canCreateOrder && r.status === 'PENDING'" class="btn btn-sm btn-primary" @click="openReview(r)">审批</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty">
+          <b>还没有退费申请</b>
+          在「收费订单」里点退费会生成申请单，审批通过后进入台账
+        </div>
+      </div>
+    </div>
+
+    <div v-else class="hours-grid">
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">学员</b>
+          <span class="spacer"></span>
+          <span class="small muted">{{ students.length }} 人</span>
+        </div>
+        <div class="field" style="margin-top: 8px">
+          <input v-model="keyword" class="input" placeholder="搜索学员 / 家长" />
+        </div>
+        <div class="stu-list">
+          <button v-for="s in filteredStudents" :key="s.id" class="stu-item"
+                  :class="{ on: activeStudentId === s.id }" @click="selectStudent(s)">
+            <span class="avatar sm" :style="{ background: s.avatarColor || '#17524A' }">{{ s.name?.slice(0, 1) }}</span>
+            <div class="stu-meta">
+              <b class="small">{{ s.name }}</b>
+              <span class="small muted">{{ s.className || '未分班' }}</span>
+            </div>
+            <span class="tag" :class="s.remainingLessons <= 2 ? 'tag-cinnabar' : 'tag-plain'">
+              余 {{ s.remainingLessons }} 课时
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div v-if="!hours" class="card empty">从左侧选择学员，查看课时余额与消课流水</div>
+        <template v-else>
+          <div class="card pad-sm">
+            <div class="row">
+              <b class="cls-title">{{ hours.studentName }}</b>
+              <span class="tag tag-plain">{{ hours.className || '未分班' }}</span>
+              <span class="spacer"></span>
+              <button v-if="canCreateOrder" class="btn btn-sm" @click="openAdjust('GRANT')">赠送课时</button>
+              <button v-if="canCreateOrder" class="btn btn-sm" @click="openAdjust('ADJUST')">调整课时</button>
+            </div>
+            <div class="grid grid-3" style="margin-top: 12px">
+              <div class="mini">
+                <span class="small muted">总课时</span>
+                <b class="mono">{{ hours.totalLessons }}</b>
+              </div>
+              <div class="mini">
+                <span class="small muted">已消课</span>
+                <b class="mono">{{ hours.usedLessons }}</b>
+              </div>
+              <div class="mini">
+                <span class="small muted">剩余</span>
+                <b class="mono" :style="{ color: hours.remaining <= 2 ? 'var(--cinnabar)' : 'var(--pine-deep)' }">
+                  {{ hours.remaining }}
+                </b>
+              </div>
+            </div>
+            <div class="small muted" style="margin-top: 8px">
+              报名到期：{{ hours.enrollEndDate || '未设置' }} · 结课/请假不计消课
+            </div>
+          </div>
+
+          <div class="card pad-sm">
+            <div class="row">
+              <b class="card-title">课包</b>
+              <span class="spacer"></span>
+              <button v-if="canCreateOrder" class="btn btn-sm" @click="openPackage">新建课包</button>
+            </div>
+            <div v-if="hours.packages?.length" class="table-wrap" style="margin-top: 8px">
+              <table class="table">
+                <thead>
+                  <tr><th>课包</th><th>总课时</th><th>已用</th><th>剩余</th><th>有效期</th><th>状态</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="p in hours.packages" :key="p.id">
+                    <td class="small">{{ p.name }}</td>
+                    <td class="mono">{{ p.totalHours }}</td>
+                    <td class="mono">{{ p.usedHours }}</td>
+                    <td class="mono">{{ p.remaining }}</td>
+                    <td class="small muted">{{ p.expireDate || '不限' }}</td>
+                    <td>
+                      <span class="tag" :class="packageTone(p.status)">
+                        {{ packageLabel(p.status) }}
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="empty">还没有课包，开收费单或点「新建课包」后会生成</div>
+          </div>
+
+          <div class="card pad-sm">
+            <div class="row">
+              <b class="card-title">课时流水</b>
+              <span class="spacer"></span>
+              <span class="small muted">最近 200 条</span>
+            </div>
+            <div v-if="hours.logs.length" class="table-wrap" style="margin-top: 8px">
+              <table class="table">
+                <thead>
+                  <tr><th>时间</th><th>类型</th><th>变动</th><th>余额</th><th>说明</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="l in hours.logs" :key="l.id">
+                    <td class="small muted">{{ (l.createdAt || '').replace('T', ' ').slice(0, 16) }}</td>
+                    <td><span class="tag" :class="l.hours > 0 ? 'tag-jade' : 'tag-plain'">{{ l.typeLabel }}</span></td>
+                    <td class="mono" :style="{ color: l.hours > 0 ? 'var(--jade)' : 'var(--cinnabar)' }">
+                      {{ l.hours > 0 ? '+' : '' }}{{ l.hours }}
+                    </td>
+                    <td class="mono">{{ l.balanceAfter }}</td>
+                    <td class="small muted">{{ l.remark || '-' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-else class="empty">还没有课时流水，结束课程或开收费单后会自动生成</div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <Drawer :open="orderOpen" title="开收费单" @close="orderOpen = false">
+      <div class="stack">
+        <div class="field">
+          <label>学员</label>
+          <select v-model="orderForm.studentId" class="select" @change="loadOrderPreview">
+            <option :value="null">选择学员</option>
+            <option v-for="s in students" :key="s.id" :value="s.id">
+              {{ s.name }}（余 {{ s.remainingLessons }} 课时）
+            </option>
+          </select>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>订单类型</label>
+            <select v-model="orderForm.type" class="select">
+              <option value="ENROLL">报名</option>
+              <option value="RENEW">续费</option>
+              <option value="RETAIL">零售（教材等）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>课程</label>
+            <select v-model="orderForm.courseId" class="select" @change="onCourseChange">
+              <option :value="null">跟随学员当前班级</option>
+              <option v-for="c in courses" :key="c.id" :value="c.id">
+                {{ c.name }}{{ Number(c.unitPrice) > 0 ? ' · ￥' + money(c.unitPrice) + '/课时' : '' }}
+              </option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div v-if="orderForm.type !== 'RETAIL'" class="field"><label>课时数</label><input v-model.number="orderForm.lessons" type="number" min="0" class="input" @input="onLessonsChange" /></div>
+          <div class="field">
+            <label>应收金额{{ orderPriceSource === 'MANUAL' ? '（手改）' : '' }}</label>
+            <input v-model.number="orderForm.amount" type="number" min="0" class="input"
+                   @input="onAmountInput" @change="loadOrderPreview" />
+            <div v-if="orderSuggested > 0" class="small muted" style="margin-top: 4px">
+              建议价 ￥{{ money(orderSuggested) }}（课时 × 单价）
+              <button v-if="orderPriceSource === 'MANUAL'" class="btn-link" @click="restoreSuggested">恢复建议价</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>优惠{{ orderForm.promotionId ? '（按方案自动计算）' : '' }}</label>
+            <input v-model.number="orderForm.discount" type="number" min="0" class="input"
+                   :disabled="!!orderForm.promotionId" />
+          </div>
+        </div>
+        <div class="field">
+          <label>可选优惠（一张订单只用一条，不与手工优惠叠加）</label>
+          <select v-model="orderForm.promotionId" class="select">
+            <option :value="null">不使用优惠方案</option>
+            <option v-for="p in orderPreview" :key="p.id" :value="p.id">
+              {{ p.name }} · {{ promotionRuleText(p) }} · 优惠 ￥{{ money(p.discount) }}
+            </option>
+          </select>
+          <div class="small muted" style="margin-top: 6px">{{ orderPreviewHint }}</div>
+        </div>
+        <div v-if="orderForm.type === 'RETAIL'" class="info-line">零售为教材等商品销售，不计入学员课时。</div>
+        <div v-if="orderForm.type !== 'RETAIL' && orderForm.lessons > 0 && orderNet === 0" class="field">
+          <label>0 元单定价方式（必选）</label>
+          <select v-model="orderForm.pricingMode" class="select">
+            <option value="">请选择赠课 / 全额减免 / 待定价</option>
+            <option value="GIFT">赠课（免费赠送课时）</option>
+            <option value="DISCOUNT">全额减免（原价已定，优惠减到 0）</option>
+            <option value="PENDING_PRICING">待定价（价格未定，课时先冻结）</option>
+          </select>
+          <div class="small muted" style="margin-top: 4px">
+            待定价单不会把课时加到学员账户，确认价格或家长取消时再处理。
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>本次实收</label><input v-model.number="orderForm.paid" type="number" min="0" class="input" /></div>
+          <div class="field">
+            <label>收款方式</label>
+            <select v-model="orderForm.payMethod" class="select">
+              <option v-for="m in payMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
+            </select>
+          </div>
+        </div>
+        <div v-if="orderForm.type !== 'RETAIL'" class="switch-row" :class="{ on: orderForm.addLessons }" @click="orderForm.addLessons = !orderForm.addLessons">
+          <span class="switch" :class="{ on: orderForm.addLessons }"><i></i></span>
+          <div class="switch-text">
+            <b class="small">收款后自动把课时加到学员账户</b>
+            <span class="small muted">开单时未收清只生成待激活课包，收清后自动发放并顺延到期日</span>
+          </div>
+        </div>
+        <div class="field"><label>备注</label><input v-model="orderForm.remark" class="input" placeholder="如 春季班 96 课时，赠送 4 节" /></div>
+        <div class="info-line">
+          原价 ￥{{ money(orderForm.amount) }}，优惠 ￥{{ money(orderDiscount) }}，
+          应收 ￥{{ money(orderNet) }}，本次实收 ￥{{ money(orderForm.paid) }}，
+          欠费 ￥{{ money(Math.max(0, orderNet - orderForm.paid)) }}
+        </div>
+        <div class="row">
+          <button class="btn" @click="orderOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || !orderForm.studentId" @click="submitOrder">
+            {{ saving ? '保存中…' : '确认开单' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="editOpen" :title="'补录订单 · ' + (editTarget?.orderNo || '')" @close="editOpen = false">
+      <div class="stack" v-if="editTarget">
+        <div class="info-line">
+          未收款订单可以补录课时与金额（试听转化生成的 0 元单在这里补全）；课时会在收清后自动发放。
+        </div>
+        <div v-if="editTarget.promotionName" class="info-line">
+          本单优惠：{{ editTarget.promotionName }} · 减免 ￥{{ money(editTarget.discount) }}
+          <span v-if="editTarget.giftDesc"> · 赠：{{ editTarget.giftDesc }}</span>，优惠金额由方案计算，不能手工修改
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>课程</label>
+            <select v-model="editForm.courseId" class="select">
+              <option :value="null">跟随学员当前班级</option>
+              <option v-for="c in courses" :key="c.id" :value="c.id">{{ c.name }}</option>
+            </select>
+          </div>
+          <div class="field"><label>课时数</label><input v-model.number="editForm.lessons" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>应收金额</label><input v-model.number="editForm.amount" type="number" min="0" class="input" /></div>
+          <div class="field"><label>优惠</label><input v-model.number="editForm.discount" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="row">
+          <button class="btn" @click="editOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving" @click="submitEdit">{{ saving ? '保存中…' : '保存并待收款' }}</button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="payOpen" :title="'收款 · ' + (payTarget?.studentName || '')" @close="payOpen = false">
+      <div class="stack" v-if="payTarget">
+        <div class="info-line">
+          单号 {{ payTarget.orderNo }} · 应收 ￥{{ money(payTarget.netAmount) }} · 已收 ￥{{ money(payTarget.paid) }} ·
+          欠 ￥{{ money(payTarget.unpaid) }}
+        </div>
+        <div v-if="!Number(payTarget.discount)" class="field">
+          <label>可选优惠（收款时补选，会重新折算应收）</label>
+          <select v-model="payForm.promotionId" class="select" @change="loadPayPreview">
+            <option :value="null">不使用优惠方案</option>
+            <option v-for="p in payPreview" :key="p.id" :value="p.id">
+              {{ p.name }} · {{ promotionRuleText(p) }} · 优惠 ￥{{ money(p.discount) }}
+            </option>
+          </select>
+          <div class="small muted" style="margin-top: 6px">{{ payPreviewHint }}</div>
+        </div>
+        <div v-else class="info-line">
+          本单优惠 ￥{{ money(payTarget.discount) }}{{ payTarget.promotionName ? '（' + payTarget.promotionName + '）' : '' }}
+          <span v-if="payTarget.giftDesc"> · 赠：{{ payTarget.giftDesc }}</span>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>本次收款</label><input v-model.number="payForm.amount" type="number" min="0" class="input" /></div>
+          <div class="field">
+            <label>收款方式</label>
+            <select v-model="payForm.payMethod" class="select">
+              <option v-for="m in payMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn" @click="payOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving" @click="submitPay">{{ saving ? '提交中…' : '确认收款' }}</button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="refundOpen" :title="'退费申请 · ' + (refundTarget?.studentName || '')" @close="refundOpen = false">
+      <div class="stack" v-if="refundTarget">
+        <div class="info-line">
+          单号 {{ refundTarget.orderNo }} · 实收 ￥{{ money(refundTarget.paid) }}。提交后进入审批，
+          审批通过才会扣回课时并把订单置为「已退费」
+        </div>
+        <div v-if="quoteLoading" class="small muted">正在按课时均价试算…</div>
+        <div v-else-if="refundQuoteData" class="quote-box">
+          <div class="row">
+            <span class="small muted">课时均价</span>
+            <b class="mono">￥{{ money(refundQuoteData.unitPrice) }}</b>
+            <span class="spacer"></span>
+            <span class="small muted">可退课时</span>
+            <b class="mono">{{ refundQuoteData.remainingLessons }}</b>
+            <span class="spacer"></span>
+            <span class="small muted">建议退款</span>
+            <b class="mono">￥{{ money(refundQuoteData.suggestedAmount) }}</b>
+          </div>
+          <div class="small muted" style="margin-top: 6px">{{ refundQuoteData.hint }}</div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>退费金额</label><input v-model.number="refundForm.amount" type="number" min="0" class="input" /></div>
+          <div class="field"><label>扣回课时</label><input v-model.number="refundForm.refundLessons" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="field"><label>退费原因</label><input v-model="refundForm.reason" class="input" placeholder="如 搬家转校，按剩余课时退费" /></div>
+        <div class="row">
+          <button class="btn" @click="refundOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving" @click="submitRefund">{{ saving ? '提交中…' : '提交退费申请' }}</button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="reviewOpen" :title="'退费审批 · ' + (reviewTarget?.studentName || '')" @close="reviewOpen = false">
+      <div class="stack" v-if="reviewTarget">
+        <div class="info-line">
+          单号 {{ reviewTarget.orderNo }} · 申请退款 ￥{{ money(reviewTarget.amount) }} ·
+          扣回 {{ reviewTarget.lessons }} 课时<br />
+          申请人 {{ reviewTarget.applicantName || '-' }} · 原因 {{ reviewTarget.reason || '未填写' }}
+        </div>
+        <div class="field-row">
+          <div class="field"><label>实退金额</label><input v-model.number="reviewForm.amount" type="number" min="0" class="input" /></div>
+          <div class="field"><label>扣回课时</label><input v-model.number="reviewForm.refundLessons" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>退款方式</label>
+            <select v-model="reviewForm.refundMethod" class="select">
+              <option v-for="m in payMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
+            </select>
+          </div>
+          <div class="field"><label>退款流水号</label><input v-model="reviewForm.refundNo" class="input" placeholder="财务凭证号" /></div>
+        </div>
+        <div class="field"><label>审批备注</label><input v-model="reviewForm.reviewRemark" class="input" placeholder="选填" /></div>
+        <div class="row">
+          <button class="btn" @click="reviewOpen = false">关闭</button>
+          <span class="spacer"></span>
+          <button class="btn" :disabled="saving" @click="submitReview('REJECTED')">驳回</button>
+          <button class="btn btn-primary" :disabled="saving" @click="submitReview('DONE')">
+            {{ saving ? '处理中…' : '通过并扣课时' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="refundDetailOpen" :title="'退费详情 · ' + (refundDetail?.studentName || '')" @close="refundDetailOpen = false">
+      <div class="stack" v-if="refundDetail">
+        <div class="info-line">
+          单号 {{ refundDetail.orderNo }} · 状态 {{ refundLabel(refundDetail.status) }}<br />
+          申请金额 ￥{{ money(refundDetail.appliedAmount != null ? refundDetail.appliedAmount : refundDetail.amount) }}
+          · 审批金额 {{ refundDetail.approvedAmount != null ? '￥' + money(refundDetail.approvedAmount) : '-' }}
+          · 扣回 {{ refundDetail.lessons || 0 }} 课时
+        </div>
+        <div class="info-line">
+          申请人 {{ refundDetail.applicantName || '-' }} · 审批人 {{ refundDetail.reviewerName || '-' }}<br />
+          退款方式 {{ refundDetail.refundMethod ? methodLabel(refundDetail.refundMethod) : '-' }}
+          · 流水号 {{ refundDetail.refundNo || '-' }}<br />
+          申请时间 {{ (refundDetail.createdAt || '').replace('T', ' ').slice(0, 16) || '-' }}
+          · 审批时间 {{ (refundDetail.reviewedAt || '').replace('T', ' ').slice(0, 16) || '-' }}
+        </div>
+        <div class="field"><label>申请原因</label><div class="small">{{ refundDetail.reason || '未填写' }}</div></div>
+        <div class="field"><label>审批备注</label><div class="small">{{ refundDetail.reviewRemark || '无' }}</div></div>
+        <div class="row">
+          <button class="btn" @click="refundDetailOpen = false">关闭</button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="packageOpen" title="新建课包" @close="packageOpen = false">
+      <div class="stack">
+        <div class="field"><label>课包名称</label><input v-model="packageForm.name" class="input" placeholder="如 秋季 48 课时包" /></div>
+        <div class="field-row">
+          <div class="field"><label>课时数</label><input v-model.number="packageForm.totalHours" type="number" min="1" class="input" /></div>
+          <div class="field"><label>有效期至</label><input v-model="packageForm.expireDate" type="date" class="input" /></div>
+        </div>
+        <div class="field">
+          <label>绑定课程（可选）</label>
+          <select v-model="packageForm.courseId" class="select">
+            <option :value="null">不限课程</option>
+            <option v-for="c in courses" :key="c.id" :value="c.id">{{ c.name }}</option>
+          </select>
+        </div>
+        <div class="info-line">新建课包会同时增加学员总课时并写入一条赠课流水；消课时优先扣课包。</div>
+        <div class="row">
+          <button class="btn" @click="packageOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || !packageForm.totalHours" @click="submitPackage">
+            {{ saving ? '保存中…' : '创建课包' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="adjustOpen" :title="(adjustForm.type === 'GRANT' ? '赠送课时' : '调整课时') + ' · ' + (hours?.studentName || '')"
+            @close="adjustOpen = false">
+      <div class="stack">
+        <div class="field">
+          <label>课时变动（正数增加，负数扣减）</label>
+          <input v-model.number="adjustForm.hours" type="number" class="input" />
+        </div>
+        <div class="field"><label>说明</label><input v-model="adjustForm.remark" class="input" placeholder="如 活动赠送 4 课时" /></div>
+        <div class="info-line">变更后会写入课时流水，可在下方流水表核对。</div>
+        <div class="row">
+          <button class="btn" @click="adjustOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || !adjustForm.hours" @click="submitAdjust">
+            {{ saving ? '保存中…' : '确认' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <!-- 订单详情：支付记录 + 电子合同 + 电子发票，校方在这里生成合同与开具发票 -->
+    <Drawer :open="detailOpen" :title="'订单详情 · ' + (detailOrder?.orderNo || '')" width="620px"
+            @close="detailOpen = false">
+      <div v-if="detailOrder" class="stack">
+        <div class="info-line">
+          {{ detailOrder.studentName }} · {{ typeLabel(detailOrder.type) }} · {{ detailOrder.lessons || 0 }} 课时
+          <template v-if="canCreateOrder"><br />
+            应收 ￥{{ money(detailOrder.netAmount) }} ·
+            实收 {{ detailOrder.status === 'REFUNDED' ? '￥0.00（已退费）' : '￥' + money(detailOrder.received != null ? detailOrder.received : detailOrder.paid) }} ·
+            欠费 ￥{{ money(detailOrder.unpaid) }}</template>
+        </div>
+
+        <div v-if="canCreateOrder" class="card pad-sm">
+          <div class="row">
+            <b class="card-title">支付记录</b>
+            <span class="spacer"></span>
+            <span class="small muted">{{ payments.length }} 笔</span>
+          </div>
+          <div v-if="payments.length" class="table-wrap" style="margin-top: 8px">
+            <table class="table">
+              <thead>
+                <tr><th>发起时间</th><th>渠道</th><th>金额</th><th>状态</th><th>支付单号</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="p in payments" :key="p.id">
+                  <td class="small muted">{{ (p.createdAt || '').replace('T', ' ').slice(0, 16) }}</td>
+                  <td class="small">
+                    {{ p.channelLabel }}
+                    <div class="small muted">{{ payTypeLabel(p.payType) }}</div>
+                  </td>
+                  <td class="mono">￥{{ money(p.amount) }}</td>
+                  <td><span class="tag" :class="p.status === 'PAID' ? 'tag-jade' : 'tag-amber'">{{ p.statusLabel }}</span></td>
+                  <td class="small muted">{{ p.outTradeNo }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="empty">还没有线上支付记录，线下收款在「收款」里登记</div>
+        </div>
+
+        <div class="card pad-sm">
+          <div class="row">
+            <b class="card-title">电子合同</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm" :disabled="saving" @click="generateContract">生成合同</button>
+          </div>
+          <div v-if="orderContracts.length" style="margin-top: 8px">
+            <div v-for="c in orderContracts" :key="c.id" class="row" style="padding: 4px 0">
+              <div class="small" style="flex: 1">
+                <b>{{ c.title }}</b>
+                <div class="small muted">
+                  {{ c.statusLabel }}<template v-if="c.signedBy"> · 签署人 {{ c.signedBy }}</template>
+                </div>
+              </div>
+              <button class="btn btn-sm btn-ghost" @click="viewContract(c)">查看 / 打印</button>
+              <button v-if="canCreateOrder && c.status !== 'VOID'" class="btn btn-sm"
+                      :disabled="saving" @click="voidContract(c)">作废</button>
+            </div>
+          </div>
+          <div v-else class="empty">合同由校方生成后家长在线签署</div>
+        </div>
+
+        <div class="card pad-sm">
+          <div class="row">
+            <b class="card-title">电子发票</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm" :disabled="saving" @click="applyInvoice">代家长申请</button>
+          </div>
+          <div v-if="orderInvoices.length" style="margin-top: 8px">
+            <div v-for="i in orderInvoices" :key="i.id" class="row" style="padding: 4px 0">
+              <div class="small" style="flex: 1">
+                <b>{{ i.title }}</b>
+                <div class="small muted">
+                  ￥{{ money(i.amount) }} · {{ i.statusLabel }}
+                  <template v-if="i.invoiceNo"> · 发票号 {{ i.invoiceNo }}</template>
+                </div>
+              </div>
+              <div class="row" style="gap: 6px">
+                <a v-if="i.pdfUrl" class="btn btn-sm btn-ghost" :href="api.fileUrl(i.pdfUrl)" target="_blank" rel="noopener">PDF</a>
+                <button v-if="i.status === 'APPLIED'" class="btn btn-sm btn-primary" @click="openIssue(i)">开具</button>
+                <button v-if="i.status === 'APPLIED'" class="btn btn-sm btn-ghost" @click="rejectInvoice(i)">驳回</button>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty">家长申请后这里会出现开票任务</div>
+          <div v-if="issueTarget" class="stack" style="margin-top: 12px">
+            <div class="field-row">
+              <div class="field">
+                <label>发票号</label>
+                <input v-model="issueForm.invoiceNo" class="input" placeholder="税控系统发票号" />
+              </div>
+              <div class="field">
+                <label>发票 PDF 地址</label>
+                <input v-model="issueForm.pdfUrl" class="input" placeholder="上传 PDF 后自动填入" />
+              </div>
+            </div>
+            <div class="row" style="gap: 6px">
+              <input type="file" accept="application/pdf" class="input" style="flex: 1" @change="uploadInvoicePdf" />
+              <button class="btn btn-sm" @click="cancelIssue">取消</button>
+              <button class="btn btn-sm btn-primary" :disabled="saving" @click="submitIssue">确认开具</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Drawer>
+
+    <Toast :text="toast" />
+  </div>
+</template>
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { api } from '../../api'
+import { promotionApi } from '../../api/promotion'
+import { paymentApi } from '../../api/payment'
+import { contractApi, invoiceApi, printHtmlDocument } from '../../api/contract'
+import { useAuthStore } from '../../stores/auth'
+import Icon from '../../components/Icon.vue'
+import Drawer from '../../components/Drawer.vue'
+import Toast from '../../components/Toast.vue'
+import ModuleTabs from '../../components/ModuleTabs.vue'
+
+// 续费任务关联订单、金额与风险，数据同源，收进「收费与课时」模块用页签切换
+const moduleTabs = [
+  { label: '收费与课时', to: '/pc/orders' },
+  { label: '续费管理', to: '/pc/renewals' }
+]
+import { holdMin } from '../../utils/feedback'
+import { promotionRuleText } from '../../utils/promotion'
+
+const auth = useAuthStore()
+// 开单、收款、退费只有校长与平台管理员可用，老师 / 招生顾问只读自己范围内的数据
+const canCreateOrder = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+
+const today = () => {
+  const d = new Date()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() + '-' + m + '-' + day
+}
+const monthStart = () => today().slice(0, 8) + '01'
+
+const tab = ref('orders')
+const route = useRoute()
+const loading = ref(false)
+const refreshing = ref(false)
+const saving = ref(false)
+const toast = ref('')
+const status = ref('ALL')
+const enrollOnly = ref(false)
+const range = reactive({ from: monthStart(), to: today() })
+const summary = ref({})
+const orders = ref([])
+const students = ref([])
+const courses = ref([])
+const keyword = ref('')
+const activeStudentId = ref(null)
+const hours = ref(null)
+
+const orderOpen = ref(false)
+const orderForm = reactive({
+  studentId: null, courseId: null, type: 'ENROLL', lessons: 96,
+  amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
+  pricingMode: ''
+})
+// 建议价 = 课时 × 课程单价；手改金额后标记 MANUAL，不再被自动重算覆盖，可一键恢复
+const orderPriceSource = ref('AUTO')
+const orderSuggested = computed(() => {
+  const course = courses.value.find((c) => c.id === orderForm.courseId)
+  const unit = Number(course?.unitPrice || 0)
+  const lessons = Number(orderForm.lessons || 0)
+  return unit > 0 && lessons > 0 ? Math.round(unit * lessons * 100) / 100 : 0
+})
+let priceTimer = null
+const applySuggested = () => {
+  if (orderPriceSource.value === 'MANUAL' || orderSuggested.value <= 0) return
+  orderForm.amount = orderSuggested.value
+  loadOrderPreview()
+}
+const onCourseChange = () => {
+  orderPriceSource.value = 'AUTO'
+  applySuggested()
+}
+// 课时变化防抖 300ms，避免连续输入时反复请求优惠试算
+const onLessonsChange = () => {
+  clearTimeout(priceTimer)
+  priceTimer = setTimeout(applySuggested, 300)
+}
+const onAmountInput = () => {
+  orderPriceSource.value = 'MANUAL'
+}
+const restoreSuggested = () => {
+  orderPriceSource.value = 'AUTO'
+  applySuggested()
+}
+// 可选优惠：按学员 + 原价试算出来的可用方案，选中后由后端按方案算优惠
+const orderPreview = ref([])
+const orderPreviewHint = ref('')
+const orderPromo = computed(() => orderPreview.value.find((p) => p.id === orderForm.promotionId) || null)
+const orderDiscount = computed(() => (orderForm.promotionId
+  ? Number(orderPromo.value?.discount || 0)
+  : (Number(orderForm.discount) || 0)))
+const orderNet = computed(() => Math.max(0, (Number(orderForm.amount) || 0) - orderDiscount.value))
+
+const payOpen = ref(false)
+const payTarget = ref(null)
+const payForm = reactive({ amount: 0, payMethod: 'WECHAT', promotionId: null })
+const payPreview = ref([])
+const payPreviewHint = ref('')
+
+const refundOpen = ref(false)
+const refundTarget = ref(null)
+const refundForm = reactive({ amount: 0, refundLessons: 0, reason: '' })
+const quoteLoading = ref(false)
+const refundQuoteData = ref(null)
+
+const refunds = ref([])
+const refundSummary = ref({})
+const refundStatus = ref('ALL')
+const refundStatusOptions = [
+  { value: 'ALL', label: '全部' },
+  { value: 'PENDING', label: '待审批' },
+  { value: 'DONE', label: '已退款' },
+  { value: 'REJECTED', label: '已驳回' }
+]
+
+const reviewOpen = ref(false)
+const reviewTarget = ref(null)
+const reviewForm = reactive({
+  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: ''
+})
+
+// 退费详情只读：申请金额与审批金额分开看，审批后金额被改过也能追溯原始申请
+const refundDetailOpen = ref(false)
+const refundDetail = ref(null)
+
+const editOpen = ref(false)
+const editTarget = ref(null)
+const editForm = reactive({ courseId: null, lessons: 0, amount: 0, discount: 0 })
+
+const adjustOpen = ref(false)
+const adjustForm = reactive({ type: 'GRANT', hours: 4, remark: '' })
+
+const packageOpen = ref(false)
+const packageForm = reactive({ name: '', courseId: null, totalHours: 48, expireDate: '', remark: '' })
+
+// 订单详情：支付记录与合同 / 发票都在这里处理
+const detailOpen = ref(false)
+const detailOrder = ref(null)
+const payments = ref([])
+const orderContracts = ref([])
+const orderInvoices = ref([])
+const issueTarget = ref(null)
+const issueForm = reactive({ invoiceNo: '', pdfUrl: '' })
+
+const openDetail = async (order) => {
+  detailOrder.value = order
+  detailOpen.value = true
+  payments.value = []
+  orderContracts.value = []
+  orderInvoices.value = []
+  issueTarget.value = null
+  await Promise.all([loadPayments(order.id), loadContracts(order.id), loadInvoices(order.id)])
+}
+
+const loadPayments = async (orderId) => {
+  try { payments.value = await paymentApi.byOrder(orderId) } catch (e) { payments.value = [] }
+}
+const loadContracts = async (orderId) => {
+  try { orderContracts.value = await contractApi.byOrder(orderId) } catch (e) { orderContracts.value = [] }
+}
+const loadInvoices = async (orderId) => {
+  try { orderInvoices.value = await invoiceApi.list({ orderId }) } catch (e) { orderInvoices.value = [] }
+}
+
+const payTypeLabel = (t) => ({ NATIVE: '扫码支付', H5: '手机网站支付', OFFLINE: '线下收款', MOCK: '模拟支付' }[t] || t || '-')
+
+// 生成合同：已签署的订单后端会拒绝，提示直接回显给校方
+const generateContract = async () => {
+  saving.value = true
+  try {
+    await contractApi.generate(detailOrder.value.id)
+    await loadContracts(detailOrder.value.id)
+    notify('合同已生成，家长可在家长端签署')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const viewContract = async (contract) => {
+  try {
+    const detail = await contractApi.detail(contract.id)
+    printHtmlDocument(detail.contentHtml, detail.title)
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 作废合同：退费或重签时使用；作废后可重新生成一份新的待签合同
+const voidContract = async (contract) => {
+  if (!window.confirm(`确定作废「${contract.title}」？作废后可重新生成合同给家长签署`)) return
+  saving.value = true
+  try {
+    await contractApi.voidContract(contract.id)
+    await loadContracts(detailOrder.value.id)
+    notify('合同已作废，可重新生成')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 前台代家长申请开票：金额默认取实收
+const applyInvoice = async () => {
+  saving.value = true
+  try {
+    await invoiceApi.apply({ orderId: detailOrder.value.id, amount: Number(detailOrder.value.paid) || 0 })
+    await loadInvoices(detailOrder.value.id)
+    notify('开票申请已提交')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const openIssue = (invoice) => {
+  issueTarget.value = invoice
+  issueForm.invoiceNo = invoice.invoiceNo || ''
+  issueForm.pdfUrl = invoice.pdfUrl || ''
+}
+
+const cancelIssue = () => {
+  issueTarget.value = null
+  issueForm.invoiceNo = ''
+  issueForm.pdfUrl = ''
+}
+
+// 发票 PDF 先上传到文件服务，再把地址填进开具表单
+const uploadInvoicePdf = async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) return
+  try {
+    const result = await api.uploadFile(file)
+    issueForm.pdfUrl = result?.url || ''
+    notify('PDF 已上传')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    event.target.value = ''
+  }
+}
+
+const submitIssue = async () => {
+  if (!issueForm.invoiceNo.trim()) {
+    notify('请填写发票号')
+    return
+  }
+  saving.value = true
+  try {
+    await invoiceApi.issue(issueTarget.value.id, { ...issueForm })
+    cancelIssue()
+    await loadInvoices(detailOrder.value.id)
+    notify('发票已开具')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const rejectInvoice = async (invoice) => {
+  const remark = window.prompt('请填写驳回原因（家长端可见）', '开票信息有误，请联系校区核对后再申请')
+  if (remark === null) return
+  saving.value = true
+  try {
+    await invoiceApi.reject(invoice.id, remark)
+    await loadInvoices(detailOrder.value.id)
+    notify('已驳回该开票申请')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const openPackage = () => {
+  Object.assign(packageForm, { name: '', courseId: null, totalHours: 48, expireDate: '', remark: '' })
+  packageOpen.value = true
+}
+
+const submitPackage = async () => {
+  saving.value = true
+  try {
+    await api.createHourPackage({
+      studentId: activeStudentId.value,
+      courseId: packageForm.courseId || null,
+      name: packageForm.name,
+      totalHours: Number(packageForm.totalHours),
+      expireDate: packageForm.expireDate || null,
+      remark: packageForm.remark
+    })
+    notify('课包已创建')
+    packageOpen.value = false
+    hours.value = await api.lessonHours(activeStudentId.value)
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const statusOptions = [
+  { value: 'ALL', label: '全部' },
+  { value: 'UNPAID', label: '未收款' },
+  { value: 'PARTIAL', label: '部分收款' },
+  { value: 'PAID', label: '已收清' },
+  { value: 'REFUNDED', label: '已退费' }
+]
+const payMethods = [
+  { value: 'WECHAT', label: '微信' },
+  { value: 'ALIPAY', label: '支付宝' },
+  { value: 'CASH', label: '现金' },
+  { value: 'CARD', label: '刷卡' },
+  { value: 'TRANSFER', label: '银行转账' }
+]
+
+const filteredStudents = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return students.value
+  return students.value.filter((s) => `${s.name} ${s.parentName || ''}`.toLowerCase().includes(kw))
+})
+
+// 报名单待补录：未收清的正价单 + 0 元报名单（0 元也要能补录正式金额）；
+// 已取消 / 已退费的单不再要求补录，也不计入角标
+const enrollPending = computed(() => orders.value.filter((o) => {
+  if (o.type !== 'ENROLL') return false
+  if (['CANCELLED', 'REFUNDED'].includes(o.status)) return false
+  return Number(o.unpaid) > 0 || Number(o.netAmount) === 0
+}))
+const displayOrders = computed(() => (enrollOnly.value ? enrollPending.value : orders.value))
+
+const notify = (text) => {
+  toast.value = text
+  setTimeout(() => (toast.value = ''), 2200)
+}
+
+const money = (value) => Number(value || 0).toFixed(2)
+const typeLabel = (t) => ({ ENROLL: '报名', RENEW: '续费', RETAIL: '零售' }[t] || t)
+const statusLabel = (s) => ({
+  UNPAID: '未收款', PARTIAL: '部分收款', PAID: '已收清', REFUNDED: '已退费', CANCELLED: '已取消'
+}[s] || s)
+const statusTone = (s) => ({
+  UNPAID: 'tag-cinnabar', PARTIAL: 'tag-amber', PAID: 'tag-jade', REFUNDED: 'tag-plain', CANCELLED: 'tag-plain'
+}[s] || 'tag-plain')
+
+// 返回是否加载成功，供查询按钮判断是否提示「已刷新」
+const loadOrders = async () => {
+  loading.value = true
+  try {
+    const data = await api.orders({ status: status.value, from: range.from, to: range.to })
+    orders.value = data.items || []
+    summary.value = data.summary || {}
+    return true
+  } catch (e) {
+    notify(e.message)
+    return false
+  } finally {
+    loading.value = false
+  }
+}
+
+const cancelEnroll = async (order) => {
+  if (!window.confirm(`确认取消报名单 ${order.orderNo}？取消后会关闭待补录待办，且不可恢复。`)) return
+  try {
+    await api.cancelOrder(order.id)
+    notify('报名单已取消')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 查询按钮：带刷新中状态与被禁用效果，成功后统一提示
+const refresh = async () => {
+  if (refreshing.value) return
+  const started = Date.now()
+  refreshing.value = true
+  try {
+    let ok = await loadOrders()
+    if (canCreateOrder.value) ok = (await loadRefunds()) && ok
+    if (ok) notify('已刷新')
+  } finally {
+    await holdMin(started)
+    refreshing.value = false
+  }
+}
+
+const loadStudents = async () => {
+  try {
+    students.value = await api.students({})
+  } catch (e) { /* ignore */ }
+}
+
+const switchHours = async () => {
+  tab.value = 'hours'
+  if (!students.value.length) await loadStudents()
+  if (!activeStudentId.value && students.value.length) await selectStudent(students.value[0])
+}
+
+const selectStudent = async (student) => {
+  activeStudentId.value = student.id
+  try {
+    hours.value = await api.lessonHours(student.id)
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const openCreateOrder = async () => {
+  if (!students.value.length) await loadStudents()
+  Object.assign(orderForm, {
+    studentId: activeStudentId.value, courseId: null, type: 'ENROLL', lessons: 96,
+    amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
+    pricingMode: ''
+  })
+  orderPriceSource.value = 'AUTO'
+  orderPreview.value = []
+  orderPreviewHint.value = ''
+  orderOpen.value = true
+  await loadOrderPreview()
+}
+
+// 下单页试算：按当前学员与应收金额拉出可用优惠，供开单人选择
+const loadOrderPreview = async () => {
+  const amount = Number(orderForm.amount) || 0
+  orderPreview.value = []
+  if (!orderForm.studentId || amount <= 0) {
+    orderPreviewHint.value = '填写学员与应收金额后自动列出可用优惠'
+    orderForm.promotionId = null
+    return
+  }
+  try {
+    const data = await promotionApi.preview({
+      studentId: orderForm.studentId, amount, date: today()
+    })
+    orderPreview.value = data?.items || []
+    orderPreviewHint.value = orderPreview.value.length
+      ? `共 ${orderPreview.value.length} 个可用优惠，最优可优惠 ￥${money(data.bestDiscount)}，应付 ￥${money(data.payable)}`
+      : '当前金额没有可用的优惠方案（方案需审批通过且在有效期内）'
+    if (orderForm.promotionId && !orderPreview.value.some((p) => p.id === orderForm.promotionId)) {
+      orderForm.promotionId = null
+    }
+  } catch (e) {
+    orderPreviewHint.value = e.message
+    orderForm.promotionId = null
+  }
+}
+
+const submitOrder = async () => {
+  // 0 元单必须先定性，否则后端会拒绝，页面提前给出明确提示
+  const lessons = orderForm.type === 'RETAIL' ? 0 : (Number(orderForm.lessons) || 0)
+  if (orderNet.value === 0 && lessons > 0 && !orderForm.pricingMode) {
+    notify('0 元订单请先选择赠课、全额减免或待定价')
+    return
+  }
+  saving.value = true
+  try {
+    const payload = {
+      studentId: orderForm.studentId,
+      courseId: orderForm.courseId || null,
+      type: orderForm.type,
+      lessons,
+      amount: Number(orderForm.amount) || 0,
+      // 选了优惠方案就由后端按方案算优惠，手工优惠不再传，避免口径重复
+      discount: orderForm.promotionId ? 0 : (Number(orderForm.discount) || 0),
+      paid: Number(orderForm.paid) || 0,
+      payMethod: orderForm.payMethod,
+      remark: orderForm.remark,
+      addLessons: orderForm.type !== 'RETAIL' && orderForm.addLessons,
+      promotionId: orderForm.promotionId || null,
+      pricingMode: orderNet.value === 0 && lessons > 0 ? orderForm.pricingMode : 'NORMAL'
+    }
+    const result = await api.createOrder(payload)
+    notify(`已开单 ${result.orderNo}`)
+    orderOpen.value = false
+    await Promise.all([loadOrders(), loadStudents()])
+    if (activeStudentId.value === orderForm.studentId) await selectStudent({ id: activeStudentId.value })
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const openEdit = (order) => {
+  editTarget.value = order
+  Object.assign(editForm, {
+    courseId: order.courseId || null,
+    lessons: order.lessons || 0,
+    amount: Number(order.amount) || 0,
+    discount: Number(order.discount) || 0
+  })
+  editOpen.value = true
+}
+
+const submitEdit = async () => {
+  saving.value = true
+  try {
+    await api.updateOrder(editTarget.value.id, { ...editForm })
+    const net = Number(editForm.amount || 0) - Number(editForm.discount || 0)
+    notify(net <= 0 ? '订单已补录，0 元单已直接发放课时' : '订单已补录，收款到账后自动发课时')
+    editOpen.value = false
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const packageLabel = (s) => ({ ACTIVE: '进行中', EXHAUSTED: '已用完', PENDING: '待激活', REFUNDED: '已退单' }[s] || '已过期')
+const packageTone = (s) => ({ ACTIVE: 'tag-jade', PENDING: 'tag-amber', REFUNDED: 'tag-plain' }[s] || 'tag-plain')
+
+const openPay = (order) => {
+  payTarget.value = order
+  payForm.amount = Number(order.unpaid) || 0
+  payForm.payMethod = order.payMethod || 'WECHAT'
+  payForm.promotionId = null
+  payPreview.value = []
+  payPreviewHint.value = ''
+  payOpen.value = true
+  loadPayPreview()
+}
+
+// 收款时补选优惠：重新折算应收并把本次收款改成新的欠费金额
+const loadPayPreview = async () => {
+  const order = payTarget.value
+  payPreview.value = []
+  if (!order || Number(order.discount) > 0) return
+  if (!(Number(order.amount) > 0)) {
+    payPreviewHint.value = '本单原价为 0，没有可用的优惠方案'
+    return
+  }
+  try {
+    const data = await promotionApi.preview({
+      studentId: order.studentId, amount: Number(order.amount), date: today()
+    })
+    payPreview.value = data?.items || []
+    payPreviewHint.value = payPreview.value.length
+      ? `共 ${payPreview.value.length} 个可用优惠，最优可优惠 ￥${money(data.bestDiscount)}`
+      : '当前金额没有可用的优惠方案'
+    if (payForm.promotionId) {
+      const picked = payPreview.value.find((p) => p.id === payForm.promotionId)
+      if (!picked) {
+        payForm.promotionId = null
+      } else {
+        const net = Math.max(0, Number(order.amount) - Number(picked.discount))
+        payForm.amount = Math.max(0, net - Number(order.paid))
+      }
+    }
+  } catch (e) {
+    payPreviewHint.value = e.message
+    payForm.promotionId = null
+  }
+}
+
+const submitPay = async () => {
+  saving.value = true
+  try {
+    await api.payOrder(payTarget.value.id, {
+      amount: Number(payForm.amount) || 0,
+      payMethod: payForm.payMethod,
+      promotionId: payForm.promotionId || null
+    })
+    notify('收款已记录')
+    payOpen.value = false
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const openRefund = async (order) => {
+  refundTarget.value = order
+  refundForm.amount = 0
+  refundForm.refundLessons = 0
+  refundForm.reason = ''
+  refundQuoteData.value = null
+  refundOpen.value = true
+  quoteLoading.value = true
+  try {
+    const quote = await api.refundQuote(order.id)
+    refundQuoteData.value = quote
+    refundForm.amount = Number(quote.suggestedAmount) || 0
+    refundForm.refundLessons = Number(quote.remainingLessons) || 0
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    quoteLoading.value = false
+  }
+}
+
+const submitRefund = async () => {
+  saving.value = true
+  try {
+    await api.refundOrder(refundTarget.value.id, {
+      amount: Number(refundForm.amount) || 0,
+      refundLessons: Number(refundForm.refundLessons) || 0,
+      reason: refundForm.reason
+    })
+    notify('退费申请已提交，待校长审批')
+    refundOpen.value = false
+    await loadRefunds()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const methodLabel = (m) => (payMethods.find((x) => x.value === m) || {}).label || m
+const refundLabel = (s) => ({ PENDING: '待审批', DONE: '已退款', REJECTED: '已驳回' }[s] || s)
+const refundTone = (s) => ({ PENDING: 'tag-amber', DONE: 'tag-jade', REJECTED: 'tag-plain' }[s] || 'tag-plain')
+
+const loadRefunds = async () => {
+  try {
+    // 台账展示全部退费历史，不跟订单列表的日期筛选走，避免当月无退费时显示 0
+    const data = await api.refunds({ status: refundStatus.value, page: 1, size: 100 })
+    refunds.value = data.items || []
+    refundSummary.value = data.summary || {}
+    return true
+  } catch (e) {
+    notify(e.message)
+    return false
+  }
+}
+
+const switchRefunds = () => {
+  tab.value = 'refunds'
+  loadRefunds()
+}
+
+// 退费详情：拉到单条的申请 / 审批 / 退款流水，审批改过金额时两列都能看到
+const openRefundDetail = async (record) => {
+  try {
+    refundDetail.value = await api.refundDetail(record.id)
+    refundDetailOpen.value = true
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const openReview = (record) => {
+  reviewTarget.value = record
+  reviewForm.amount = Number(record.amount) || 0
+  reviewForm.refundLessons = Number(record.lessons) || 0
+  reviewForm.refundMethod = record.refundMethod || 'WECHAT'
+  reviewForm.refundNo = record.refundNo || ''
+  reviewForm.reviewRemark = ''
+  reviewOpen.value = true
+}
+
+const submitReview = async (status) => {
+  saving.value = true
+  try {
+    await api.reviewRefund(reviewTarget.value.id, {
+      status,
+      amount: Number(reviewForm.amount) || 0,
+      refundLessons: Number(reviewForm.refundLessons) || 0,
+      refundMethod: reviewForm.refundMethod,
+      refundNo: reviewForm.refundNo,
+      reviewRemark: reviewForm.reviewRemark
+    })
+    notify(status === 'DONE' ? '退费已通过，课时已扣回' : '已驳回该退费申请')
+    reviewOpen.value = false
+    await Promise.all([loadRefunds(), loadOrders(), loadStudents()])
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const openAdjust = (type) => {
+  adjustForm.type = type
+  adjustForm.hours = type === 'GRANT' ? 4 : -1
+  adjustForm.remark = ''
+  adjustOpen.value = true
+}
+
+const submitAdjust = async () => {
+  saving.value = true
+  try {
+    hours.value = await api.adjustLessonHours({
+      studentId: activeStudentId.value,
+      hours: Number(adjustForm.hours),
+      type: adjustForm.type,
+      remark: adjustForm.remark
+    })
+    notify('课时已更新')
+    adjustOpen.value = false
+    await loadStudents()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+onMounted(async () => {
+  // 试听转化后跳转过来：直接展示报名单待补录，并把时间范围放宽到近 3 个月
+  if (route.query.filter === 'ENROLL_UNPAID') {
+    enrollOnly.value = true
+    const from = new Date()
+    from.setDate(from.getDate() - 90)
+    range.from = from.toISOString().slice(0, 10)
+  }
+  await Promise.all([loadOrders(), loadStudents(), canCreateOrder.value ? loadRefunds() : Promise.resolve()])
+  try {
+    courses.value = await api.courses()
+  } catch (e) { /* ignore */ }
+})
+</script>
+
+<style scoped>
+.hours-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 12px; align-items: start; }
+@media (max-width: 1080px) { .hours-grid { grid-template-columns: 1fr; } }
+.stu-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 620px; overflow-y: auto; }
+.stu-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; background: var(--card); text-align: left; cursor: pointer; }
+.stu-item.on { border-color: var(--pine); background: var(--jade-soft); }
+.stu-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mini { background: var(--paper); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.mini b { font-size: 22px; color: var(--pine-deep); }
+.cls-title { font-size: 15.5px; }
+.quote-box { background: var(--paper); border: 1px dashed var(--line-2); border-radius: 11px; padding: 10px 12px; }
+</style>

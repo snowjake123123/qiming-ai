@@ -1,0 +1,205 @@
+<template>
+  <div class="m-page">
+    <div class="m-card head-card">
+      <div class="row">
+        <div>
+          <b style="font-size: 15px">{{ dateLabel }}</b>
+          <div class="small muted">{{ scopeHint }}</div>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" :disabled="loading" :aria-busy="loading" @click="refresh">
+          {{ loading ? '刷新中…' : '刷新' }}
+        </button>
+      </div>
+      <div class="stat-row">
+        <div><b class="mono">{{ lessons.length }}</b><span>当天课次</span></div>
+        <div><b class="mono">{{ finishedCount }}</b><span>已完成</span></div>
+        <div><b class="mono">{{ pendingCount }}</b><span>待点名</span></div>
+      </div>
+    </div>
+
+    <div class="day-wrap">
+      <div class="day-strip">
+        <button v-for="d in days" :key="d.date" class="day-chip" :class="{ on: d.date === selected }" @click="selected = d.date">
+          <span>{{ d.week }}</span>
+          <b class="mono">{{ d.day }}</b>
+        </button>
+      </div>
+    </div>
+
+    <div class="m-list">
+      <button v-for="l in lessons" :key="l.id" class="m-row lesson" :class="{ trial: l.isTrial }" @click="open(l)">
+        <div class="time">
+          <b class="mono">{{ l.startTime }}</b>
+          <span>{{ l.endTime }}</span>
+        </div>
+        <div class="meta">
+          <b>{{ l.className }}<span v-if="l.isTrial" class="tag tag-cinnabar" style="margin-left: 5px">试听</span><span v-if="l.isOneOnOne" class="tag tag-jade" style="margin-left: 5px">1对1</span></b>
+          <span>{{ l.unitName || l.courseName || '未填写内容' }} · {{ l.teacherName || '待分配老师' }}</span>
+          <span class="small muted">{{ l.isTrial ? '试听不计课时，到店后可转学员' : (l.roomName || '教室待定') }}</span>
+        </div>
+        <div class="right">
+          <span class="tag" :class="statusTone(l)">{{ statusLabel(l) }}</span>
+          <span v-if="!l.isTrial && !l.isMakeup && !l.isOneOnOne" class="small muted">到 {{ l.present || 0 }} / {{ l.studentCount ?? '—' }}</span>
+        </div>
+      </button>
+      <div v-if="!lessons.length" class="empty">
+        <b>当天没有排课</b>
+        可以切换到其他日期，或到电脑版排课
+      </div>
+    </div>
+
+    <Toast :text="toast" />
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
+import Toast from '../../components/Toast.vue'
+
+const auth = useAuthStore()
+const router = useRouter()
+const lessons = ref([])
+const loading = ref(false)
+const toast = ref('')
+const selected = ref(todayText())
+
+const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
+// 校长 / 平台管理员看全机构课表（含试听与补课），老师只看自己
+const isManager = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+const scopeHint = computed(() => {
+  if (auth.user?.role === 'TEACHER') return '只显示我带的课'
+  if (isManager.value) return '本机构全部课程（含试听与补课）'
+  return '本校区全部课程'
+})
+
+function todayText() {
+  const now = new Date()
+  const offset = now.getTimezoneOffset() * 60000
+  return new Date(now.getTime() - offset).toISOString().slice(0, 10)
+}
+
+const days = computed(() => {
+  const base = new Date(`${todayText()}T00:00:00`)
+  return Array.from({ length: 10 }).map((_, i) => {
+    const d = new Date(base.getTime() + i * 86400000)
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    return { date, week: i === 0 ? '今天' : weekNames[d.getDay()], day: String(d.getDate()).padStart(2, '0') }
+  })
+})
+
+const dateLabel = computed(() => {
+  const d = new Date(`${selected.value}T00:00:00`)
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${weekNames[d.getDay()]}`
+})
+// 已结束口径：课次 FINISHED，试听到店（DONE / 已转化）与已核销补课也算完成
+const isDone = (lesson) => lesson.status === 'FINISHED'
+  || (lesson.isTrial && (lesson.status === 'DONE' || lesson.status === 'CONVERTED'))
+  || (lesson.isMakeup && lesson.status === 'DONE')
+const finishedCount = computed(() => lessons.value.filter(isDone).length)
+const pendingCount = computed(() => lessons.value.filter((l) => !isDone(l)).length)
+
+const statusLabel = (lesson) => {
+  if (lesson.isTrial) {
+    return { BOOKED: '试听待上', DONE: '已到店', CONVERTED: '已转化' }[lesson.status] || '试听'
+  }
+  if (lesson.isMakeup) return lesson.status === 'DONE' ? '补课已完成' : '待补课'
+  return lesson.status === 'FINISHED' ? '已结束' : '待上课'
+}
+const statusTone = (lesson) => {
+  if (lesson.isTrial) return 'tag-cinnabar'
+  return isDone(lesson) ? 'tag-plain' : 'tag-jade'
+}
+
+const notify = (text) => {
+  toast.value = text
+  setTimeout(() => (toast.value = ''), 1800)
+}
+
+const load = async () => {
+  loading.value = true
+  let ok = true
+  try {
+    const list = await loadDayLessons()
+    lessons.value = list.sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')))
+  } catch (e) {
+    ok = false
+    notify(e.message)
+  } finally {
+    loading.value = false
+  }
+  return ok
+}
+
+// 后端课表接口已把课次、补课、试听合并成课表项，这里按角色取用
+const fetchScheduleItems = async () => {
+  const schedule = await api.teacherSchedule({ from: selected.value, to: selected.value })
+  return (schedule?.days || []).flatMap((day) => day.lessons || [])
+}
+
+// 校长 / 平台管理员改用同一份接口取全机构课次 + 补课 + 试听，不再拼 /lessons，避免重复或丢项
+const loadDayLessons = async () => {
+  if (isManager.value) {
+    try {
+      return await fetchScheduleItems()
+    } catch (e) {
+      // 后端未放开该角色时接口会报错，回退 /lessons，保证页面照常可用
+      return (await api.lessons({ date: selected.value })) || []
+    }
+  }
+  const list = (await api.lessons({ date: selected.value })) || []
+  if (auth.user?.role !== 'TEACHER') return list
+  // 试听与 1对1 课次不在班级课次口径里：从教师课表接口补齐，避免老师漏课
+  return [...list, ...(await loadExtras())]
+}
+
+// 老师课表只额外挑试听与 1对1 课次补充，班级课次仍以 /lessons 为准，避免重复
+const loadExtras = async () => {
+  try {
+    return (await fetchScheduleItems()).filter((lesson) => lesson.isTrial || lesson.isOneOnOne)
+  } catch (e) {
+    return []
+  }
+}
+
+// 手动刷新才提示结果，切换日期等自动加载保持安静
+const refresh = async () => {
+  if (loading.value) return
+  if (await load()) notify('课表已刷新')
+}
+
+watch(selected, load)
+// 试听没有课次详情，直接跳到试听跟进页处理到店与转化
+const open = (lesson) => router.push(lesson.isTrial ? '/m/trials' : `/m/lesson/${lesson.id}`)
+
+onMounted(load)
+</script>
+
+<style scoped>
+.head-card { margin-top: 2px; }
+.stat-row { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.stat-row b { display: block; font-size: 19px; color: var(--pine-deep); }
+.stat-row span { font-size: 10.5px; color: var(--ink-3); }
+.day-wrap { position: relative; }
+/* 右侧渐隐，提示日期条还能继续往左滑 */
+.day-wrap::after { content: ''; position: absolute; right: 0; top: 0; bottom: 0; width: 16px; pointer-events: none; background: linear-gradient(90deg, rgba(245, 242, 233, 0), var(--paper)); }
+/* 末尾留足内边距，最后一天滑出来后不会被右侧渐隐挡住 */
+.day-strip { display: flex; gap: 7px; overflow-x: auto; padding: 12px 40px 4px 0; scrollbar-width: none; scroll-snap-type: x proximity; }
+.day-strip::-webkit-scrollbar { display: none; }
+.day-chip { flex: none; width: 50px; padding: 7px 0; border-radius: 12px; border: 1px solid var(--line); background: var(--card); display: flex; flex-direction: column; align-items: center; gap: 1px; color: var(--ink-2); scroll-snap-align: start; }
+.day-chip span { font-size: 10px; }
+.day-chip b { font-size: 15px; color: var(--pine-deep); }
+.day-chip.on { background: var(--pine); border-color: var(--pine); }
+.day-chip.on span, .day-chip.on b { color: #F4F1E6; }
+.lesson { text-align: left; width: 100%; cursor: pointer; }
+/* 试听和课次用不同左侧色条区分，扫一眼就知道今天还要带试听 */
+.lesson.trial { border-left: 3px solid var(--cinnabar); }
+.time { width: 52px; flex: none; display: flex; flex-direction: column; }
+.time b { font-size: 15px; color: var(--pine-deep); }
+.time span { font-size: 10.5px; color: var(--ink-3); }
+.right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+</style>

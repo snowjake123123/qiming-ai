@@ -1,0 +1,32 @@
+package com.qiming.ai.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.time.LocalDateTime;
+
+@Data
+@TableName("sys_user")
+public class SysUser {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private Long orgId;
+    /** 员工所属校区：非校长角色只能看到本校区的数据 */
+    private Long campusId;
+    private String name;
+    private String username;
+    private String password;
+    private String role;
+    /** 家长账号绑定的学员 id，仅 PARENT 角色使用 */
+    private Long studentId;
+    private String phone;
+    private String title;
+    private String status;
+    /** 离职交接去向：交接后账号停用，数据归接收人 */
+    private Long handoverToId;
+    private LocalDateTime handoverAt;
+    private LocalDateTime lastLoginAt;
+    private LocalDateTime createdAt;
+}
