@@ -145,7 +145,7 @@
           <tbody>
             <tr v-for="row in items" :key="row.id">
               <td class="name">{{ row.teacherName || ('老师 #' + row.teacherId) }}
-                <div v-if="row.version > 1" class="small muted">v{{ row.version }}{{ row.supplement ? ' · 补发' : '' }}</div>
+                <div v-if="row.version > 1" class="small muted">v{{ row.version }}{{ Number(row.amount) < 0 ? ' · 冲正' : (row.supplement ? ' · 补发' : '') }}</div>
               </td>
               <td class="small">{{ row.lessonTypeLabel }}</td>
               <td>{{ row.ruleTypeLabel }} · {{ row.unitPrice }} 元</td>

@@ -35,7 +35,7 @@
           <span>{{ row.ruleTypeLabel || '' }} · ￥{{ money(row.unitPrice) }}/单位</span>
         </div>
         <div class="mono" style="margin-top: 6px; font-weight: 600">￥{{ money(row.amount) }}</div>
-        <div v-if="row.version > 1" class="small muted">v{{ row.version }}{{ row.supplement ? ' · 补发' : '' }}</div>
+        <div v-if="row.version > 1" class="small muted">v{{ row.version }}{{ Number(row.amount) < 0 ? ' · 冲正' : (row.supplement ? ' · 补发' : '') }}</div>
       </div>
       <div v-if="!items.length && !loading" class="empty">{{ isTeacher ? '暂无已确认 / 已发放的工资条' : '本月还没有课酬记录，电脑端生成后这里会自动同步' }}</div>
     </div>

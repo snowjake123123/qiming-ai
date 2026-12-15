@@ -346,30 +346,64 @@ public class AcademicController {
         }
         // 0 元单必须明确是赠课、全额减免还是待定价；待定价冻结课时、不计应收
         String pricingMode = request.pricingMode() == null ? "" : request.pricingMode().trim().toUpperCase();
+        if ("DISCOUNT".equals(pricingMode)) {
+            // 兼容前端「全额减免」历史取值，统一落 WAIVER
+            pricingMode = "WAIVER";
+        }
         if (pricingMode.isEmpty()) {
             pricingMode = net.compareTo(BigDecimal.ZERO) <= 0 && lessons > 0 ? "" : "NORMAL";
         }
         if (net.compareTo(BigDecimal.ZERO) <= 0 && lessons > 0
-                && !List.of("GIFT", "DISCOUNT", "PENDING_PRICING").contains(pricingMode)) {
-            throw new BizException(400, "0 元订单请选择赠课（GIFT）、全额减免（DISCOUNT）或待定价（PENDING_PRICING）");
+                && !List.of("GIFT", "WAIVER", "PENDING_PRICING").contains(pricingMode)) {
+            throw new BizException(400, "0 元订单请选择赠课（GIFT）、全额减免（WAIVER）或待定价（PENDING_PRICING）");
         }
         boolean pendingPricing = "PENDING_PRICING".equals(pricingMode);
+        boolean giftOrder = "GIFT".equals(pricingMode);
+        boolean waiverOrder = "WAIVER".equals(pricingMode);
 
         EduOrder order = enrollmentService.createOrder(new EnrollmentService.OrderDraft(
                 student.getId(), request.courseId(), null, type,
                 // 待定价单先按 0 课时开单，课时不进入学员账户，确认价格或取消时再处理
                 pendingPricing ? 0 : lessons, amount, discount, paid,
                 request.payMethod(), request.remark(), UserContext.userId(), request.promotionId()),
-                pendingPricing ? false : addLessons);
+                !pendingPricing && !giftOrder && addLessons);
         if (pendingPricing) {
             order.setLessons(lessons);
-            // 待定价不等于已结清：保持待收款状态，家长端才允许自助取消
-            order.setStatus("UNPAID");
+            // 待定价不等于已结清：状态必须是 PENDING_PRICING，补录后才移出待补录列表
+            order.setStatus("PENDING_PRICING");
+            order.setPricingMode("PENDING_PRICING");
+        } else if (giftOrder) {
+            // 赠课先挂待审批，审批通过后才发课时
+            order.setStatus("PENDING_GIFT");
+            order.setPricingMode("GIFT");
+        } else if (waiverOrder) {
+            // 全额减免：保留原价与减免额，直接结清并发课时
+            order.setStatus("PAID");
+            order.setPricingMode("WAIVER");
+        } else {
+            order.setPricingMode(pricingMode.isEmpty() ? "NORMAL" : pricingMode);
         }
-        order.setPricingMode(pricingMode.isEmpty() ? "NORMAL" : pricingMode);
         orderMapper.updateById(order);
+        if (pendingPricing && lessons > 0) {
+            enrollmentService.createPackageForOrder(order, student, lessons, "PENDING");
+        } else if (giftOrder && lessons > 0) {
+            // createOrder 在净额 0 时已建冻结占位包，这里只需保证存在
+            Long pendingPackages = packageMapper.selectCount(new LambdaQueryWrapper<HourPackage>()
+                    .eq(HourPackage::getOrderId, order.getId())
+                    .eq(HourPackage::getStatus, "PENDING"));
+            if (pendingPackages == null || pendingPackages == 0) {
+                enrollmentService.createPackageForOrder(order, student, lessons, "PENDING");
+            }
+        } else if (waiverOrder && lessons > 0) {
+            // 减免单需要立即发课时：先移除冻结占位包，再按正常发课时
+            packageMapper.delete(new LambdaQueryWrapper<HourPackage>()
+                    .eq(HourPackage::getOrderId, order.getId())
+                    .eq(HourPackage::getStatus, "PENDING"));
+            enrollmentService.grantHours(order, student, lessons);
+        }
         return Result.ok(Map.of("id", order.getId(), "orderNo", order.getOrderNo(),
-                "discount", nzMoney(order.getDiscount()), "pricingMode", order.getPricingMode()));
+                "discount", nzMoney(order.getDiscount()), "pricingMode", order.getPricingMode(),
+                "status", order.getStatus()));
     }
 
     /**
@@ -879,11 +913,15 @@ public class AcademicController {
             throw new BizException("该订单已使用优惠方案，优惠金额不能手工修改，如需调整请退费后重新开单");
         }
         BigDecimal net = amount.subtract(discount);
+        BigDecimal oldNet = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
+        boolean wasPriced = oldNet.compareTo(BigDecimal.ZERO) > 0 || nzMoney(order.getPaid()).compareTo(BigDecimal.ZERO) > 0;
+        // 已定价订单改回 0 元必须走赠课审批，先给出明确指引，不能只报「应收小于已收」
+        if (net.compareTo(BigDecimal.ZERO) <= 0 && wasPriced) {
+            throw new BizException("已定价订单不能直接改回 0 元，请走「变更为赠课」审批");
+        }
         if (net.compareTo(nzMoney(order.getPaid())) < 0) {
             throw new BizException("应收金额不能小于已收金额");
         }
-        BigDecimal oldNet = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
-        boolean wasPriced = oldNet.compareTo(BigDecimal.ZERO) > 0 || nzMoney(order.getPaid()).compareTo(BigDecimal.ZERO) > 0;
         Long oldCourseId = order.getCourseId();
         int oldLessons = nz(order.getLessons());
         if (request.courseId() != null) {
