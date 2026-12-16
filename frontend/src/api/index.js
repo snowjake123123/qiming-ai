@@ -24,7 +24,6 @@ http.interceptors.request.use((config) => {
 })
 
 const loginPath = `${base}login`
-
 const isLoginPage = () => location.pathname === loginPath || location.pathname.startsWith(`${loginPath}/`)
 
 // 登录失效统一处理：清凭证 + 带 redirect 回登录页，并暂存一次性提示
@@ -66,6 +65,36 @@ http.interceptors.response.use(
     return Promise.reject(new Error(error.message || '网络异常，请检查网络后重试'))
   }
 )
+
+// 通用 CSV 下载：文件流不能被 axios 的 JSON 解包处理，改走原生 fetch
+export const downloadCsv = async (path, fileName, params = {}) => {
+  const headers = {}
+  const token = localStorage.getItem('qm_token') || ''
+  if (token) headers.Authorization = `Bearer ${token}`
+  Object.entries({ ...orgHeader(), ...campusHeader() }).forEach(([key, value]) => {
+    headers[key] = value
+  })
+  const query = new URLSearchParams(params).toString()
+  const res = await fetch(`${base}api${path}${query ? `?${query}` : ''}`, { headers })
+  if (!res.ok) {
+    let message = '导出失败，请稍后重试'
+    try {
+      const body = await res.json()
+      message = body.message || message
+    } catch (e) {
+      // 非 JSON 响应时保留默认文案
+    }
+    throw new Error(message)
+  }
+  const url = URL.createObjectURL(await res.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
 
 export const api = {
   login: (payload) => http.post('/auth/login', payload),

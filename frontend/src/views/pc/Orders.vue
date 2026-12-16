@@ -62,6 +62,7 @@
           </button>
         </div>
         <span class="spacer"></span>
+        <button class="btn btn-sm" v-action="'order.export'" @click="exportOrdersCsv">导出 CSV</button>
         <span class="small muted">共 {{ displayOrders.length }} 单</span>
       </div>
 
@@ -924,7 +925,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../../api'
+import { api, downloadCsv } from '../../api'
 import { promotionApi } from '../../api/promotion'
 import { paymentApi } from '../../api/payment'
 import { contractApi, invoiceApi, printHtmlDocument } from '../../api/contract'
@@ -1549,6 +1550,17 @@ const cancelEnroll = async (order) => {
     await api.cancelOrder(order.id, values.reason)
     notify('报名单已取消')
     await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 订单导出：与列表同筛选条件，CSV 由后端生成（order.export 动作控制显隐）
+const exportOrdersCsv = async () => {
+  try {
+    await downloadCsv('/orders/export', `orders-${today().replace(/-/g, '')}.csv`,
+      { status: status.value, from: range.from, to: range.to })
+    notify('订单 CSV 已导出')
   } catch (e) {
     notify(e.message)
   }
