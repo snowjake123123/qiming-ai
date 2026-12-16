@@ -305,7 +305,7 @@ const navGroups = [
   {
     title: '财务与经营',
     items: [
-      { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'FINANCE', 'PLATFORM_ADMIN'] },
       { path: '/pc/promotions', label: '优惠方案', icon: 'renew', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/shop', label: '报名商城', icon: 'channel', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/payroll', label: '教师课酬', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
@@ -422,7 +422,7 @@ const wecomTone = computed(() => {
   return wecom.value.autoReply === 0 ? 'pill-warn' : 'pill-on'
 })
 
-const roleName = (role) => ({ BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
+const roleName = (role) => ({ BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
 
 const loadCampuses = async () => {
   try {

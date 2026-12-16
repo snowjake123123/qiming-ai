@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
 public class StaffController {
 
     /** 可维护的岗位：校长、招生顾问、老师 */
-    private static final List<String> ROLES = List.of("BOSS", "SALES", "TEACHER");
+    private static final List<String> ROLES = List.of("BOSS", "SALES", "TEACHER", "FINANCE");
 
     private final SysUserMapper userMapper;
     private final CampusService campusService;
@@ -260,6 +260,8 @@ public class StaffController {
         roles.add(roleOption("BOSS", "校长", "查看全机构与各校区数据、分配线索、维护校区与员工"));
         roles.add(roleOption("SALES", "招生顾问", "线索公海认领跟进、渠道活码、营销数据与转化"));
         roles.add(roleOption("TEACHER", "老师", "只看自己带的班级与学员，备课、打卡、课后反馈"));
+        // 财务：报表与月结只读，赠课撤销 / 合同变更按后端白名单参与审批
+        roles.add(roleOption("FINANCE", "财务", "查看报表与月结快照、参与赠课撤销与合同变更审批"));
         return roles;
     }
 
@@ -334,7 +336,7 @@ public class StaffController {
     private String normalizeRole(String role) {
         String value = role == null ? "" : role.trim().toUpperCase();
         if (!ROLES.contains(value)) {
-            throw new BizException("岗位不合法，可选：校长、招生顾问、老师");
+            throw new BizException("岗位不合法，可选：校长、招生顾问、老师、财务");
         }
         return value;
     }
@@ -344,6 +346,7 @@ public class StaffController {
             case "BOSS" -> "校长";
             case "TEACHER" -> "老师";
             case "SALES" -> "招生顾问";
+            case "FINANCE" -> "财务";
             default -> "员工";
         };
     }

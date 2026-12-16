@@ -175,7 +175,7 @@ const tabs = computed(() => roleTabs[auth.user?.role] || roleTabs.TEACHER)
 const isActive = (tab) => !!tab.path && route.path === tab.path
 
 const roleName = (role) => ({
-  BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
+  BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
 }[role] || role)
 
 const notify = (text) => {

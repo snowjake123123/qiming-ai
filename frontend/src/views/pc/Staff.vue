@@ -15,7 +15,7 @@
       <div class="metric accent">
         <div class="m-label">员工总数</div>
         <div class="m-value">{{ summary.total || 0 }}<small>人</small></div>
-        <div class="m-hint">校长 {{ summary.BOSS || 0 }} · 老师 {{ summary.TEACHER || 0 }}</div>
+        <div class="m-hint">校长 {{ summary.BOSS || 0 }} · 老师 {{ summary.TEACHER || 0 }} · 财务 {{ summary.FINANCE || 0 }}</div>
       </div>
       <div class="metric">
         <div class="m-label">校长</div>
@@ -114,7 +114,7 @@
             <td colspan="9">
               <div class="empty">
                 <b>还没有员工</b>
-                点右上角「新增员工」，给校长、招生顾问和老师开通账号并选择所属校区
+                点右上角「新增员工」，给校长、招生顾问、老师和财务开通账号并选择所属校区
               </div>
             </td>
           </tr>

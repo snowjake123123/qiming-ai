@@ -756,7 +756,7 @@
             <b class="card-title">赠课撤销</b>
             <span class="spacer"></span>
             <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
-            <button v-if="canCreateOrder && detailOrder.status === 'PAID' && !pendingRevoke"
+            <button v-if="canRevokeGift && detailOrder.status === 'PAID' && !pendingRevoke"
                     class="btn btn-sm" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
             <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
           </div>
@@ -882,6 +882,8 @@ import { promotionRuleText } from '../../utils/promotion'
 const auth = useAuthStore()
 // 开单、收款、退费只有校长与平台管理员可用，老师 / 招生顾问只读自己范围内的数据
 const canCreateOrder = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+// 赠课撤销与后端白名单一致：发起与审批都开放给财务，不跟随开单权限
+const canRevokeGift = computed(() => ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'].includes(auth.user?.role))
 
 const today = () => {
   const d = new Date()
@@ -1016,7 +1018,7 @@ const revokeBadge = (revoke) => (revoke.status === 'PENDING' ? '撤销审批中'
   : (revoke.status === 'APPROVED' ? '已撤销赠课' : '撤销已驳回'))
 
 const loadRevokeMap = async () => {
-  if (!canCreateOrder.value) {
+  if (!canRevokeGift.value) {
     revokeMap.value = {}
     return
   }
