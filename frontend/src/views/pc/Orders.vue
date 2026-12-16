@@ -540,6 +540,9 @@
             在线收款会按订单欠费金额生成微信二维码，付款成功后自动发放课时并生成合同。
           </div>
         </div>
+        <div v-else class="info-line" style="margin-top: 14px">
+          该校区在线支付未开通（或未配置商户号），可继续用线下收款登记，不受影响。
+        </div>
       </div>
     </Drawer>
 
@@ -1875,7 +1878,17 @@ const openPay = (order) => {
   // 每次打开收款抽屉重置上一笔扫码单，避免拿旧二维码继续收款
   stopOnlinePoll()
   onlinePay.value = null
+  // 收银台按订单所属校区显示可用通道：该校区未配置时只保留线下收款
+  loadPayChannels(order)
   loadPayPreview()
+}
+
+const loadPayChannels = async (order) => {
+  try {
+    payChannels.value = (await api.payChannels({ orderId: order?.id })) || {}
+  } catch (e) {
+    payChannels.value = {}
+  }
 }
 
 // 收款时补选优惠：重新折算应收并把本次收款改成新的欠费金额

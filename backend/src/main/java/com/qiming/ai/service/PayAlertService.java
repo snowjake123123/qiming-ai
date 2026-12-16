@@ -30,8 +30,23 @@ public class PayAlertService {
     private final TodoService todoService;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordDiff(Long orgId, Long campusId, String mchId, String diffType, String outTradeNo,
+                           String transactionId, Long orderId, BigDecimal wechatAmount,
+                           BigDecimal localAmount, String remark) {
+        recordDiffInternal(orgId, campusId, mchId, diffType, outTradeNo, transactionId, orderId,
+                wechatAmount, localAmount, remark);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordDiff(Long orgId, String diffType, String outTradeNo, String transactionId,
                            Long orderId, BigDecimal wechatAmount, BigDecimal localAmount, String remark) {
+        recordDiffInternal(orgId, 0L, null, diffType, outTradeNo, transactionId, orderId,
+                wechatAmount, localAmount, remark);
+    }
+
+    private void recordDiffInternal(Long orgId, Long campusId, String mchId, String diffType, String outTradeNo,
+                                    String transactionId, Long orderId, BigDecimal wechatAmount,
+                                    BigDecimal localAmount, String remark) {
         if (orgId == null) {
             log.error("reconcile diff without org: type={} outTradeNo={} remark={}",
                     diffType, outTradeNo, remark);
@@ -40,6 +55,8 @@ public class PayAlertService {
         PayReconcileDiff diff = new PayReconcileDiff();
         diff.setBatchId(0L);
         diff.setOrgId(orgId);
+        diff.setCampusId(campusId == null ? 0L : campusId);
+        diff.setMchId(mchId);
         diff.setDiffType(diffType);
         diff.setOutTradeNo(outTradeNo);
         diff.setTransactionId(transactionId);

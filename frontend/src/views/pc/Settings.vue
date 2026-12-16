@@ -362,26 +362,40 @@
     <div class="card" style="margin-top: 16px">
       <div class="row">
         <div>
-          <div class="card-title">微信支付 APIv3（JSAPI / H5 / Native / 退款 / 对账）</div>
+          <div class="card-title">微信支付 APIv3（校区级多商户 · JSAPI / H5 / Native / 退款 / 对账）</div>
           <div class="small muted" style="margin-top: 4px">
-            共 14 项配置。私钥与 APIv3 密钥只写不读，页面仅回显掩码；支持环境变量注入，注入后标记「由环境变量提供」。
+            每个校区独立一套商户号，共 14 项配置。私钥与 APIv3 密钥只写不读，页面仅回显掩码。
           </div>
         </div>
         <span class="spacer"></span>
+        <select v-model.number="v3CampusId" class="select" style="width: 150px" @change="loadV3Config">
+          <option :value="0">总部</option>
+          <option v-for="c in campuses" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
         <span v-if="v3Loaded" class="tag" :class="v3Form.ready ? 'tag-jade' : 'tag-plain'">
-          {{ v3Form.ready ? '可下单' : '未就绪' }}
+          {{ v3Form.configured ? (v3Form.ready ? '可下单' : '未就绪') : '未配置' }}
         </span>
         <button class="btn btn-sm" :disabled="v3Loading" @click="loadV3Config">
           {{ v3Loading ? '读取中…' : '重新读取' }}
+        </button>
+        <button class="btn btn-sm" :disabled="v3Checking" @click="checkV3Config">
+          {{ v3Checking ? '自检中…' : '逐校区自检' }}
+        </button>
+        <button v-if="v3CampusId !== 0" class="btn btn-sm" :disabled="v3Copying" @click="copyV3FromHq">
+          {{ v3Copying ? '复制中…' : '从总部复制' }}
         </button>
         <button class="btn btn-sm btn-primary" :disabled="v3Saving" @click="saveV3Config">
           {{ v3Saving ? '保存中…' : '保存 APIv3 配置' }}
         </button>
       </div>
 
+      <div v-if="v3Info" class="info-line" style="margin-top: 10px">{{ v3Info }}</div>
       <div v-if="v3Error" class="pay-error">{{ v3Error }}</div>
       <div v-else-if="v3Form.selfCheck && !v3Form.selfCheck.ok" class="pay-error">
         自检未通过：{{ v3Form.selfCheck.message }}
+      </div>
+      <div v-else-if="v3CheckResult" class="info-line" style="margin-top: 8px">
+        {{ v3CheckResult.campusName }}自检：{{ v3CheckResult.message }}
       </div>
 
       <div class="field-row" style="margin-top: 14px">
@@ -1094,8 +1108,9 @@ const savePaymentConfig = async () => {
   }
 }
 
-// ===== 微信支付 APIv3：字段与 PayConfigService.view / save 严格对应（14 项，密钥只写不读） =====
+// ===== 微信支付 APIv3：字段与 PayConfigService.view / save 严格对应（14 项，按校区独立保存） =====
 const emptyV3 = () => ({
+  campusId: 0, configured: false, campusName: '',
   enabled: false, appId: '', mchId: '', serialNo: '', privateKey: '', apiV3Key: '', platformCert: '',
   notifyUrl: '', refundNotifyUrl: '', h5Domain: '', brandName: '',
   reconcileEnabled: true, reconcileCron: '0 0 10 * * ?', offlineEnabled: true, mockEnabled: false,
@@ -1104,16 +1119,23 @@ const emptyV3 = () => ({
   platformCertFromEnv: false, mockAvailable: false, ready: false, selfCheck: { ok: true, message: '' }
 })
 const v3Form = reactive(emptyV3())
+const v3CampusId = ref(0)
 const v3Loading = ref(false)
 const v3Saving = ref(false)
+const v3Checking = ref(false)
+const v3Copying = ref(false)
 const v3Loaded = ref(false)
 const v3Error = ref('')
+const v3Info = ref('')
+const v3CheckResult = ref(null)
 
 const loadV3Config = async () => {
   v3Loading.value = true
   v3Error.value = ''
+  v3Info.value = ''
+  v3CheckResult.value = null
   try {
-    applyV3Config(await paymentAdminApi.getV3Config())
+    applyV3Config(await paymentAdminApi.getV3Config(v3CampusId.value))
   } catch (e) {
     v3Error.value = e.message || 'APIv3 配置读取失败'
   } finally {
@@ -1123,6 +1145,9 @@ const loadV3Config = async () => {
 
 const applyV3Config = (data) => {
   Object.assign(v3Form, emptyV3(), {
+    campusId: data?.campusId ?? v3CampusId.value,
+    configured: data?.configured !== false,
+    campusName: data?.campusName || '',
     enabled: Boolean(data?.enabled),
     appId: data?.appId || '',
     mchId: data?.mchId || '',
@@ -1149,6 +1174,8 @@ const applyV3Config = (data) => {
     ready: Boolean(data?.ready),
     selfCheck: data?.selfCheck || { ok: true, message: '' }
   })
+  v3Info.value = data?.tip || (v3CampusId.value !== 0 && data?.configured === false
+    ? '该校区尚未配置商户号，在线支付默认关闭；可点「从总部复制」后再改为本校区的商户号。' : '')
   v3Loaded.value = true
 }
 
@@ -1157,6 +1184,7 @@ const saveV3Config = async () => {
   v3Error.value = ''
   try {
     const view = await paymentAdminApi.saveV3Config({
+      campusId: v3CampusId.value,
       enabled: Boolean(v3Form.enabled),
       appId: v3Form.appId || '',
       mchId: v3Form.mchId || '',
@@ -1178,13 +1206,45 @@ const saveV3Config = async () => {
     if (view?.selfCheck && !view.selfCheck.ok) {
       notify('自检未通过：' + view.selfCheck.message)
     } else {
-      notify('APIv3 配置已保存')
+      notify(`${v3Form.campusName || '当前校区'}配置已保存`)
     }
   } catch (e) {
     v3Error.value = e.message || 'APIv3 配置保存失败'
     notify(v3Error.value)
   } finally {
     v3Saving.value = false
+  }
+}
+
+// 逐校区自检：不保存，只检查当前选中校区
+const checkV3Config = async () => {
+  v3Checking.value = true
+  v3Error.value = ''
+  try {
+    v3CheckResult.value = await paymentAdminApi.selfCheckV3Config(v3CampusId.value)
+    notify(`${v3CheckResult.value.campusName}自检：${v3CheckResult.value.ok ? '通过' : '未通过'}`)
+  } catch (e) {
+    v3Error.value = e.message || '自检失败'
+  } finally {
+    v3Checking.value = false
+  }
+}
+
+// 从总部复制 14 项参数到当前校区（密钥只复制密文，不回显）
+const copyV3FromHq = async () => {
+  if (!v3CampusId.value) return
+  if (!window.confirm('将从总部复制商户号、密钥与回调地址到当前校区，覆盖本校区已保存的值？')) return
+  v3Copying.value = true
+  v3Error.value = ''
+  try {
+    const view = await paymentAdminApi.copyV3FromHq(v3CampusId.value)
+    applyV3Config(view)
+    v3Info.value = '已从总部复制配置，请核对商户号是否为本校区独立商户号后再启用'
+    notify('已从总部复制配置')
+  } catch (e) {
+    v3Error.value = e.message || '复制总部配置失败'
+  } finally {
+    v3Copying.value = false
   }
 }
 

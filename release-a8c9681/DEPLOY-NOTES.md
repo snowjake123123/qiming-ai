@@ -1,16 +1,16 @@
-# 本轮发布说明：微信支付 APIv3 / 日结对账 + 消息触达 + UI 复查修复
+# 本轮发布说明：校区级多商户收款 + 微信支付 APIv3 / 日结对账 + 消息触达 + UI 复查修复
 
 ## 1. 提交与基线
 
 | 项 | 值 |
 |---|---|
 | 分支 | `feature/edu-payment-messaging-2026-12` |
-| 目标 commit | `a8c9681` fix(contract): 作废原因校验下放控制器以兼容 JSON body；改期备注替换全部座位片段 |
-| 上一目标 commit | `83fcf31` fix(contract): 作废接口兼容 query/form 与 JSON 调用，商城改期同步备注座位 |
+| 本轮目标 commit | `COMMIT_SHA` feat(pay): 支付配置改校区级多商户，下单/回调/退款/对账按校区分账 |
+| 上一目标 commit | `a8c9681` fix(contract): 作废原因校验下放控制器以兼容 JSON body；改期备注替换全部座位片段 |
+| 更早目标 commit | `83fcf31` fix(contract): 作废接口兼容 query/form 与 JSON 调用，商城改期同步备注座位 |
 | 更早目标 commit | `ecbc80a` fix(ui): UI 复查 8 项（已在 bundle 内） |
 | 基线 commit | `c75ab4e` fix(scope): 修复 P0/P1 评审问题（上一轮交付） |
-| PR | #3（base `master`），远端分支头 `a8c9681`（其前为 `c76dc87` 工作区同步提交，仅 `ui-evidence/` 截图，无源码差异） |
-| 交付物 | `qiming-ai-full-ecbc80a.bundle`（完整历史，20MB，截至 `afb9f2a`）+ `0002-reg01-p3.patch`（`afb9f2a → 83fcf31`）+ `0003-reg01b-p3.patch`（`83fcf31 → a8c9681`），均可 `git am` |
+| PR | #3 已合入 `master`（`9981016`）；本轮改动仍在同一分支，需另开 PR 复验 |
 | 构建 | 后端 `mvn -DskipTests package` 通过；前端 `npm run build` 通过 |
 
 分支内提交（自基线起）：
@@ -78,6 +78,19 @@
 - REG-01b `ContractController.voidPost`：原因校验下放到 Controller——先取 query `reason`，为空时再解析 JSON body，两者都没有或不足 5 字统一抛 `4001 请填写操作原因（不少于 5 个字）`；两种形态均返回 200，审计原因照常写入合同字段与合同事件。
 - P3 `ShopSeatService.replaceSeatText`：正则由「仅末尾锚定」改为匹配全部「座位 xxx」片段，`replaceAll` 替换为新座位。含退款追加文案等第二段座位的历史单，改期后不再残留旧座位号（验证：`座位 A01；改期差额退费申请已提交，座位 A01 待审批` → 两段均变为 `B01`）。
 
+### 校区级多商户收款（COMMIT_SHA）
+
+背景：多校区共用总部商户号收款会被认定为「二清」。本轮把支付配置、支付单、退款与对账全部下沉到校区维度，每个校区独立商户号收款。
+
+- 新增表 `pay_campus_config`（唯一键 `(org_id, campus_id)`，`campus_id = 0` 为总部），承载 14 项 APIv3 参数 + 线下收款 / 本地 mock 开关；私钥与 APIv3 密钥仍只写不读、掩码回显。
+- `PayCampusConfigMigration`（@Order 74）：历史 `org_setting.pay.wechat.*` 原样迁到总部校区（幂等，已有总部记录不覆盖）；其他校区无记录即在线支付关闭；`pay_order` / `pay_refund` / `pay_reconcile_batch` / `pay_reconcile_diff` 增加 `campus_id`、`mch_id`，旧数据回填总部。
+- 下单：按「订单 campus_id → 学员 campus_id → 总部」解析校区，用该校区配置预下单；校区未配置或未启用返回 `400 PAY_DISABLED`（线下收款不受影响）；`pay_order` 落 `campus_id` 与 `mch_id`。
+- 回调：逐个校区配置验签解密，解密后的 `mchid` 必须与该校区配置一致才认领；与支付单 `mch_id` 不一致直接拒绝入账并记差异。
+- 退款：取原支付单所属校区配置；原支付单 `mch_id` 与当前配置不一致时拒绝，禁止跨商户退款；`pay_refund` 落 `campus_id` / `mch_id`。
+- 对账：批次唯一键改为 `(org_id, campus_id, bill_date, bill_type)`，账单按校区商户号分别下载；差异、补单、冲正、关批、CSV 导出均按校区隔离，补单目标订单校区不符直接拒绝；日结任务按校区 cron 分别执行。
+- 配置页：校区下拉切换、逐校区「自检」、一键「从总部复制」；未配置校区显示提示并可单独保存。收银台按订单所属校区显示可用通道。对账页增加校区筛选与校区 / 商户号列，「立即对账」必须选定校区。
+- mock：支持多校区多商户。`/api/pay/mock/notify` 可传 `mchid` 模拟商户号错配；账单注入可指定 `campusId`。
+
 ## 3. 构建与启动
 
 ```bash
@@ -100,12 +113,13 @@ npm ci && npm run build      # 产物在 dist/，由网关或静态服务器托�
 - `--qiming.payment.mock-enabled=true`：仅在本地/测试 profile 生效，生产包即使机构配置误开也无效。
 - `--qiming.msg.mock-enabled=true`：消息模拟发送，不真正调用服务号/短信。
 
-## 4. 迁移清单（到 @Order 73）
+## 4. 迁移清单（到 @Order 74）
 
 启动时自动执行（`ApplicationRunner`），幂等；无 Redis 依赖。升级顺序：先跑后端（自动建表/补列/播种模板）→ 再发布前端静态资源。
 
 | 迁移 | 类型 | 说明 | 回滚 |
 |---|---|---|---|
+| `PayCampusConfigMigration`（@Order 74，本轮新增） | 建表 + 补列 + 数据 | 建 `pay_campus_config`；`pay_order` / `pay_refund` / `pay_reconcile_batch` / `pay_reconcile_diff` 增加 `campus_id`、`mch_id`；批次唯一键改 `(org_id, campus_id, bill_date, bill_type)`；历史 `org_setting.pay.*` 迁到总部校区，旧数据回填 `campus_id=0` | 见第 7 节 |
 | `PayV3SchemaMigration`（@Order 72，本轮新增） | 建表 + 补列 | 建 `pay_order`、`pay_refund`、`pay_reconcile_batch`、`pay_reconcile_diff`；`edu_refund` 增加 `refund_time`、`refund_channel`；建唯一/普通索引（`uk_pay_out_trade_no`、`uk_pay_transaction_id`、`uk_pay_out_refund_no`、`uk_pay_reconcile` 等） | 见第 7 节 DROP 语句 |
 | `MsgSchemaMigration`（@Order 73，本轮新增） | 建表 + 播种 | 建 `msg_template`、`msg_send_log`、`msg_config`、`msg_optout`；播种 12 条内置模板（`org_id=0`，按 code 判重不覆盖机构自定义） | 见第 7 节 DROP 语句 |
 | `ReportScopeSchemaMigration`（@Order 71，已合并） | 数据 | 放开历史上未被人为保存过的 `SALES | order.export = 0`；管理员保存过的不覆盖 | `UPDATE sys_action_perm SET allowed=0 WHERE role='SALES' AND action_code='order.export'` |
@@ -124,25 +138,29 @@ npm ci && npm run build      # 产物在 dist/，由网关或静态服务器托�
 | `APP_SECRET_KEY`（环境变量） | 支付私钥、APIv3 密钥、短信 AccessKeySecret 的 AES-GCM 主密钥；生产必填且不得入库/入仓 |
 | `JWT_SECRET`、`DB_*`、`PUBLIC_BASE_URL` | 沿用既有配置 |
 
-### 5.2 微信支付（环境变量优先，其次机构设置 `org_setting` 的 `pay.wechat.*`）
+### 5.2 微信支付（校区级，落 `pay_campus_config`，唯一键 `(org_id, campus_id)`）
 
-| 环境变量 | 机构设置键 | 说明 |
-|---|---|---|
-| `PAY_WECHAT_APP_ID` | `pay.wechat.appId` | 服务商/直连 AppID |
-| `PAY_WECHAT_MCH_ID` | `pay.wechat.mchId` | 商户号（同一商户号只允许绑定一个机构） |
-| `PAY_WECHAT_SERIAL_NO` | `pay.wechat.serialNo` | 商户证书序列号 |
-| `PAY_WECHAT_PRIVATE_KEY` / `PAY_WECHAT_PRIVATE_KEY_PATH` | `pay.wechat.privateKey`（密文） | 商户 API 私钥 |
-| `PAY_WECHAT_API_V3_KEY` | `pay.wechat.apiV3Key`（密文） | APIv3 密钥 |
-| `PAY_WECHAT_PLATFORM_CERT` | `pay.wechat.platformCert` | 微信支付平台证书（PEM） |
-| `PAY_WECHAT_NOTIFY_URL` | `pay.wechat.notifyUrl` | 支付回调公网地址 |
-| `PAY_WECHAT_REFUND_NOTIFY_URL` | `pay.wechat.refundNotifyUrl` | 退款回调公网地址 |
-| — | `pay.wechat.enabled` | 支付开关 |
-| — | `pay.wechat.h5Domain` / `pay.wechat.brandName` | H5 域名与收银台品牌名 |
-| — | `pay.wechat.reconcile.enabled` / `pay.wechat.reconcile.cron` | 日结对账开关与 cron（默认凌晨） |
-| — | `pay.offline.enabled` | 线下收款开关 |
-| — | `pay.mock.enabled` | 仅本地 profile 生效 |
+每个校区一行，`campus_id = 0` 为总部；`campus_id > 0` 对应 `sys_campus.id`。历史 `org_setting.pay.wechat.*` 由迁移自动搬到总部，其他校区默认未配置（在线支付关闭）。
 
-上线后需在支付设置页确认「已配置」状态（接口只回显掩码），不要在前端日志/浏览器控制台打印密钥。
+| 字段 / 环境变量 | 说明 |
+|---|---|
+| `enabled` | 该校区在线支付开关；关闭或未配置时下单返回 `PAY_DISABLED`，线下收款不受影响 |
+| `app_id` / `mch_id` | 该校区公众号 AppID 与微信商户号；同一商户号只能绑定一个校区 |
+| `serial_no` | 商户证书序列号 |
+| `private_key`（AES-GCM 密文） | 商户 API 私钥，只写不读；仅总部支持 `PAY_WECHAT_PRIVATE_KEY` / `_PATH` 环境变量注入 |
+| `api_v3_key`（AES-GCM 密文） | APIv3 密钥（32 字节），只写不读；仅总部支持 `PAY_WECHAT_API_V3_KEY` 环境变量注入 |
+| `platform_cert` | 微信支付平台证书 / 公钥 PEM，回调验签用 |
+| `notify_url` / `refund_notify_url` | 支付 / 退款回调公网地址（可各校区不同，也可共用同一入口） |
+| `h5_domain` / `brand_name` | H5 授权域名与收银台商户简称 |
+| `reconcile_enabled` / `reconcile_cron` | 该校区自动日结开关与执行时间（默认 `0 0 10 * * ?`） |
+| `offline_enabled` | 线下收款开关（与在线支付独立） |
+| `mock_enabled` | 仅本地 profile 生效的模拟支付开关 |
+
+> 环境变量 `PAY_WECHAT_APP_ID` / `PAY_WECHAT_MCH_ID` / `PAY_WECHAT_SERIAL_NO` / `PAY_WECHAT_NOTIFY_URL` / `PAY_WECHAT_REFUND_NOTIFY_URL` 只对总部（campus_id=0）生效；多校区必须在前端逐校区保存各自的商户参数，避免共用同一把密钥。
+>
+> 页面保存时密钥留空 = 保持原值；「从总部复制」会把总部 14 项参数（含密钥密文）复制到目标校区，复制后请务必改成该校区自己的商户号再启用。
+
+上线后需在「设置 → 微信支付 APIv3」逐校区确认「已配置 / 可下单」状态（接口只回显掩码），不要在前端日志/浏览器控制台打印密钥。
 
 ### 5.3 消息触达（消息中心 → 渠道配置，落 `msg_config.config_json`，密钥加密）
 
@@ -173,10 +191,45 @@ SELECT transaction_id, COUNT(*) c FROM pay_order WHERE transaction_id IS NOT NUL
  GROUP BY transaction_id HAVING c > 1;
 SELECT out_refund_no, COUNT(*) c FROM pay_refund GROUP BY out_refund_no HAVING c > 1;
 
--- 4) 日结对账批次与未处理差异
-SELECT bill_date, bill_type, total_count, local_count, diff_count, status
-  FROM pay_reconcile_batch ORDER BY bill_date DESC LIMIT 7;
-SELECT diff_type, status, COUNT(*) FROM pay_reconcile_diff GROUP BY diff_type, status;
+-- 4) 日结对账批次与未处理差异（按校区）
+SELECT campus_id, bill_date, bill_type, total_count, local_count, diff_count, status
+  FROM pay_reconcile_batch ORDER BY bill_date DESC, campus_id LIMIT 14;
+SELECT campus_id, diff_type, status, COUNT(*) FROM pay_reconcile_diff
+ GROUP BY campus_id, diff_type, status;
+
+-- 4.1) 校区支付配置总览：每个校区是否配置、是否启用、商户号是否重复
+SELECT c.campus_id,
+       CASE WHEN c.campus_id = 0 THEN '总部' ELSE IFNULL(s.name, CONCAT('校区#', c.campus_id)) END AS campus_name,
+       c.enabled, c.reconcile_enabled, c.mch_id,
+       CASE WHEN c.private_key IS NULL OR c.private_key = '' THEN 0 ELSE 1 END AS has_private_key,
+       CASE WHEN c.api_v3_key IS NULL OR c.api_v3_key = '' THEN 0 ELSE 1 END AS has_api_v3_key
+  FROM pay_campus_config c
+  LEFT JOIN sys_campus s ON s.id = c.campus_id
+ WHERE c.org_id = ?  -- 替换为实际机构 id
+ ORDER BY c.campus_id;
+
+-- 4.2) 按校区枚举「在线支付未配置 / 未启用」的校区（上线前必须为空，或确认该校区只走线下）
+--     总部（campus_id=0）没有记录也视为未配置
+SELECT s.id AS campus_id, s.name AS campus_name,
+       CASE WHEN c.id IS NULL THEN '未配置' ELSE '已配置未启用' END AS problem
+  FROM sys_campus s
+  LEFT JOIN pay_campus_config c
+         ON c.org_id = s.org_id AND c.campus_id = s.id
+ WHERE s.org_id = ?  -- 替换为实际机构 id
+   AND s.status = 'ACTIVE'
+   AND (c.id IS NULL OR c.enabled <> '1');
+-- 总部单独检查
+SELECT CASE WHEN COUNT(*) = 0 THEN '总部未配置' ELSE '总部已配置' END AS hq_status
+  FROM pay_campus_config WHERE org_id = ? AND campus_id = 0;
+
+-- 4.3) 同一商户号被多个校区绑定（必须为空，否则会串商户）
+SELECT mch_id, COUNT(*) c, GROUP_CONCAT(campus_id) campuses
+  FROM pay_campus_config WHERE mch_id IS NOT NULL AND mch_id <> ''
+ GROUP BY mch_id HAVING c > 1;
+
+-- 4.4) 支付单 / 退款单校区与商户号分布（核对是否落到正确校区）
+SELECT campus_id, mch_id, status, COUNT(*) FROM pay_order GROUP BY campus_id, mch_id, status;
+SELECT campus_id, mch_id, status, COUNT(*) FROM pay_refund GROUP BY campus_id, mch_id, status;
 
 -- 5) 消息模板：平台内置应 12 条，机构自定义另行统计
 SELECT COUNT(*) AS builtin FROM msg_template WHERE org_id = 0;
@@ -223,6 +276,7 @@ SELECT refund_time, refund_channel FROM edu_refund ORDER BY id DESC LIMIT 5;
 
 ```bash
 # 代码回滚到本轮基线（不推送、不强制推远端）
+git revert --no-edit COMMIT_SHA        # 仅回滚校区级多商户改造（回到机构级单商户）
 git revert --no-edit a8c9681          # 仅回滚作废原因校验下放 / 改期备注全量替换
 git revert --no-edit 83fcf31          # 仅回滚作废接口 / 改期备注修复
 git revert --no-edit ecbc80a          # 仅回滚 UI 修复
@@ -232,14 +286,23 @@ git revert --no-edit e140d3a 0cdd728  # 如需连同消息/支付一起回退
 
 配置级回滚（无需改代码，推荐优先使用）：
 
-- 关闭支付：机构设置 `pay.wechat.enabled=0`、`pay.offline.enabled=1`（线下收款兜底）。
-- 关闭消息：`msg_config.enabled=0`（按渠道），或 `msg_template.enabled=0`（按模板）。
-- 关闭日结：`pay.wechat.reconcile.enabled=0`。
+- 关闭某校区在线支付：`UPDATE pay_campus_config SET enabled='0' WHERE org_id=? AND campus_id=?`（线下收款 `offline_enabled` 不受影响）。
+- 回退到机构级老配置：总部行 `campus_id=0` 保留着迁移来的历史参数，把其他校区 `enabled=0` 即可。
+- 关闭日结：`UPDATE pay_campus_config SET reconcile_enabled='0' WHERE org_id=?`。
 - 动作权限：`security_action_enforce` 切回 `LOG`。
 
 数据回滚（确认不再使用支付/消息功能后人工执行，**会丢数据**）：
 
 ```sql
+DROP TABLE IF EXISTS pay_campus_config;
+ALTER TABLE pay_order DROP COLUMN mch_id, DROP COLUMN campus_id;
+ALTER TABLE pay_refund DROP COLUMN mch_id, DROP COLUMN campus_id;
+ALTER TABLE pay_reconcile_batch DROP COLUMN mch_id, DROP COLUMN campus_id;
+ALTER TABLE pay_reconcile_diff DROP COLUMN mch_id, DROP COLUMN campus_id;
+-- 恢复旧唯一键（如仍需按机构 + 日期 + 类型唯一）
+DROP INDEX uk_pay_reconcile_campus ON pay_reconcile_batch;
+CREATE UNIQUE INDEX uk_pay_reconcile ON pay_reconcile_batch (org_id, bill_date, bill_type);
+
 DROP TABLE IF EXISTS pay_reconcile_diff;
 DROP TABLE IF EXISTS pay_reconcile_batch;
 DROP TABLE IF EXISTS pay_refund;
@@ -272,6 +335,14 @@ DROP TABLE IF EXISTS msg_template;
 | REG-01b 双形态复验 | 通过：JSON body 与 query/form 两种形态均 200 且原因落库；都不带原因均 4001；UI 作废路径不回归 |
 | P3 改期备注座位 | 通过：后台改期后订单备注班期与座位同步为新值（B01 → A01），无旧座位残留 |
 | P3 历史多段座位 | 通过：备注含两段「座位 A01」（含退款追加文案）的历史单改期后两段均为 B01，A01 不残留 |
+| 校区级迁移幂等 | 通过：预置 `org_setting.pay.*` → 启动后生成 `pay_campus_config` 总部行（mchId 1900000000）；再次启动不重复插入，其他校区无记录 |
+| 两校区支付隔离 | 通过：城东 1900000001 / 西城 1900000002 各自下单→mock 回调 SUCCESS；`pay_order` 的 campus_id、mch_id、金额互不串 |
+| 未配置校区 PAY_DISABLED | 通过：北城校区未配置，下单返回 `400 PAY_DISABLED`；线下收款不受影响 |
+| 商户号错配回调 | 通过：用西城 mchid 回调城东支付单，返回 400「回调商户号与支付单商户号不一致，已拒绝」，订单未入账并记差异 |
+| 退款走原商户 | 通过：两校区退款分别落 `pay_refund.campus_id/mch_id`；把西城支付单 mch_id 篡改为城东后执行退款返回 400「禁止跨商户退款」 |
+| 对账分校统计 | 通过：两校区各生成独立批次（mchid 不同）；给西城注入长款后重跑，差异只出现在西城；用城东订单给西城差异补单返回 400「不属于该校区」；城东可关批、西城因未处理差异拒绝关批 |
+| 课时 / 金额隔离 | 通过：两校区订单金额分别 1000 / 800，退款 200 / 100 后学员课时包按各自学员独立，未跨学员串账；座位表无跨校区绑定记录 |
+| 前端校区切换 | 通过（真实点击）：设置页校区下拉切换 总部/西城/南城/北城，切换后加载对应商户号；「逐校区自检」返回「模拟模式：格式校验通过」 |
 | 构建 | 后端 `mvn package` 通过；前端 `npm run build` 通过 |
 
 ## 9. 历史交付物

@@ -92,14 +92,23 @@ public class PayRefundService {
         if (existing != null && STATUS_PROCESSING.equals(existing.getStatus())) {
             return view(existing);
         }
-        PayConfigService.PayConfig cfg = payConfigService.config(plan.order().getOrgId());
+        PayConfigService.PayConfig cfg = payConfigService.config(plan.order().getOrgId(),
+                plan.payOrder().getCampusId());
         if (!cfg.ready() && !cfg.mockEnabled()) {
-            throw new BizException(400, "PAY_DISABLED 在线退款未开通，请走线下退款登记");
+            throw new BizException(400, "PAY_DISABLED 该校区在线退款未开通，请走线下退款登记");
+        }
+        // 退款必须用原支付单所属商户配置，禁止跨商户退款
+        if (plan.payOrder().getMchId() != null && !plan.payOrder().getMchId().isBlank()
+                && !plan.payOrder().getMchId().equals(cfg.mchId())) {
+            throw new BizException(400, "禁止跨商户退款：原支付商户号与当前校区商户配置不一致");
         }
         PayRefund payRefund = existing;
         if (payRefund == null) {
             payRefund = new PayRefund();
             payRefund.setOrgId(plan.order().getOrgId());
+            payRefund.setCampusId(plan.payOrder().getCampusId());
+            payRefund.setMchId(plan.payOrder().getMchId() == null || plan.payOrder().getMchId().isBlank()
+                    ? cfg.mchId() : plan.payOrder().getMchId());
             payRefund.setRefundId(refundId);
             payRefund.setPayOrderId(plan.payOrder().getId());
             payRefund.setOutRefundNo(nextOutRefundNo());
@@ -197,6 +206,15 @@ public class PayRefundService {
         if (payRefund == null) {
             log.error("refund notify unknown out_refund_no={}", outRefundNo);
             return;
+        }
+        // 回调商户号必须与该退款单原商户一致
+        String mchId = json.path("mchid").asText("");
+        if (!mchId.isBlank() && payRefund.getMchId() != null && !payRefund.getMchId().isBlank()
+                && !mchId.equals(payRefund.getMchId())) {
+            throw new BizException(400, "退款回调商户号与退款单原商户不一致，已拒绝");
+        }
+        if (!mchId.isBlank() && cfg.mchId() != null && !cfg.mchId().isBlank() && !mchId.equals(cfg.mchId())) {
+            throw new BizException(400, "退款回调商户号与校区配置不一致，已拒绝");
         }
         if (STATUS_SUCCESS.equals(payRefund.getStatus())) {
             return;
@@ -376,7 +394,8 @@ public class PayRefundService {
                     .set(PayRefund::getUpdatedAt, LocalDateTime.now()));
             if (rows > 0) {
                 count++;
-                payAlertService.recordDiff(payRefund.getOrgId(), "ONE_SIDE", payRefund.getOutRefundNo(),
+                payAlertService.recordDiff(payRefund.getOrgId(), payRefund.getCampusId(), payRefund.getMchId(),
+                        "ONE_SIDE", payRefund.getOutRefundNo(),
                         payRefund.getRefundIdWx(), null, EnrollmentService.nz(payRefund.getAmount()), null,
                         "退款超 24 小时未收到回调，已标记 ABNORMAL，请核实微信退款状态");
             }
@@ -406,6 +425,8 @@ public class PayRefundService {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", payRefund.getId());
         view.put("refundId", payRefund.getRefundId());
+        view.put("campusId", payRefund.getCampusId());
+        view.put("mchId", payRefund.getMchId());
         view.put("payOrderId", payRefund.getPayOrderId());
         view.put("outRefundNo", payRefund.getOutRefundNo());
         view.put("refundIdWx", payRefund.getRefundIdWx());

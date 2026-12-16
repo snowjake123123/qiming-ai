@@ -93,27 +93,36 @@ public class PayNotifyController {
     }
 
     /**
-     * 多机构：逐个尝试验签解密，第一个通过的就是当前回调所属机构。
-     * 全部失败返回 401 并写安全日志（W6）。
+     * 多校区多商户：逐个校区配置尝试验签解密，解密后的 mchid 必须与该校区配置一致才认领。
+     * 验签都不通过返回 401；能解密但 mchid 不属于任何校区配置返回 400（直接拒绝）。
      */
     private Matched verify(String timestamp, String nonce, String signature, String serial, String body) {
-        for (Long orgId : payConfigService.enabledOrgIds()) {
-            PayConfigService.PayConfig cfg = payConfigService.config(orgId);
+        boolean decryptedButMchMismatch = false;
+        for (PayConfigService.PayConfig cfg : payConfigService.enabledCampusConfigs()) {
             if (!cfg.ready() && !cfg.mockEnabled()) {
                 continue;
             }
             try {
                 WechatPayV3Client.NotifyPayload payload = client.verifyAndDecrypt(cfg, timestamp, nonce,
                         signature, serial, body);
+                String mchId = payload.json().path("mchid").asText("");
+                if (!mchId.isBlank() && cfg.mchId() != null && !mchId.equals(cfg.mchId())) {
+                    // 证书 / 密钥可能来自「从总部复制」，以解密后的 mchid 为准继续找
+                    decryptedButMchMismatch = true;
+                    continue;
+                }
                 return new Matched(cfg, payload);
             } catch (WechatPayV3Client.PayApiException e) {
-                if (e.getCode().startsWith("SIGN")) {
-                    // 不是这家机构的回调，继续尝试下一家
+                if (e.getCode().startsWith("SIGN") || "PLATFORM_CERT_MISSING".equals(e.getCode())) {
+                    // 不是这家校区的回调，继续尝试下一家
                     continue;
                 }
                 // 非签名类错误（证书缺失 / 解密失败）直接抛出，避免误吞
                 throw e;
             }
+        }
+        if (decryptedButMchMismatch) {
+            throw new BizException(400, "回调商户号与任何校区配置不一致，已拒绝");
         }
         log.warn("wechat notify signature rejected: timestamp={} serial={}", timestamp, serial);
         throw new WechatPayV3Client.PayApiException("SIGN_INVALID", "回调验签失败，业务状态未变更");

@@ -18,6 +18,10 @@ public class PayRefund {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 退款使用的校区；必须与原支付单一致 */
+    private Long campusId;
+    /** 原支付单的商户号，禁止跨商户退款 */
+    private String mchId;
     /** edu_refund.id */
     private Long refundId;
     private Long payOrderId;

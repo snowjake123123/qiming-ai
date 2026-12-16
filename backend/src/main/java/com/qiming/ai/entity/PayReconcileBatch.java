@@ -18,6 +18,10 @@ public class PayReconcileBatch {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 对账校区；0 = 总部，批次按校区独立下载 / 关批 */
+    private Long campusId;
+    /** 该校区商户号 */
+    private String mchId;
     private LocalDate billDate;
     /** ALL / SUCCESS / REFUND */
     private String billType;

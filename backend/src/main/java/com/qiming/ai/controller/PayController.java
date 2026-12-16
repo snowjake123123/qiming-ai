@@ -43,46 +43,83 @@ public class PayController {
     private final ScopeService scopeService;
     private final EduOrderMapper orderMapper;
     private final StudentMapper studentMapper;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
     public record PrepayRequest(Long orderId, String channel, String scene, String openid) {
     }
 
-    public record MockPayRequest(String outTradeNo, BigDecimal amount) {
+    public record MockPayRequest(String outTradeNo, BigDecimal amount, String mchid) {
     }
 
     public record MockRefundRequest(String outRefundNo, Boolean success, String reason) {
     }
 
     /**
-     * 支付配置：仅校长 / 平台管理员可维护
+     * 支付配置：仅校长 / 平台管理员可维护。campusId 不传时取请求头校区，再回退总部。
      */
     @GetMapping("/config")
-    public Result<Map<String, Object>> config() {
+    public Result<Map<String, Object>> config(@org.springframework.web.bind.annotation.RequestParam(required = false) Long campusId) {
         requireManager();
-        return Result.ok(payConfigService.view(UserContext.orgId()));
+        return Result.ok(payConfigService.view(UserContext.orgId(), resolveCampus(campusId)));
     }
 
     @PutMapping("/config")
     public Result<Map<String, Object>> saveConfig(@RequestBody Map<String, Object> body) {
         requireManager();
-        return Result.ok(payConfigService.save(UserContext.orgId(), body));
+        Long campusId = body == null || body.get("campusId") == null
+                ? resolveCampus(null) : Long.parseLong(String.valueOf(body.get("campusId")));
+        return Result.ok(payConfigService.save(UserContext.orgId(), campusId, body));
+    }
+
+    /**
+     * 逐校区自检：不保存配置，只检查该校区当前是否可以下单 / 退款
+     */
+    @PostMapping("/config/self-check")
+    public Result<Map<String, Object>> selfCheckConfig(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long campusId) {
+        requireManager();
+        return Result.ok(payConfigService.selfCheckCampus(UserContext.orgId(), resolveCampus(campusId)));
+    }
+
+    /**
+     * 从总部复制配置到指定校区（密钥按密文复制，不回显）
+     */
+    @PostMapping("/config/copy-hq")
+    public Result<Map<String, Object>> copyFromHq(@RequestBody(required = false) Map<String, Object> body) {
+        requireManager();
+        Long campusId = body == null || body.get("campusId") == null
+                ? resolveCampus(null) : Long.parseLong(String.valueOf(body.get("campusId")));
+        return Result.ok(payConfigService.copyFromHq(UserContext.orgId(), campusId));
     }
 
     /**
      * 刷新平台证书（运维按钮）：下载微信最新平台证书并解密保存
      */
     @PostMapping("/config/refresh-cert")
-    public Result<Map<String, Object>> refreshCert() {
+    public Result<Map<String, Object>> refreshCert(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long campusId) {
         requireManager();
-        return Result.ok(payConfigService.refreshPlatformCert(UserContext.orgId()));
+        return Result.ok(payConfigService.refreshPlatformCert(UserContext.orgId(), resolveCampus(campusId)));
     }
 
     /**
-     * 可选支付方式：前端据此隐藏未配置的在线支付入口（W1）
+     * 可选支付方式：前端据此隐藏未配置的在线支付入口（W1）。
+     * 传 orderId 按订单所属校区判断；否则按 campusId / 请求头校区；都没有则取已启用校区并集。
      */
     @GetMapping("/channels")
-    public Result<Map<String, Object>> channels() {
-        return Result.ok(payConfigService.channels(UserContext.orgId()));
+    public Result<Map<String, Object>> channels(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long campusId,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long orderId) {
+        if (orderId != null) {
+            EduOrder order = orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
+                    .eq(EduOrder::getId, orderId).eq(EduOrder::getOrgId, UserContext.orgId()).last("limit 1"));
+            if (order != null) {
+                return Result.ok(payConfigService.channels(UserContext.orgId(),
+                        payOrderService.resolveCampusId(UserContext.orgId(), order)));
+            }
+        }
+        Long resolved = campusId != null ? campusId : com.qiming.ai.common.CampusContext.get();
+        return Result.ok(payConfigService.channels(UserContext.orgId(), resolved));
     }
 
     /**
@@ -145,7 +182,8 @@ public class PayController {
     }
 
     /**
-     * 模拟支付成功回调（不验签）：用于重复回调 W5、金额不一致 W7 的本地验证
+     * 模拟支付成功回调（不验签）：用于重复回调 W5、金额不一致 W7、商户号错配的本地验证。
+     * 传 mchid 时按该商户号定位校区配置；不传则用支付单自己的校区配置。
      */
     @PostMapping("/mock/notify")
     public Result<Map<String, Object>> mockNotify(@RequestBody MockPayRequest request) {
@@ -153,8 +191,26 @@ public class PayController {
         requireMock();
         PayOrder payOrder = requirePayOrder(request.outTradeNo());
         BigDecimal amount = request.amount() == null ? payOrder.getAmount() : request.amount();
-        payOrderService.handlePaidSuccess(payOrder.getOutTradeNo(), "MOCKTXN" + payOrder.getOutTradeNo(),
-                amount, "{\"source\":\"MOCK_NOTIFY\"}", "MOCK");
+        PayConfigService.PayConfig cfg;
+        if (request.mchid() == null || request.mchid().isBlank()) {
+            cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
+        } else {
+            cfg = payConfigService.findConfigByMchId(request.mchid().trim());
+            if (cfg == null) {
+                throw new BizException(400, "回调商户号未匹配任何校区配置，已拒绝");
+            }
+        }
+        String mchid = request.mchid() == null || request.mchid().isBlank() ? cfg.mchId() : request.mchid().trim();
+        String plain = "{\"out_trade_no\":\"" + payOrder.getOutTradeNo() + "\",\"mchid\":\"" + mchid
+                + "\",\"appid\":\"" + (cfg.appId() == null ? "" : cfg.appId())
+                + "\",\"transaction_id\":\"MOCKTXN" + payOrder.getOutTradeNo()
+                + "\",\"trade_state\":\"SUCCESS\",\"amount\":{\"total\":"
+                + amount.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).longValue() + "}}";
+        try {
+            payOrderService.handleNotify(cfg, plain, objectMapper.readTree(plain));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new BizException(500, "模拟回调报文构造失败");
+        }
         return Result.ok(payOrderService.query(payOrder.getOrgId(), payOrder.getOutTradeNo(), false));
     }
 
@@ -179,7 +235,7 @@ public class PayController {
     }
 
     public record MockBillRequest(String billDate, String outTradeNo, String transactionId,
-                                  BigDecimal amount, Long orderId) {
+                                  BigDecimal amount, Long orderId, Long campusId) {
     }
 
     /** 注入一条「微信侧才有」的账单行，用于复现长款 / 金额不符（仅本地 mock） */
@@ -197,7 +253,8 @@ public class PayController {
         } catch (Exception e) {
             throw new BizException(400, "账单日期格式应为 yyyy-MM-dd");
         }
-        payReconcileService.injectMockBillRow(UserContext.orgId(), date,
+        payReconcileService.injectMockBillRow(UserContext.orgId(),
+                request.campusId() == null ? resolveCampus(null) : request.campusId(), date,
                 new com.qiming.ai.service.PayReconcileService.BillRow(request.outTradeNo().trim(),
                         request.transactionId() == null ? "MOCKTXN" + request.outTradeNo().trim()
                                 : request.transactionId(),
@@ -215,9 +272,20 @@ public class PayController {
     }
 
     private void requireMock() {
-        if (!payConfigService.mockEnabled(UserContext.orgId())) {
+        boolean any = payConfigService.enabledCampusConfigs().stream()
+                .anyMatch(cfg -> cfg.mockEnabled() && java.util.Objects.equals(cfg.orgId(), UserContext.orgId()));
+        if (!any) {
             throw new BizException(404, "模拟支付未开启");
         }
+    }
+
+    /** 未显式传校区时：请求头校区 → 总部 */
+    private Long resolveCampus(Long campusId) {
+        if (campusId != null) {
+            return campusId;
+        }
+        Long header = com.qiming.ai.common.CampusContext.get();
+        return header == null ? PayConfigService.HQ_CAMPUS_ID : header;
     }
 
     private PayOrder requirePayOrder(String outTradeNo) {

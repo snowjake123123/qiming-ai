@@ -16,8 +16,12 @@ export const paymentAdminApi = {
   // 密钥字段留空时后端保留原值；如需清空可额外传 clearApiKey / clearPrivateKey / clearPublicKey。
   saveConfig: (payload) => http.put('/payments/config', payload),
 
-  // 微信支付 APIv3（规格 1.2，共 14 项）：私钥 / APIv3 密钥只写不读，返回掩码与 has 标记。
-  // 保存时后端做格式 + 连通性自检，不通过会强制关闭入口并回传 selfCheck。
-  getV3Config: () => http.get('/pay/config'),
-  saveV3Config: (payload) => http.put('/pay/config', payload)
+  // 微信支付 APIv3（规格 1.2，共 14 项，按校区独立保存）：密钥只写不读，返回掩码与 has 标记。
+  // campusId = 0 为总部；保存时后端做格式 + 连通性自检，不通过会强制关闭该校区入口并回传 selfCheck。
+  getV3Config: (campusId) => http.get('/pay/config', { params: { campusId } }),
+  saveV3Config: (payload) => http.put('/pay/config', payload),
+  // 逐校区自检：不保存配置，只回传该校区当前是否可用
+  selfCheckV3Config: (campusId) => http.post('/pay/config/self-check', null, { params: { campusId } }),
+  // 从总部复制 14 项参数到该校区
+  copyV3FromHq: (campusId) => http.post('/pay/config/copy-hq', { campusId })
 }

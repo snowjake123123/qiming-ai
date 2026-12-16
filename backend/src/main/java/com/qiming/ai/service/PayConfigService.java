@@ -1,6 +1,11 @@
 package com.qiming.ai.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.entity.Campus;
+import com.qiming.ai.entity.PayCampusConfig;
+import com.qiming.ai.mapper.CampusMapper;
+import com.qiming.ai.mapper.PayCampusConfigMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
@@ -22,6 +27,7 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -29,12 +35,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 微信支付 APIv3 配置（规格 1.2，共 14 项）。
+ * 校区级微信支付 APIv3 配置（规格 1.2，共 14 项）。
  *
- * <p>私钥与 APIv3 密钥「只写不读」：入库前用 AES-GCM 加密（主密钥来自环境变量
- * {@code APP_SECRET_KEY}），接口只回显掩码与是否已配置；支持环境变量注入并标记
- * 「由环境变量提供」。未配置完整时 {@link #ready} 为 false，下单接口返回 400
- * {@code PAY_DISABLED}，前端隐藏在线支付入口。</p>
+ * <p>每个校区独立一套商户号 / 证书 / 密钥，落在 {@code pay_campus_config}，
+ * 唯一键 {@code (org_id, campus_id)}；{@code campus_id = 0} 为总部配置。
+ * 私钥与 APIv3 密钥「只写不读」：入库前用 AES-GCM 加密（主密钥来自环境变量
+ * {@code APP_SECRET_KEY}），接口只回显掩码与是否已配置。</p>
+ *
+ * <p>该校区没有配置或未启用时 {@link #requireOnlinePay} 返回 400 {@code PAY_DISABLED}，
+ * 线下收款不受影响。环境变量注入只对总部（campus_id=0）生效，避免所有校区共用同一把密钥。</p>
  *
  * <p>本地 h2 profile 可打开 {@code pay.mock.enabled} 走模拟支付；该开关在非本地
  * profile 下恒为 false，生产包即使配置被误改也不会生效。</p>
@@ -44,6 +53,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class PayConfigService {
 
+    /** 历史机构级配置键：仅用于迁移说明，新配置落在 pay_campus_config */
     public static final String KEY_ENABLED = "pay.wechat.enabled";
     public static final String KEY_APP_ID = "pay.wechat.appId";
     public static final String KEY_MCH_ID = "pay.wechat.mchId";
@@ -62,15 +72,19 @@ public class PayConfigService {
     public static final String KEY_MOCK_ENABLED = "pay.mock.enabled";
 
     public static final String DEFAULT_RECONCILE_CRON = "0 0 10 * * ?";
+    /** 总部校区的固定标识 */
+    public static final long HQ_CAMPUS_ID = 0L;
+
     private static final String CIPHER_PREFIX = "ENC1:";
     /** 只在本地 / 测试 profile 使用的开发主密钥，生产必须配 APP_SECRET_KEY */
     private static final String DEV_MASTER_KEY = "qiming-local-pay-dev-master-key";
 
-    private final SettingService settingService;
+    private final PayCampusConfigMapper configMapper;
+    private final CampusMapper campusMapper;
     private final Environment environment;
 
     /** 14 项配置 + 本地模拟开关；密钥字段只存在于服务端内存，不进入任何 view */
-    public record PayConfig(boolean enabled, String appId, String mchId, String serialNo,
+    public record PayConfig(Long orgId, Long campusId, boolean enabled, String appId, String mchId, String serialNo,
                             String privateKey, String apiV3Key, String platformCert,
                             String notifyUrl, String refundNotifyUrl, String h5Domain, String brandName,
                             boolean reconcileEnabled, String reconcileCron, boolean offlineEnabled,
@@ -97,31 +111,44 @@ public class PayConfigService {
 
     // ==================== 读取 ====================
 
+    /** 兼容旧调用：未指定校区时按总部处理 */
     public PayConfig config(Long orgId) {
-        String envPrivateKey = envValue("PAY_WECHAT_PRIVATE_KEY", "PAY_WECHAT_PRIVATE_KEY_PATH");
-        String envApiV3Key = envValue("PAY_WECHAT_API_V3_KEY", null);
-        String envPlatformCert = envValue("PAY_WECHAT_PLATFORM_CERT", "PAY_WECHAT_PLATFORM_CERT_PATH");
-        String rawPrivateKey = notBlank(envPrivateKey) ? envPrivateKey : readSecret(orgId, KEY_PRIVATE_KEY);
-        String rawApiV3Key = notBlank(envApiV3Key) ? envApiV3Key : readSecret(orgId, KEY_API_V3_KEY);
-        String rawPlatformCert = notBlank(envPlatformCert) ? envPlatformCert : get(orgId, KEY_PLATFORM_CERT);
-        boolean secretMissing = (notBlank(getRaw(orgId, KEY_PRIVATE_KEY)) && rawPrivateKey == null)
-                || (notBlank(getRaw(orgId, KEY_API_V3_KEY)) && rawApiV3Key == null);
+        return config(orgId, HQ_CAMPUS_ID);
+    }
+
+    public PayConfig config(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        PayCampusConfig row = row(orgId, cid);
+        // 环境变量只对总部生效：多校区必须各用各的商户密钥
+        boolean envAllowed = cid == HQ_CAMPUS_ID;
+        String envPrivateKey = envAllowed ? envValue("PAY_WECHAT_PRIVATE_KEY", "PAY_WECHAT_PRIVATE_KEY_PATH") : null;
+        String envApiV3Key = envAllowed ? envValue("PAY_WECHAT_API_V3_KEY", null) : null;
+        String envPlatformCert = envAllowed ? envValue("PAY_WECHAT_PLATFORM_CERT", "PAY_WECHAT_PLATFORM_CERT_PATH") : null;
+        String storedPrivateKey = row == null ? "" : row.getPrivateKey();
+        String storedApiV3Key = row == null ? "" : row.getApiV3Key();
+        String rawPrivateKey = notBlank(envPrivateKey) ? envPrivateKey : readSecret(storedPrivateKey);
+        String rawApiV3Key = notBlank(envApiV3Key) ? envApiV3Key : readSecret(storedApiV3Key);
+        String rawPlatformCert = notBlank(envPlatformCert) ? envPlatformCert : value(row == null ? null : row.getPlatformCert());
+        boolean secretMissing = (notBlank(storedPrivateKey) && rawPrivateKey == null)
+                || (notBlank(storedApiV3Key) && rawApiV3Key == null);
         return new PayConfig(
-                boolValue(orgId, KEY_ENABLED, false),
-                blankToNull(envValue("PAY_WECHAT_APP_ID", null), get(orgId, KEY_APP_ID)),
-                blankToNull(envValue("PAY_WECHAT_MCH_ID", null), get(orgId, KEY_MCH_ID)),
-                blankToNull(envValue("PAY_WECHAT_SERIAL_NO", null), get(orgId, KEY_SERIAL_NO)),
+                orgId,
+                cid,
+                boolValue(row == null ? null : row.getEnabled(), false),
+                blankToNull(envAllowed ? envValue("PAY_WECHAT_APP_ID", null) : null, value(row == null ? null : row.getAppId())),
+                blankToNull(envAllowed ? envValue("PAY_WECHAT_MCH_ID", null) : null, value(row == null ? null : row.getMchId())),
+                blankToNull(envAllowed ? envValue("PAY_WECHAT_SERIAL_NO", null) : null, value(row == null ? null : row.getSerialNo())),
                 rawPrivateKey,
                 rawApiV3Key,
                 rawPlatformCert,
-                blankToNull(envValue("PAY_WECHAT_NOTIFY_URL", null), get(orgId, KEY_NOTIFY_URL)),
-                blankToNull(envValue("PAY_WECHAT_REFUND_NOTIFY_URL", null), get(orgId, KEY_REFUND_NOTIFY_URL)),
-                get(orgId, KEY_H5_DOMAIN),
-                get(orgId, KEY_BRAND_NAME),
-                boolValue(orgId, KEY_RECONCILE_ENABLED, true),
-                cronValue(get(orgId, KEY_RECONCILE_CRON)),
-                boolValue(orgId, KEY_OFFLINE_ENABLED, true),
-                localProfile() && boolValue(orgId, KEY_MOCK_ENABLED, false),
+                blankToNull(envAllowed ? envValue("PAY_WECHAT_NOTIFY_URL", null) : null, value(row == null ? null : row.getNotifyUrl())),
+                blankToNull(envAllowed ? envValue("PAY_WECHAT_REFUND_NOTIFY_URL", null) : null, value(row == null ? null : row.getRefundNotifyUrl())),
+                value(row == null ? null : row.getH5Domain()),
+                value(row == null ? null : row.getBrandName()),
+                boolValue(row == null ? null : row.getReconcileEnabled(), true),
+                cronValue(value(row == null ? null : row.getReconcileCron())),
+                boolValue(row == null ? null : row.getOfflineEnabled(), true),
+                localProfile() && boolValue(row == null ? null : row.getMockEnabled(), false),
                 notBlank(envPrivateKey),
                 notBlank(envApiV3Key),
                 notBlank(envPlatformCert),
@@ -133,8 +160,17 @@ public class PayConfigService {
      * 页面保存时留空表示「保持原值」，需要清空传 clearPrivateKey / clearApiV3Key。
      */
     public Map<String, Object> view(Long orgId) {
-        PayConfig cfg = config(orgId);
+        return view(orgId, HQ_CAMPUS_ID);
+    }
+
+    public Map<String, Object> view(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        PayCampusConfig row = row(orgId, cid);
+        PayConfig cfg = config(orgId, cid);
         Map<String, Object> view = new LinkedHashMap<>();
+        view.put("campusId", cid);
+        view.put("campusName", campusLabel(orgId, cid));
+        view.put("configured", row != null);
         view.put("enabled", cfg.enabled());
         view.put("ready", cfg.ready());
         view.put("appId", cfg.appId());
@@ -161,42 +197,92 @@ public class PayConfigService {
         view.put("secretKeyMissing", cfg.secretKeyMissing());
         // 读取配置只做格式自检，不发起外网请求；完整连通性检查在保存时执行
         view.put("selfCheck", formatCheck(cfg));
+        if (row == null) {
+            view.put("tip", "该校区尚未配置商户号，在线支付已关闭；线下收款不受影响");
+        }
         return view;
     }
 
     /**
      * 前端可选支付方式：只下发能不能用，不含任何密钥。
-     * mock 打开时微信渠道也算可用（本地联调）。
+     * 传 campusId 按该校区判断；不传则取所有已启用校区的并集（商城列表页用）。
      */
     public Map<String, Object> channels(Long orgId) {
-        PayConfig cfg = config(orgId);
-        boolean wechat = cfg.wechatReady();
+        return channels(orgId, null);
+    }
+
+    public Map<String, Object> channels(Long orgId, Long campusId) {
+        boolean wechat;
+        boolean h5;
+        boolean offline;
+        boolean mock;
+        String brandName;
+        if (campusId != null) {
+            PayConfig cfg = config(orgId, campusId);
+            wechat = cfg.wechatReady();
+            h5 = wechat && notBlank(cfg.h5Domain());
+            offline = cfg.offlineEnabled();
+            mock = cfg.mockEnabled();
+            brandName = cfg.brandName();
+        } else {
+            List<PayCampusConfig> rows = enabledRows(orgId);
+            wechat = false;
+            h5 = false;
+            offline = false;
+            mock = false;
+            brandName = "";
+            for (PayCampusConfig row : rows) {
+                PayConfig cfg = config(orgId, row.getCampusId());
+                wechat = wechat || cfg.wechatReady();
+                h5 = h5 || (cfg.wechatReady() && notBlank(cfg.h5Domain()));
+                offline = offline || cfg.offlineEnabled();
+                mock = mock || cfg.mockEnabled();
+                if (!notBlank(brandName)) {
+                    brandName = cfg.brandName();
+                }
+            }
+            if (rows.isEmpty()) {
+                // 还没配置任何校区时按总部默认值展示（线下收款默认开启）
+                PayConfig cfg = config(orgId, HQ_CAMPUS_ID);
+                wechat = cfg.wechatReady();
+                h5 = wechat && notBlank(cfg.h5Domain());
+                offline = cfg.offlineEnabled();
+                mock = cfg.mockEnabled();
+                brandName = cfg.brandName();
+            }
+        }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("wechat", wechat);
         view.put("wechatJsapi", wechat);
-        view.put("wechatH5", wechat && notBlank(cfg.h5Domain()));
+        view.put("wechatH5", h5);
         view.put("wechatNative", wechat);
-        view.put("offline", cfg.offlineEnabled());
-        view.put("mock", cfg.mockEnabled());
-        view.put("brandName", cfg.brandName());
-        view.put("brandNameText", notBlank(cfg.brandName()) ? cfg.brandName() : "校区收费");
-        view.put("disabledTip", wechat ? null : "在线支付未开通，请联系校区");
+        view.put("offline", offline);
+        view.put("mock", mock);
+        view.put("brandName", brandName);
+        view.put("brandNameText", notBlank(brandName) ? brandName : "校区收费");
+        view.put("disabledTip", wechat ? null : "该校区在线支付未开通，请联系校区");
         // 兼容旧前端（商城按 wechat / alipay 两个布尔值渲染）
         view.put("alipay", false);
         return view;
     }
 
     /**
-     * 支付是否可用：未配置 → PAY_DISABLED；配置了但自检不过 → PAID_MISCONFIGURED。
+     * 支付是否可用：该校区未配置 → PAY_DISABLED；配置了但自检不过 → PAY_MISCONFIGURED。
      * 由下单入口调用，保证「入口在、点了 500」不会出现。
      */
     public void requireOnlinePay(Long orgId) {
-        PayConfig cfg = config(orgId);
+        requireOnlinePay(orgId, HQ_CAMPUS_ID);
+    }
+
+    public void requireOnlinePay(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        PayConfig cfg = config(orgId, cid);
+        String label = campusLabel(orgId, cid);
         if (!cfg.enabled()) {
-            throw new BizException(400, "PAY_DISABLED 在线支付未开通，请联系校区");
+            throw new BizException(400, "PAY_DISABLED " + label + "在线支付未开通，请联系校区");
         }
         if (!cfg.ready()) {
-            throw new BizException(400, "PAY_DISABLED 在线支付未配置完整，请联系校区");
+            throw new BizException(400, "PAY_DISABLED " + label + "在线支付未配置完整，请联系校区");
         }
         CheckResult check = formatCheck(cfg);
         if (!check.ok()) {
@@ -205,43 +291,68 @@ public class PayConfigService {
     }
 
     public boolean onlineReady(Long orgId) {
-        return config(orgId).wechatReady();
+        return onlineReady(orgId, HQ_CAMPUS_ID);
+    }
+
+    public boolean onlineReady(Long orgId, Long campusId) {
+        return config(orgId, campusId).wechatReady();
     }
 
     public boolean mockEnabled(Long orgId) {
-        return config(orgId).mockEnabled();
+        return mockEnabled(orgId, HQ_CAMPUS_ID);
+    }
+
+    public boolean mockEnabled(Long orgId, Long campusId) {
+        return config(orgId, campusId).mockEnabled();
     }
 
     public boolean offlineEnabled(Long orgId) {
-        return config(orgId).offlineEnabled();
+        return offlineEnabled(orgId, HQ_CAMPUS_ID);
+    }
+
+    public boolean offlineEnabled(Long orgId, Long campusId) {
+        return config(orgId, campusId).offlineEnabled();
     }
 
     public boolean reconcileEnabled(Long orgId) {
-        return config(orgId).reconcileEnabled();
+        return reconcileEnabled(orgId, HQ_CAMPUS_ID);
+    }
+
+    public boolean reconcileEnabled(Long orgId, Long campusId) {
+        return config(orgId, campusId).reconcileEnabled();
     }
 
     /**
      * 根据回调里的 mchid 找机构：未知单回调也要能落到某个机构的对账差异里
      */
     public Long findOrgByMchId(String mchId) {
+        PayCampusConfig row = rowByMchId(mchId);
+        return row == null ? null : row.getOrgId();
+    }
+
+    /** 根据 mchid 定位校区配置；找不到返回 null（回调直接拒绝） */
+    public PayConfig findConfigByMchId(String mchId) {
+        PayCampusConfig row = rowByMchId(mchId);
+        return row == null ? null : config(row.getOrgId(), row.getCampusId());
+    }
+
+    private PayCampusConfig rowByMchId(String mchId) {
         if (!notBlank(mchId)) {
             return null;
         }
         try {
-            List<Map<String, Object>> rows = jdbcQuery(
-                    "SELECT org_id FROM org_setting WHERE setting_key = ? AND setting_value = ? LIMIT 1",
-                    KEY_MCH_ID, mchId);
-            if (!rows.isEmpty() && rows.get(0).get("org_id") != null) {
-                return Long.parseLong(String.valueOf(rows.get(0).get("org_id")));
-            }
+            return configMapper.selectOne(new LambdaQueryWrapper<PayCampusConfig>()
+                    .eq(PayCampusConfig::getMchId, mchId.trim())
+                    .eq(PayCampusConfig::getEnabled, "1")
+                    .orderByAsc(PayCampusConfig::getId).last("limit 1"));
         } catch (Exception e) {
-            log.debug("find org by mchId failed: {}", e.getMessage());
+            log.debug("find campus config by mchId failed: {}", e.getMessage());
+            return null;
         }
-        return null;
     }
 
     /**
-     * 判断当前时间是否命中机构配置的日结 cron（只支持「分 时 日 月 周」中的分与时字段，
+     * 判断当前时间是否命中配置的日结 cron（只支持「分 时 日 月 周」中的分与时字段，
      * 数值 / * / 步长三种写法），供每分钟跑一次的日结任务使用。
      */
     public boolean cronDue(PayConfig cfg, java.time.LocalDateTime now) {
@@ -275,101 +386,219 @@ public class PayConfigService {
         return field.trim().equals(String.valueOf(value));
     }
 
-    /** 供对账 / 主动查单需要的 org 列表：只返回启用了自动日结的机构 */    public List<Long> reconcileOrgIds() {
-        try {
-            return jdbcQuery("SELECT DISTINCT org_id FROM org_setting WHERE setting_key = ? AND setting_value <> '0'",
-                    KEY_RECONCILE_ENABLED).stream()
-                    .map(row -> Long.parseLong(String.valueOf(row.get("org_id"))))
-                    .toList();
-        } catch (Exception e) {
-            return List.of();
+    /** 供日结 / 回调使用：所有已启用校区的配置（每校区一套商户号） */
+    public List<PayConfig> enabledCampusConfigs() {
+        List<PayConfig> list = new ArrayList<>();
+        for (PayCampusConfig row : configMapper.selectList(new LambdaQueryWrapper<PayCampusConfig>()
+                .eq(PayCampusConfig::getEnabled, "1")
+                .orderByAsc(PayCampusConfig::getId))) {
+            list.add(config(row.getOrgId(), row.getCampusId()));
         }
+        return list;
     }
 
-    /**
-     * 所有启用支付的机构：回调无法预先知道属于哪个机构，只能逐个尝试验签解密
-     */
-    public List<Long> enabledOrgIds() {
-        try {
-            return jdbcQuery("SELECT DISTINCT org_id FROM org_setting WHERE setting_key = ? AND setting_value = '1'",
-                    KEY_ENABLED).stream()
-                    .map(row -> Long.parseLong(String.valueOf(row.get("org_id"))))
-                    .distinct().toList();
-        } catch (Exception e) {
-            log.debug("enabled pay orgs query failed: {}", e.getMessage());
-            return List.of();
+    /** 供日结任务：启用了自动对账的校区 */
+    public List<PayConfig> reconcileCampusConfigs() {
+        List<PayConfig> list = new ArrayList<>();
+        for (PayCampusConfig row : configMapper.selectList(new LambdaQueryWrapper<PayCampusConfig>()
+                .eq(PayCampusConfig::getEnabled, "1")
+                .eq(PayCampusConfig::getReconcileEnabled, "1")
+                .orderByAsc(PayCampusConfig::getId))) {
+            list.add(config(row.getOrgId(), row.getCampusId()));
         }
+        return list;
+    }
+
+    /** 某机构所有已启用校区 */
+    public List<PayCampusConfig> enabledRows(Long orgId) {
+        return configMapper.selectList(new LambdaQueryWrapper<PayCampusConfig>()
+                .eq(PayCampusConfig::getOrgId, orgId)
+                .eq(PayCampusConfig::getEnabled, "1")
+                .orderByAsc(PayCampusConfig::getCampusId));
+    }
+
+    /** 校区展示名：0 → 总部，其它查 sys_campus，查不到回退 id */
+    public String campusLabel(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        if (cid == HQ_CAMPUS_ID) {
+            return "总部";
+        }
+        try {
+            Campus campus = campusMapper.selectById(cid);
+            if (campus != null && campus.getName() != null && !campus.getName().isBlank()) {
+                return campus.getName();
+            }
+        } catch (Exception e) {
+            log.debug("campus label lookup failed: {}", e.getMessage());
+        }
+        return "校区#" + cid;
     }
 
     // ==================== 保存与自检 ====================
 
     /** 运维按钮：刷新微信支付平台证书 */
     public Map<String, Object> refreshPlatformCert(Long orgId) {
-        PayConfig cfg = config(orgId);
+        return refreshPlatformCert(orgId, HQ_CAMPUS_ID);
+    }
+
+    public Map<String, Object> refreshPlatformCert(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        PayConfig cfg = config(orgId, cid);
         if (!cfg.enabled()) {
-            throw new BizException(400, "请先启用并保存微信支付配置");
+            throw new BizException(400, "请先启用并保存该校区微信支付配置");
         }
         Map<String, Object> view = new LinkedHashMap<>();
+        view.put("campusId", cid);
+        view.put("campusName", campusLabel(orgId, cid));
         if (cfg.mockEnabled()) {
             view.put("refreshed", false);
             view.put("message", "模拟模式无需刷新平台证书");
             return view;
         }
         String pem = client.fetchPlatformCertificate(cfg);
-        put(orgId, KEY_PLATFORM_CERT, pem);
+        PayCampusConfig row = requireRow(orgId, cid);
+        row.setPlatformCert(pem);
+        row.setUpdatedAt(java.time.LocalDateTime.now());
+        configMapper.updateById(row);
         view.put("refreshed", true);
         view.put("message", "平台证书已更新");
-        view.put("selfCheck", formatCheck(config(orgId)));
+        view.put("selfCheck", formatCheck(config(orgId, cid)));
+        return view;
+    }
+
+    /** 保存配置（默认总部） */
+    public Map<String, Object> save(Long orgId, Map<String, Object> body) {
+        Long campusId = body == null || body.get("campusId") == null
+                ? HQ_CAMPUS_ID : parseCampus(body.get("campusId"));
+        return save(orgId, campusId, body);
+    }
+
+    /**
+     * 保存某校区配置。密钥留空 = 保持原值；clearXxx=true = 清空。
+     * 保存时做格式自检：私钥必须能解析、APIv3 密钥必须 32 字节，不通过则强制关闭入口并回传原因（W2）。
+     */
+    public Map<String, Object> save(Long orgId, Long campusId, Map<String, Object> body) {
+        if (body == null) {
+            throw new BizException("请填写支付配置");
+        }
+        Long cid = normalizeCampus(campusId);
+        PayCampusConfig row = row(orgId, cid);
+        boolean created = row == null;
+        if (created) {
+            row = new PayCampusConfig();
+            row.setOrgId(orgId);
+            row.setCampusId(cid);
+            row.setCreatedAt(java.time.LocalDateTime.now());
+        }
+        boolean enabled = bool(body.get("enabled"));
+        row.setEnabled(enabled ? "1" : "0");
+        row.setAppId(str(body.get("appId")));
+        row.setMchId(str(body.get("mchId")));
+        row.setSerialNo(str(body.get("serialNo")));
+        row.setNotifyUrl(str(body.get("notifyUrl")));
+        row.setRefundNotifyUrl(str(body.get("refundNotifyUrl")));
+        row.setH5Domain(str(body.get("h5Domain")));
+        row.setBrandName(str(body.get("brandName")));
+        row.setReconcileEnabled(boolOrKeep(body.get("reconcileEnabled"), row.getReconcileEnabled(), true) ? "1" : "0");
+        row.setReconcileCron(cronValue(str(body.get("reconcileCron"))));
+        row.setOfflineEnabled(boolOrKeep(body.get("offlineEnabled"), row.getOfflineEnabled(), true) ? "1" : "0");
+        if (localProfile() && body.containsKey("mockEnabled")) {
+            row.setMockEnabled(bool(body.get("mockEnabled")) ? "1" : "0");
+        } else if (created) {
+            row.setMockEnabled("0");
+        }
+        if (bool(body.get("clearPrivateKey"))) {
+            row.setPrivateKey("");
+        } else if (notBlank(str(body.get("privateKey")))) {
+            row.setPrivateKey(encrypt(str(body.get("privateKey")).trim()));
+        } else if (created) {
+            row.setPrivateKey("");
+        }
+        if (bool(body.get("clearApiV3Key"))) {
+            row.setApiV3Key("");
+        } else if (notBlank(str(body.get("apiV3Key")))) {
+            row.setApiV3Key(encrypt(str(body.get("apiV3Key")).trim()));
+        } else if (created) {
+            row.setApiV3Key("");
+        }
+        String cert = str(body.get("platformCert"));
+        if (bool(body.get("clearPlatformCert"))) {
+            row.setPlatformCert("");
+        } else if (notBlank(cert)) {
+            row.setPlatformCert(cert.trim());
+        } else if (created) {
+            row.setPlatformCert("");
+        }
+        row.setUpdatedAt(java.time.LocalDateTime.now());
+        if (created) {
+            configMapper.insert(row);
+        } else {
+            configMapper.updateById(row);
+        }
+        PayConfig cfg = config(orgId, cid);
+        CheckResult check = selfCheck(cfg);
+        if (enabled && !check.ok()) {
+            // 自检失败：配置已保存但入口强制关闭，避免「配置错了还能点支付」
+            row.setEnabled("0");
+            row.setUpdatedAt(java.time.LocalDateTime.now());
+            configMapper.updateById(row);
+            log.warn("pay config self-check failed org={} campus={}: {}", orgId, cid, check.message());
+        }
+        Map<String, Object> view = view(orgId, cid);
+        view.put("selfCheck", check);
         return view;
     }
 
     /**
-     * 保存配置。密钥留空 = 保持原值；clearXxx=true = 清空。
-     * 保存时做格式自检：私钥必须能解析、APIv3 密钥必须 32 字节，不通过则强制关闭入口并回传原因（W2）。
+     * 从总部复制配置到当前校区（密钥连同密文一起复制，不在页面回显）。
+     * 总部未配置时拒绝；复制后同样跑一次自检，不通过则强制关闭入口。
      */
-    public Map<String, Object> save(Long orgId, Map<String, Object> body) {
-        if (body == null) {
-            throw new BizException("请填写支付配置");
+    public Map<String, Object> copyFromHq(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        if (cid == HQ_CAMPUS_ID) {
+            throw new BizException(400, "总部配置无需复制");
         }
-        boolean enabled = bool(body.get("enabled"));
-        put(orgId, KEY_ENABLED, enabled ? "1" : "0");
-        put(orgId, KEY_APP_ID, str(body.get("appId")));
-        put(orgId, KEY_MCH_ID, str(body.get("mchId")));
-        put(orgId, KEY_SERIAL_NO, str(body.get("serialNo")));
-        put(orgId, KEY_NOTIFY_URL, str(body.get("notifyUrl")));
-        put(orgId, KEY_REFUND_NOTIFY_URL, str(body.get("refundNotifyUrl")));
-        put(orgId, KEY_H5_DOMAIN, str(body.get("h5Domain")));
-        put(orgId, KEY_BRAND_NAME, str(body.get("brandName")));
-        putIfPresent(orgId, KEY_RECONCILE_ENABLED, body.get("reconcileEnabled"), true);
-        put(orgId, KEY_RECONCILE_CRON, cronValue(str(body.get("reconcileCron"))));
-        putIfPresent(orgId, KEY_OFFLINE_ENABLED, body.get("offlineEnabled"), true);
-        if (localProfile() && body.containsKey("mockEnabled")) {
-            put(orgId, KEY_MOCK_ENABLED, bool(body.get("mockEnabled")) ? "1" : "0");
+        PayCampusConfig hq = row(orgId, HQ_CAMPUS_ID);
+        if (hq == null) {
+            throw new BizException(400, "总部尚未配置支付参数，无法复制");
         }
-        if (bool(body.get("clearPrivateKey"))) {
-            put(orgId, KEY_PRIVATE_KEY, "");
-        } else if (notBlank(str(body.get("privateKey")))) {
-            put(orgId, KEY_PRIVATE_KEY, encrypt(orgId, str(body.get("privateKey")).trim()));
+        PayCampusConfig row = row(orgId, cid);
+        boolean created = row == null;
+        if (created) {
+            row = new PayCampusConfig();
+            row.setOrgId(orgId);
+            row.setCampusId(cid);
+            row.setCreatedAt(java.time.LocalDateTime.now());
         }
-        if (bool(body.get("clearApiV3Key"))) {
-            put(orgId, KEY_API_V3_KEY, "");
-        } else if (notBlank(str(body.get("apiV3Key")))) {
-            put(orgId, KEY_API_V3_KEY, encrypt(orgId, str(body.get("apiV3Key")).trim()));
+        row.setEnabled(hq.getEnabled());
+        row.setAppId(hq.getAppId());
+        row.setMchId(hq.getMchId());
+        row.setSerialNo(hq.getSerialNo());
+        row.setPrivateKey(hq.getPrivateKey());
+        row.setApiV3Key(hq.getApiV3Key());
+        row.setPlatformCert(hq.getPlatformCert());
+        row.setNotifyUrl(hq.getNotifyUrl());
+        row.setRefundNotifyUrl(hq.getRefundNotifyUrl());
+        row.setH5Domain(hq.getH5Domain());
+        row.setBrandName(hq.getBrandName());
+        row.setReconcileEnabled(hq.getReconcileEnabled());
+        row.setReconcileCron(hq.getReconcileCron());
+        row.setOfflineEnabled(hq.getOfflineEnabled());
+        row.setMockEnabled(hq.getMockEnabled());
+        row.setUpdatedAt(java.time.LocalDateTime.now());
+        if (created) {
+            configMapper.insert(row);
+        } else {
+            configMapper.updateById(row);
         }
-        String cert = str(body.get("platformCert"));
-        if (bool(body.get("clearPlatformCert"))) {
-            put(orgId, KEY_PLATFORM_CERT, "");
-        } else if (notBlank(cert)) {
-            put(orgId, KEY_PLATFORM_CERT, cert.trim());
-        }
-        PayConfig cfg = config(orgId);
+        PayConfig cfg = config(orgId, cid);
         CheckResult check = selfCheck(cfg);
-        if (enabled && !check.ok()) {
-            // 自检失败：配置已保存但入口强制关闭，避免「配置错了还能点支付」
-            put(orgId, KEY_ENABLED, "0");
-            log.warn("pay config self-check failed org={}: {}", orgId, check.message());
+        if (cfg.enabled() && !check.ok()) {
+            row.setEnabled("0");
+            configMapper.updateById(row);
         }
-        Map<String, Object> view = view(orgId);
+        Map<String, Object> view = view(orgId, cid);
+        view.put("copiedFromHq", true);
         view.put("selfCheck", check);
         return view;
     }
@@ -387,6 +616,22 @@ public class PayConfigService {
             return format;
         }
         return client.selfCheck(cfg, parsePrivateKey(cfg.privateKey()));
+    }
+
+    /** 逐校区自检按钮：不保存、不修改配置，只回传该校区当前是否可用 */
+    public Map<String, Object> selfCheckCampus(Long orgId, Long campusId) {
+        Long cid = normalizeCampus(campusId);
+        PayConfig cfg = config(orgId, cid);
+        CheckResult result = selfCheck(cfg);
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("campusId", cid);
+        view.put("campusName", campusLabel(orgId, cid));
+        view.put("configured", row(orgId, cid) != null);
+        view.put("enabled", cfg.enabled());
+        view.put("ready", cfg.ready());
+        view.put("ok", result.ok());
+        view.put("message", result.message());
+        return view;
     }
 
     /**
@@ -424,8 +669,7 @@ public class PayConfigService {
     /**
      * 读取密文：未加密的历史明文原样返回（迁移兼容），解密失败返回 null 并告警
      */
-    private String readSecret(Long orgId, String key) {
-        String raw = getRaw(orgId, key);
+    private String readSecret(String raw) {
         if (!notBlank(raw)) {
             return "";
         }
@@ -443,12 +687,12 @@ public class PayConfigService {
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(master, "AES"), new GCMParameterSpec(128, iv));
             return new String(cipher.doFinal(Arrays.copyOfRange(all, 12, all.length)), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            log.warn("pay secret decrypt failed org={} key={}", orgId, key);
+            log.warn("pay secret decrypt failed");
             return null;
         }
     }
 
-    private String encrypt(Long orgId, String plain) {
+    private String encrypt(String plain) {
         byte[] master = masterKey();
         if (master == null) {
             throw new BizException(400, "服务端未配置 APP_SECRET_KEY，暂不能保存支付密钥");
@@ -527,6 +771,39 @@ public class PayConfigService {
 
     // ==================== 小工具 ====================
 
+    private PayCampusConfig row(Long orgId, Long campusId) {
+        try {
+            return configMapper.selectOne(new LambdaQueryWrapper<PayCampusConfig>()
+                    .eq(PayCampusConfig::getOrgId, orgId)
+                    .eq(PayCampusConfig::getCampusId, normalizeCampus(campusId))
+                    .last("limit 1"));
+        } catch (Exception e) {
+            log.debug("pay campus config lookup failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private PayCampusConfig requireRow(Long orgId, Long campusId) {
+        PayCampusConfig row = row(orgId, campusId);
+        if (row == null) {
+            throw new BizException(400, "该校区尚未保存支付配置");
+        }
+        return row;
+    }
+
+    public static long normalizeCampus(Long campusId) {
+        return campusId == null || campusId < 0 ? HQ_CAMPUS_ID : campusId;
+    }
+
+    private static long parseCampus(Object raw) {
+        try {
+            long value = Long.parseLong(String.valueOf(raw).trim());
+            return value < 0 ? HQ_CAMPUS_ID : value;
+        } catch (Exception e) {
+            return HQ_CAMPUS_ID;
+        }
+    }
+
     private boolean localProfile() {
         return Arrays.stream(environment.getActiveProfiles())
                 .anyMatch(p -> "h2".equalsIgnoreCase(p) || "local".equalsIgnoreCase(p) || "dev".equalsIgnoreCase(p));
@@ -556,36 +833,22 @@ public class PayConfigService {
         return notBlank(primary) ? primary.trim() : (notBlank(fallback) ? fallback.trim() : "");
     }
 
-    private String get(Long orgId, String key) {
-        String value = getRaw(orgId, key);
-        return value == null ? "" : value.trim();
+    private static String value(String raw) {
+        return raw == null ? "" : raw.trim();
     }
 
-    private String getRaw(Long orgId, String key) {
-        return settingService.get(orgId, key);
-    }
-
-    private void put(Long orgId, String key, String value) {
-        settingService.saveValue(orgId, key, value == null ? "" : value);
-    }
-
-    private void putIfPresent(Long orgId, String key, Object raw, boolean fallback) {
-        if (raw == null) {
-            String old = get(orgId, key);
-            if (!notBlank(old)) {
-                put(orgId, key, fallback ? "1" : "0");
-            }
-            return;
-        }
-        put(orgId, key, bool(raw) ? "1" : "0");
-    }
-
-    private boolean boolValue(Long orgId, String key, boolean fallback) {
-        String raw = get(orgId, key);
+    private boolean boolValue(String raw, boolean fallback) {
         if (!notBlank(raw)) {
             return fallback;
         }
         return "1".equals(raw.trim()) || "true".equalsIgnoreCase(raw.trim());
+    }
+
+    private boolean boolOrKeep(Object raw, String current, boolean fallback) {
+        if (raw == null) {
+            return boolValue(current, fallback);
+        }
+        return bool(raw);
     }
 
     private boolean bool(Object raw) {
@@ -627,11 +890,6 @@ public class PayConfigService {
         String tail = secret.replaceAll("[^A-Za-z0-9]", "");
         tail = tail.length() <= 4 ? tail : tail.substring(tail.length() - 4);
         return "****" + tail;
-    }
-
-    /** 只用于「按 mchid 找机构」这类运维查询，避免为一行 SQL 再建 Mapper */
-    private List<Map<String, Object>> jdbcQuery(String sql, Object... args) {
-        return settingService.queryForList(sql, args);
     }
 
     // 自检需要发一次真实请求；这里用 setter 注入避免与客户端形成构造器循环依赖

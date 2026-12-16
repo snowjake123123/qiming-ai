@@ -1430,7 +1430,9 @@ public class ShopService {
             return new PaymentAttempt(null, null);
         }
         String payError = null;
-        if (payOrderService.onlineReady(orgId)) {
+        // 商城下单也按订单所属校区取商户配置，避免家长付款落到总部商户形成二清
+        Long campusId = payOrderService.resolveCampusId(orgId, orderMapper.selectById(orderId));
+        if (payOrderService.onlineReady(orgId, campusId)) {
             try {
                 Map<String, Object> online = asSystem(orgId, () -> payOrderService.prepayForShop(
                         orgId, orderId, clientType, openid, null));
