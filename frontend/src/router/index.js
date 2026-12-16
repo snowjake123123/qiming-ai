@@ -1,7 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 // 移动端路由复用的角色组合：与电脑端同名页面的 roles 保持一致，避免两端口径漂移
-const STAFF_ROLES = ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN']
+// FINANCE 也属于员工端：工作台 / 我的 / 待办是他们唯一可达的落脚页，不能漏
+const STAFF_ROLES = ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN']
 const TEACHING_ROLES = ['BOSS', 'TEACHER', 'PLATFORM_ADMIN']
 const FINANCE_ROLES = ['BOSS', 'PLATFORM_ADMIN']
 
@@ -108,7 +109,7 @@ const routes = [
       { path: 'schedule', component: () => import('../views/mobile/Schedule.vue'), meta: { title: '我的课表', roles: TEACHING_ROLES } },
       { path: 'lesson/:id', component: () => import('../views/mobile/LessonDetail.vue'), meta: { title: '课堂点名', roles: TEACHING_ROLES } },
       { path: 'trials', component: () => import('../views/mobile/Trials.vue'), meta: { title: '试听跟进', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] } },
-      { path: 'reports', component: () => import('../views/mobile/Reports.vue'), meta: { title: '经营报表', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'reports', component: () => import('../views/mobile/Reports.vue'), meta: { title: '经营报表', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       // 移动端月结只读：能看快照、预检与日志，锁定 / 解锁引导到电脑端
       { path: 'month-close', component: () => import('../views/mobile/MobileMonthClose.vue'), meta: { title: '月结快照', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'notices', component: () => import('../views/mobile/Notices.vue'), meta: { title: '提醒中心', roles: TEACHING_ROLES } },
@@ -285,7 +286,12 @@ router.beforeEach((to) => {
   // 移动端回移动工作台：回 /pc/dashboard 会跳到电脑版布局，手机上体验断裂
   if (to.meta.roles && !to.meta.roles.includes(role)) {
     flashDenied('当前账号无权访问该页面，已返回工作台')
-    return { path: to.path.startsWith('/m') ? '/m/home' : '/pc/dashboard' }
+    const home = to.path.startsWith('/m') ? '/m/home' : '/pc/dashboard'
+    // 兜底：角色连工作台都不可达时不再自我重定向（否则白屏），改去「我的」或明确无权限页
+    if (to.path === home) {
+      return { path: to.path.startsWith('/m') ? '/m/more' : '/pc/dashboard' }
+    }
+    return { path: home }
   }
   if (to.path === '/login' && token) {
     if (role === 'PARENT') return { path: '/m/child' }

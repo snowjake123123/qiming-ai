@@ -421,6 +421,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
+        // 锁定月禁止删除：删除后重新生成会改变已锁定月的课酬口径
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "删除课酬");
         if (!List.of(STATUS_DRAFT, STATUS_VOID).contains(record.getStatus())) {
             throw new BizException("只有待提交或已作废的课酬记录可以删除，已确认 / 已发放请先作废或冲正");
         }
@@ -439,6 +441,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
+        // 任何写操作都先过锁定月校验：金额 / 备注改动同样会改变财务口径
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "修改课酬");
         Map<String, Object> data = body == null ? Map.of() : body;
         if (!List.of(STATUS_DRAFT, STATUS_PENDING_REVIEW).contains(record.getStatus())) {
             boolean amountChanged = data.containsKey("amount")
@@ -522,6 +526,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
+        // 锁定月禁止撤回：撤回会把已锁定月课酬改成 VOID，导致快照与明细不一致
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "撤回课酬");
         if (!STATUS_CONFIRMED.equals(record.getStatus())) {
             throw new BizException(400, "只有已确认的课酬可以撤回作废；已发放请走冲正 + 补发");
         }
