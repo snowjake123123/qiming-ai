@@ -823,9 +823,10 @@ public class ShopSeatService {
                     .set(EduShopSeat::getLockExpireAt, null)
                     .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
         }
-        // 订单备注同步新班期标记与班期名，避免改期后详情仍显示原班期
+        // 订单备注同步新班期标记、班期名与座位号，避免改期后详情仍显示原班期 / 原座位
         String remark = replaceSessionMarker(order.getRemark(), newSessionId);
         remark = replaceSessionName(remark, oldSession.getName(), newSession.getName());
+        remark = replaceSeatText(remark, newSeats.stream().map(EduShopSeat::getSeatNo).toList());
         BigDecimal oldPrice = EnrollmentService.nz(oldSession.getPrice());
         BigDecimal newPrice = EnrollmentService.nz(newSession.getPrice());
         BigDecimal diff = newPrice.subtract(oldPrice);
@@ -1014,6 +1015,26 @@ public class ShopSeatService {
             return matcher.replaceFirst(marker);
         }
         return text.isEmpty() ? marker : text + " " + marker;
+    }
+
+    /** 备注末尾的座位文本「座位 A01、A02」，改期后要换成新座位 */
+    private static final Pattern SEAT_TEXT = Pattern.compile("座位\\s*[A-Za-z0-9、]+\\s*$");
+
+    /**
+     * 改期后备注里的座位号同步为新座位：替换末尾「座位 xxx」；
+     * 历史备注没有座位文本时按报名格式补在末尾。
+     */
+    public static String replaceSeatText(String remark, List<String> seatNos) {
+        String text = remark == null ? "" : remark;
+        if (seatNos == null || seatNos.isEmpty()) {
+            return text;
+        }
+        String seatText = "座位 " + String.join("、", seatNos.stream().sorted().toList());
+        Matcher matcher = SEAT_TEXT.matcher(text);
+        if (matcher.find()) {
+            return text.substring(0, matcher.start()) + seatText;
+        }
+        return text.isEmpty() ? seatText : text + " " + seatText;
     }
 
     private EduShopSession requireSession(Long orgId, Long id) {

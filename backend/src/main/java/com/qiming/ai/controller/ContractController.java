@@ -42,6 +42,7 @@ public class ContractController {
     private final ActionPermissionService actionPermissionService;
     private final EduOrderMapper orderMapper;
     private final EduContractMapper contractMapper;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
     /**
      * 按订单生成合同：已有未签合同会按最新模板刷新，已签的不能重新生成
@@ -187,18 +188,35 @@ public class ContractController {
     }
 
     /**
-     * 作废：保留合同与审计字段，不物理删除
+     * 作废：保留合同与审计字段，不物理删除。
+     * 原因优先取 query（前端动作权限拦截器也读 query 的 reason）；
+     * 兼容历史调用仍以 JSON body 提交 reason 的情况，但不再声明 @RequestBody，
+     * 避免 form-urlencoded / 空 body 被 Spring 当作必须解析的请求体而报错。
      */
     @RequireAction("contract.void")
     @PostMapping("/{id}/void")
     public Result<Map<String, Object>> voidPost(@PathVariable Long id,
                                                 @RequestParam(required = false) String reason,
-                                                @RequestBody(required = false) Map<String, Object> body) {
+                                                HttpServletRequest request) {
         requireContractManager("作废合同");
         requireContractAccess(id);
-        String text = reason != null && !reason.isBlank() ? reason
-                : (body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason")));
+        String text = reason != null && !reason.isBlank() ? reason : jsonReason(request);
         return Result.ok(contractService.voidContract(id, text));
+    }
+
+    /** 历史调用兼容：仅当请求体是 JSON 时尝试读取 reason，读不到按未传处理 */
+    private String jsonReason(HttpServletRequest request) {
+        String contentType = request.getContentType() == null ? "" : request.getContentType().toLowerCase();
+        if (!contentType.contains("application/json")) {
+            return null;
+        }
+        try (java.io.InputStream in = request.getInputStream()) {
+            Map<?, ?> body = objectMapper.readValue(in, Map.class);
+            Object value = body == null ? null : body.get("reason");
+            return value == null ? null : String.valueOf(value);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
