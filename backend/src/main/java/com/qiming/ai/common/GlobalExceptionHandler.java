@@ -37,9 +37,15 @@ public class GlobalExceptionHandler {
                 return HttpStatus.UNAUTHORIZED;
             case 403, 4030, 4031, 4032:
                 return HttpStatus.FORBIDDEN;
+            case 4001:
+                return HttpStatus.BAD_REQUEST;
             case 404:
                 return HttpStatus.NOT_FOUND;
             default:
+                // 4xxx 业务码按客户端错误返回，避免 4001 这类编码被当成 5xx
+                if (code >= 4000 && code < 5000) {
+                    return HttpStatus.BAD_REQUEST;
+                }
                 return code >= 500 ? HttpStatus.INTERNAL_SERVER_ERROR : HttpStatus.BAD_REQUEST;
         }
     }

@@ -1,5 +1,6 @@
 package com.qiming.ai.config;
 
+import com.qiming.ai.common.ActionContext;
 import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.ActionPermissionService;
@@ -23,6 +24,7 @@ public class ActionInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        ActionContext.clear();
         if ("OPTIONS".equalsIgnoreCase(request.getMethod()) || !(handler instanceof HandlerMethod method)) {
             return true;
         }
@@ -33,11 +35,24 @@ public class ActionInterceptor implements HandlerInterceptor {
         if (require == null) {
             return true;
         }
+        ActionContext.set(require.value());
         String reason = request.getParameter("reason");
-        actionPermissionService.check(
-                UserContext.orgId(), UserContext.userId(), UserContext.get().role(), require.value(),
-                reason, null, null, request.getMethod() + " " + request.getRequestURI(), clientIp(request));
+        try {
+            actionPermissionService.requireReason(require.value(), reason);
+            actionPermissionService.check(
+                    UserContext.orgId(), UserContext.userId(), UserContext.get().role(), require.value(),
+                    reason, null, null, request.getMethod() + " " + request.getRequestURI(), clientIp(request));
+        } catch (RuntimeException e) {
+            // preHandle 抛异常时本拦截器的 afterCompletion 不保证执行，这里显式清理
+            ActionContext.clear();
+            throw e;
+        }
         return true;
+    }
+
+    @Override
+    public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
+        ActionContext.clear();
     }
 
     private String clientIp(HttpServletRequest request) {

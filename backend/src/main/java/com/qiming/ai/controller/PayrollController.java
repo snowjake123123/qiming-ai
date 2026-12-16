@@ -5,6 +5,7 @@ import com.qiming.ai.common.Result;
 import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.service.PayrollService;
 import com.qiming.ai.service.PermissionService;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +34,7 @@ public class PayrollController {
 
     private final PayrollService payrollService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final PermissionService permissionService;
 
     /**
@@ -178,8 +180,11 @@ public class PayrollController {
     }
 
     private void requireManager() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可查看教师课酬");
+            throw actionPermissionService.legacyDenied("查看教师课酬");
         }
     }
 }

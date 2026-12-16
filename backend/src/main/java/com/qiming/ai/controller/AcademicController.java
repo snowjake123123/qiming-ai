@@ -7,6 +7,7 @@ import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.*;
 import com.qiming.ai.mapper.*;
 import com.qiming.ai.service.ApprovalCenterService;
@@ -60,6 +61,7 @@ public class AcademicController {
     private final ApprovalCenterService approvalCenterService;
     private final com.qiming.ai.service.MakeupService makeupService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final PermissionService permissionService;
     private final TodoService todoService;
     private final com.qiming.ai.mapper.EduGiftRevokeMapper giftRevokeMapper;
@@ -316,8 +318,12 @@ public class AcademicController {
      * 老师与招生顾问只能查看自己范围内的收费数据
      */
     private void requireFinanceRight(String action) {
+        // DENY 模式下动作矩阵放行即通过（矩阵是唯一事实源）；LOG 模式保持旧角色判断
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (scopeService.isTeacher() || scopeService.isSales() || scopeService.isParent()) {
-            throw new BizException(403, "仅校长或平台管理员可" + action);
+            throw actionPermissionService.legacyDenied(action);
         }
     }
 
@@ -2018,8 +2024,11 @@ public class AcademicController {
     }
 
     private void requireManager(String action) {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可" + action);
+            throw actionPermissionService.legacyDenied(action);
         }
     }
 

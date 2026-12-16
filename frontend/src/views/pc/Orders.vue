@@ -597,6 +597,27 @@
       </div>
     </Drawer>
 
+    <Drawer :open="voidOpen" :title="'作废合同 · ' + (voidTarget?.title || '')" @close="voidOpen = false">
+      <div class="stack" v-if="voidTarget">
+        <div class="info-line">
+          作废后合同与审计字段保留，可重新生成合同给家长签署；原因会写入操作日志并参与动作权限校验。
+        </div>
+        <div class="field">
+          <label>作废原因（必填，不少于 5 个字）</label>
+          <textarea v-model.trim="voidReason" class="input" rows="3" maxlength="200"
+                    required aria-required="true" placeholder="如 家长退费、合同信息录入错误"></textarea>
+        </div>
+        <div class="row">
+          <button class="btn" @click="voidOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || (voidReason || '').trim().length < 5"
+                  @click="submitVoid">
+            {{ saving ? '提交中…' : '确认作废' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
     <Drawer :open="formOpen" :title="formTitle" @close="cancelForm">
       <div class="stack">
         <div v-for="f in formFields" :key="f.key" class="field">
@@ -1159,6 +1180,9 @@ const submitContract = async (contract) => {
 
 // 重签：旧版自动 VOID，生成新版 v+1，版本链保留；原因走页面内表单，便于留痕与自动化
 const resignOpen = ref(false)
+const voidOpen = ref(false)
+const voidTarget = ref(null)
+const voidReason = ref('')
 const resignTarget = ref(null)
 const resignForm = reactive({ reason: '合同内容变更' })
 
@@ -1198,8 +1222,8 @@ const openResign = (contract) => {
 }
 
 const submitResign = async () => {
-  if (!resignTarget.value || !resignForm.reason) {
-    notify('请填写重签原因')
+  if (!resignTarget.value || (resignForm.reason || '').trim().length < 5) {
+    notify('请填写重签原因（不少于 5 个字）')
     return
   }
   saving.value = true
@@ -1216,11 +1240,24 @@ const submitResign = async () => {
 }
 
 // 作废合同：退费或重签时使用；作废后可重新生成一份新的待签合同
-const voidContract = async (contract) => {
-  if (!window.confirm(`确定作废「${contract.title}」？作废后可重新生成合同给家长签署`)) return
+// 作废：先用抽屉收集原因（必填 ≥5 字），再走动作权限的 reason 校验
+const voidContract = (contract) => {
+  voidTarget.value = contract
+  voidReason.value = ''
+  voidOpen.value = true
+}
+
+const submitVoid = async () => {
+  if (!voidTarget.value) return
+  const reason = (voidReason.value || '').trim()
+  if (reason.length < 5) {
+    notify('请填写作废原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
-    await contractApi.voidContract(contract.id)
+    await contractApi.voidContract(voidTarget.value.id, reason)
+    voidOpen.value = false
     await loadContracts(detailOrder.value.id)
     notify('合同已作废，可重新生成')
   } catch (e) {

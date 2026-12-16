@@ -10,6 +10,7 @@ import com.qiming.ai.mapper.EduContractMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.service.ContractService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -36,6 +37,7 @@ public class ContractController {
 
     private final ContractService contractService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final EduOrderMapper orderMapper;
     private final EduContractMapper contractMapper;
 
@@ -157,9 +159,12 @@ public class ContractController {
      * 老师与招生顾问即使能看到学员也不能改合同
      */
     private void requireContractManager(String action) {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         String role = scopeService.role() == null ? "" : scopeService.role().toUpperCase();
         if (!java.util.List.of("BOSS", "PLATFORM_ADMIN", "FINANCE").contains(role)) {
-            throw new BizException(403, "仅校长、平台管理员或财务可" + action);
+            throw actionPermissionService.legacyDenied(action);
         }
     }
 

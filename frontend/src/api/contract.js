@@ -12,12 +12,13 @@ export const contractApi = {
   sign: (id, payload) => http.post(`/contracts/${id}/sign`, payload || {}),
   // 提交签署：草稿 → 待签署
   submit: (id) => http.post(`/contracts/${id}/submit`),
-  // 重签：旧版作废 + 新版 v+1，parentContractId 串版本链
-  resign: (id, reason) => http.post(`/contracts/${id}/resign`, { reason }),
-  // 作废：保留合同与审计字段，不物理删除
-  voidContract: (id) => http.post(`/contracts/${id}/void`),
+  // 重签：旧版作废 + 新版 v+1，parentContractId 串版本链；reason 同步放 query 供动作权限校验
+  resign: (id, reason) => http.post(`/contracts/${id}/resign`, { reason }, { params: { reason } }),
+  // 作废：保留合同与审计字段，不物理删除；作废原因必填（动作权限 reason 校验）
+  voidContract: (id, reason) => http.post(`/contracts/${id}/void`, null, { params: { reason } }),
   // 生成补充协议：部分退费 / 转班 / 改课包时主合同不动
-  supplement: (orderId, reason) => http.post('/contracts/supplement', { reason }, { params: { orderId } }),
+  supplement: (orderId, reason) => http.post('/contracts/supplement', { reason },
+    { params: { orderId, reason } }),
   // 物理删除仅草稿可用，其它状态后端返回 403
   deleteDraft: (id) => http.delete(`/contracts/${id}`),
   // 家长端：自己孩子的合同

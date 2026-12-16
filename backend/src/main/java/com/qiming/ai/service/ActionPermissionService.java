@@ -118,6 +118,52 @@ public class ActionPermissionService {
         return MODE_DENY.equalsIgnoreCase(raw == null ? "" : raw.trim()) ? MODE_DENY : MODE_LOG;
     }
 
+    /**
+     * 旧角色判断的收口开关：只有 DENY 模式下、且本次请求的动作已被动作矩阵放行时返回 true。
+     * LOG 模式始终返回 false，保证灰度期维持现有角色判断，不因矩阵配置放开权限。
+     */
+    public boolean passThroughLegacy() {
+        if (!MODE_DENY.equals(enforceMode(com.qiming.ai.common.UserContext.orgId()))) {
+            return false;
+        }
+        String code = com.qiming.ai.common.ActionContext.get();
+        return code != null && allowed(com.qiming.ai.common.UserContext.orgId(),
+                com.qiming.ai.common.UserContext.get().role(), code);
+    }
+
+    /** 旧判断拒绝时的统一文案：带动作名与 4031，便于客服定位 */
+    public BizException legacyDenied(String scene) {
+        String name = actionName(com.qiming.ai.common.ActionContext.get());
+        if (name == null || name.isBlank()) {
+            name = scene;
+        }
+        return new BizException(4031, "你没有「" + name + "」的操作权限，请联系校长在「权限设置」中开通");
+    }
+
+    /** 动作中文名；未知编码返回 null */
+    public String actionName(String code) {
+        ActionCatalog.Action action = ActionCatalog.get(code);
+        return action == null ? null : action.name();
+    }
+
+    /**
+     * 需原因的动作：缺失或少于 5 个字直接 4001（与灰度模式无关，属于业务前置条件）。
+     * 只对已接入前端原因输入的动作用强制名单，其余动作先记录待后续批次。
+     */
+    public void requireReason(String code, String reason) {
+        if (!REASON_ENFORCED.contains(code)) {
+            return;
+        }
+        if (reason == null || reason.trim().length() < 5) {
+            throw new BizException(4001, "请填写操作原因（不少于 5 个字）");
+        }
+    }
+
+    /** 已强制原因的动作用；随批次逐步扩大，避免一次性拦住还没有原因输入的旧页面 */
+    public static final Set<String> REASON_ENFORCED = Set.of(
+            "contract.void", "contract.resign", "payroll.reverse", "gift.revoke", "monthClose.unlock");
+
+
     // ==================== 拦截 ====================
 
     /**

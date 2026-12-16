@@ -216,7 +216,7 @@
     <Drawer :open="dialogOpen" :title="dialogTitle" @close="closeDialog">
       <div class="stack">
         <label v-if="dialog.mode === 'reverse'" class="field">
-          <span>冲正原因</span>
+          <span>冲正原因（必填，不少于 5 个字）</span>
           <textarea v-model.trim="dialog.reason" class="input" rows="3"
                     placeholder="如：课时 / 金额有误"></textarea>
         </label>
@@ -455,7 +455,7 @@ const dialogHint = computed(() => (dialog.mode === 'reverse'
   ? '冲正会生成负数冲正单与待确认补发单，原单保持已发放'
   : `补发单生成在 ${month.value}，需引用其他结算月份`))
 const canSubmitDialog = computed(() => {
-  if (dialog.mode === 'reverse') return !!dialog.reason
+  if (dialog.mode === 'reverse') return (dialog.reason || '').trim().length >= 5
   if (!/^\d{4}-\d{2}$/.test(dialog.sourceMonth)) return false
   if (dialog.sourceMonth === month.value) return false
   return dialog.amount !== '' && Number.isFinite(Number(dialog.amount))

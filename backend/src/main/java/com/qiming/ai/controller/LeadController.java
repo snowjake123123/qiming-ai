@@ -8,6 +8,7 @@ import com.qiming.ai.ai.AiService;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.PageResult;
 import com.qiming.ai.common.RequireAction;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
@@ -60,6 +61,7 @@ public class LeadController {
     private final StudentMapper studentMapper;
     private final EduClassMapper classMapper;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final AiService aiService;
     private final LeadIntentLogMapper intentLogMapper;
     private final LeadClaimLogMapper claimLogMapper;
@@ -457,10 +459,12 @@ public class LeadController {
     /**
      * 校长分配：把公海或他人线索转给指定顾问
      */
+    @RequireAction("lead.assign")
     @PostMapping("/leads/{id}/assign")
     public Result<Map<String, Object>> assign(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可分配线索");
+        if (!actionPermissionService.passThroughLegacy()
+                && !scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw actionPermissionService.legacyDenied("分配线索");
         }
         Lead lead = loadLead(id);
         Long ownerId = body.get("ownerId") == null ? null : Long.valueOf(String.valueOf(body.get("ownerId")));

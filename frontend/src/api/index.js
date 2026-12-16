@@ -292,7 +292,9 @@ export const api = {
   applyGift: (id, payload) => http.post(`/orders/${id}/gift-apply`, payload),
   reviewGift: (id, payload) => http.post(`/orders/${id}/gift-review`, payload),
   // 赠课撤销：发起 / 审批 / 按订单查记录，撤销与退费链路完全独立
-  applyGiftRevoke: (orderId, payload) => http.post(`/orders/${orderId}/gift-revoke-apply`, payload),
+  // reason 同时放 body（业务留痕）与 query（动作权限的需原因校验）
+  applyGiftRevoke: (orderId, payload) => http.post(`/orders/${orderId}/gift-revoke-apply`, payload,
+    { params: { reason: payload?.reason || '' } }),
   giftRevokesOfOrder: (orderId) => http.get(`/orders/${orderId}/gift-revokes`),
   reviewGiftRevoke: (id, payload) => http.post(`/gift-revokes/${id}/review`, payload),
   giftRevokeList: (params) => http.get('/gift-revokes', { params }),
@@ -301,7 +303,8 @@ export const api = {
   monthCloseList: (params) => http.get('/month-close', { params }),
   monthClosePrecheck: (month) => http.get(`/month-close/${month}/precheck`),
   lockMonth: (month, payload) => http.post(`/month-close/${month}/lock`, payload),
-  unlockMonth: (month, payload) => http.post(`/month-close/${month}/unlock`, payload),
+  unlockMonth: (month, payload) => http.post(`/month-close/${month}/unlock`, payload,
+    { params: { reason: payload?.reason || '' } }),
   monthCloseLogs: (month) => http.get(`/month-close/${month}/logs`),
   waiveOrder: (id, payload) => http.post(`/orders/${id}/waive`, payload),
   cancelOrder: (id) => http.post(`/orders/${id}/cancel`),

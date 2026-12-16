@@ -5,7 +5,9 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.Lead;
@@ -43,6 +45,7 @@ public class CampusController {
     private final LeadMapper leadMapper;
     private final SysUserMapper userMapper;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
 
     public record SaveRequest(String name, String address, String phone, Long principalId, String status, Integer sortNo) {
     }
@@ -84,6 +87,7 @@ public class CampusController {
         return Result.ok(result);
     }
 
+    @RequireAction("campus.edit")
     @PostMapping("/campuses")
     public Result<Map<String, Object>> create(@RequestBody SaveRequest request) {
         requireManager();
@@ -114,6 +118,7 @@ public class CampusController {
         return Result.ok(Map.of("id", campus.getId()));
     }
 
+    @RequireAction("campus.edit")
     @PutMapping("/campuses/{id}")
     public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody SaveRequest request) {
         requireManager();
@@ -152,6 +157,7 @@ public class CampusController {
     /**
      * 删除校区：已经有学员 / 班级 / 线索的校区只能停用，避免业务数据失去归属
      */
+    @RequireAction("campus.edit")
     @DeleteMapping("/campuses/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireManager();
@@ -195,8 +201,11 @@ public class CampusController {
     }
 
     private void requireManager() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可维护校区");
+            throw actionPermissionService.legacyDenied("维护校区");
         }
     }
 }

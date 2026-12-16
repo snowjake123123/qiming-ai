@@ -8,6 +8,7 @@ import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.SysUserMapper;
@@ -39,6 +40,7 @@ public class StaffController {
     private final SysUserMapper userMapper;
     private final CampusService campusService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final HandoverService handoverService;
 
     public record StaffRequest(String name, String username, String password, String role, String title,
@@ -385,8 +387,11 @@ public class StaffController {
     }
 
     private void requireManager() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可维护员工");
+            throw actionPermissionService.legacyDenied("维护员工");
         }
     }
 }
