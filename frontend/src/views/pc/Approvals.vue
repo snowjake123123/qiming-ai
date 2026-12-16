@@ -137,6 +137,35 @@
               该学员当天及近期没有课次，通过后可到补课管理手工建单。
             </div>
           </div>
+          <div v-if="reviewTarget.type === 'REFUND' && approveFlag" class="refund-box">
+            <div class="small muted">
+              申请退款 ￥{{ money(refundForm.appliedAmount) }} · 退回 {{ reviewTarget.extra?.lessons || 0 }} 课时；
+              通过前请确认退款方式，默认线下现金。
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>实退金额</label>
+                <input v-model.number="refundForm.amount" type="number" min="0" class="input" />
+              </div>
+              <div class="field">
+                <label>扣回课时</label>
+                <input v-model.number="refundForm.refundLessons" type="number" min="0" class="input" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>退款方式</label>
+                <select v-model="refundForm.refundMethod" class="select">
+                  <option v-for="m in refundMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>退款流水号</label>
+                <input v-model.trim="refundForm.refundNo" class="input"
+                       :placeholder="refundNeedsNo ? '线下非现金方式必填' : '选填，财务凭证号'" />
+              </div>
+            </div>
+          </div>
           <div class="field">
             <label>审批备注</label>
             <textarea
@@ -146,6 +175,7 @@
               placeholder="可填写审批说明，备注会记录到单据上"
             ></textarea>
           </div>
+          <div v-if="reviewError" class="warn-line" role="alert" aria-live="assertive">{{ reviewError }}</div>
         </div>
         <div class="qm-panel-foot">
           <button class="btn" @click="closeReview">取消</button>
@@ -192,7 +222,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import Toast from '../../components/Toast.vue'
@@ -222,6 +252,17 @@ const selectedLessonId = ref(null)
 const bindTarget = ref(null)
 const bindLessonId = ref(null)
 const toast = ref('')
+
+// 退费审批：默认线下现金，与原「退费台账」入口的必填口径保持一致
+const refundMethods = [
+  { value: 'CASH', label: '线下现金' },
+  { value: 'TRANSFER', label: '银行转账（线下）' },
+  { value: 'WECHAT_ONLINE', label: '微信原路退回' }
+]
+const refundForm = reactive({ appliedAmount: 0, amount: 0, refundLessons: 0, refundMethod: 'CASH', refundNo: '' })
+const reviewError = ref('')
+const money = (value) => Number(value || 0).toFixed(2)
+const refundNeedsNo = computed(() => !['CASH', 'WECHAT_ONLINE'].includes(refundForm.refundMethod))
 
 // 请假没绑课次时，审批人需要能看到风险并可以补选课次
 const reviewNeedsLesson = computed(() => {
@@ -285,8 +326,18 @@ const openReview = (row, approve) => {
   reviewTarget.value = row
   approveFlag.value = approve
   reviewRemark.value = ''
+  reviewError.value = ''
   lessonOptions.value = []
   selectedLessonId.value = row.extra && row.extra.lessonId ? row.extra.lessonId : null
+  if (row.type === 'REFUND') {
+    const extra = row.extra || {}
+    refundForm.appliedAmount = Number(extra.amount) || 0
+    refundForm.amount = Number(extra.amount) || 0
+    refundForm.refundLessons = Number(extra.lessons) || 0
+    // 原路退回必须是申请时就选好的；其余情况默认线下现金
+    refundForm.refundMethod = extra.refundMethod === 'WECHAT_ONLINE' ? 'WECHAT_ONLINE' : 'CASH'
+    refundForm.refundNo = extra.refundNo || ''
+  }
   // 未绑定课次的请假：通过前拉一次可补选的课次，方便审批人直接指定
   if (row.type === 'LEAVE' && approve && !selectedLessonId.value) {
     loadLessonOptions(row.id)
@@ -309,6 +360,7 @@ const closeReview = () => {
   reviewTarget.value = null
   reviewRemark.value = ''
   selectedLessonId.value = null
+  reviewError.value = ''
 }
 
 // 已通过但没绑定课次的请假：补选后立即补建补课单
@@ -341,6 +393,27 @@ const submitBind = async () => {
 
 const submitReview = async () => {
   if (!reviewTarget.value) return
+  reviewError.value = ''
+  const isRefundApprove = reviewTarget.value.type === 'REFUND' && approveFlag.value
+  if (isRefundApprove) {
+    // 前端先做必填校验并就地提示，避免请求被后端 400 后只有一句 toast
+    if (!(Number(refundForm.amount) > 0)) {
+      reviewError.value = '请填写实退金额（大于 0）'
+      return
+    }
+    if (Number(refundForm.refundLessons) < 0) {
+      reviewError.value = '扣回课时不能为负'
+      return
+    }
+    if (!refundForm.refundMethod) {
+      reviewError.value = '请选择退款方式'
+      return
+    }
+    if (refundNeedsNo.value && !refundForm.refundNo) {
+      reviewError.value = '该退款方式必须填写退款流水号 / 凭证号'
+      return
+    }
+  }
   submitting.value = true
   try {
     const payload = { approve: approveFlag.value, remark: reviewRemark.value }
@@ -348,11 +421,18 @@ const submitReview = async () => {
     if (reviewTarget.value.type === 'LEAVE' && approveFlag.value && selectedLessonId.value) {
       payload.lessonId = selectedLessonId.value
     }
+    if (isRefundApprove) {
+      payload.amount = Number(refundForm.amount) || 0
+      payload.refundLessons = Number(refundForm.refundLessons) || 0
+      payload.refundMethod = refundForm.refundMethod
+      payload.refundNo = refundForm.refundNo
+    }
     const res = await api.reviewApproval(reviewTarget.value.type, reviewTarget.value.id, payload)
     notify((res && res.notice) || (approveFlag.value ? '已通过' : '已驳回'))
     closeReview()
     await load()
   } catch (e) {
+    reviewError.value = e.message || '审批失败，请重试'
     notify(e.message)
   } finally {
     submitting.value = false
@@ -366,6 +446,7 @@ onMounted(load)
 .filters { gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .review-summary { background: var(--table-hover); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; display: grid; gap: 3px; }
 .bind-box { background: #FFF7E6; border: 1px solid #F0D9A8; border-radius: var(--r-sm); padding: 10px 12px; display: grid; gap: 6px; }
+.refund-box { background: var(--table-hover); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; display: grid; gap: 8px; }
 
 .qm-mask {
   position: fixed;

@@ -431,7 +431,7 @@ public class AcademicController {
      * 老师与招生顾问只能查看自己范围内的收费数据
      */
     private void requireFinanceRight(String action) {
-        // DENY 模式下动作矩阵放行即通过（矩阵是唯一事实源）；LOG 模式保持旧角色判断
+        // LOG 模式只记录不拦截（灰度期以动作日志验证账号误判）；DENY 模式动作矩阵放行即通过
         if (actionPermissionService.passThroughLegacy()) {
             return;
         }
@@ -756,9 +756,14 @@ public class AcademicController {
     @RequireAction("order.cancel")
     @PostMapping("/orders/{id}/cancel")
     public Result<Map<String, Object>> cancelOrder(@PathVariable Long id,
-                                                   @RequestParam(required = false) String reason) {
+                                                   @RequestParam(required = false) String reason,
+                                                   @RequestBody(required = false) Map<String, Object> body) {
         requireManager("取消订单");
         EduOrder order = requireOrderForUpdate(id);
+        // 原因兼容 query 与 JSON body 两种形态，避免只有 body 时被误判为未填写
+        String bodyReason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        String finalReason = bodyReason != null && !bodyReason.isBlank() ? bodyReason : reason;
+        actionPermissionService.requireBodyReason("order.cancel", finalReason);
         Map<String, Object> result = enrollmentService.cancelUnpaidOrder(order, UserContext.userId());
         // 商城班期订单：取消后立即释放锁定的座位，余位马上回到商城
         int released = shopSeatService.releaseByOrder(order.getId(), "后台取消未支付订单");

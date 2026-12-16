@@ -145,11 +145,11 @@ public class ContractController {
         return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
     }
 
-    public record CounterSignRequest(String signerName) {
+    public record CounterSignRequest(String signerName, String reason) {
     }
 
     /**
-     * 校方代签 / 线下签署登记：必须走 contract.sign 动作权限，并在 query 里带 reason
+     * 校方代签 / 线下签署登记：必须走 contract.sign 动作权限，原因支持 query 或 JSON body
      */
     @RequireAction("contract.sign")
     @PostMapping("/{id}/counter-sign")
@@ -158,6 +158,9 @@ public class ContractController {
                                                    HttpServletRequest servletRequest) {
         requireSchoolSide();
         requireContractAccess(id);
+        String reason = request != null && request.reason() != null && !request.reason().isBlank()
+                ? request.reason() : servletRequest.getParameter("reason");
+        actionPermissionService.requireBodyReason("contract.sign", reason);
         String signer = request == null || request.signerName() == null || request.signerName().isBlank()
                 ? UserContext.get().name() : request.signerName().trim();
         return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
@@ -180,10 +183,13 @@ public class ContractController {
     @RequireAction("contract.resign")
     @PostMapping("/{id}/resign")
     public Result<Map<String, Object>> resign(@PathVariable Long id,
-                                              @RequestBody(required = false) Map<String, Object> body) {
+                                              @RequestBody(required = false) Map<String, Object> body,
+                                              HttpServletRequest servletRequest) {
         requireContractManager("重签合同");
         requireContractAccess(id);
-        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        String bodyReason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        String reason = bodyReason != null && !bodyReason.isBlank() ? bodyReason : servletRequest.getParameter("reason");
+        actionPermissionService.requireBodyReason("contract.resign", reason);
         return Result.ok(contractService.resign(id, reason));
     }
 

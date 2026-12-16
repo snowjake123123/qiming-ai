@@ -322,10 +322,23 @@ public class PromotionService {
      * 下单页试算：返回当前金额可用的优惠列表，以及最优优惠与对应应付金额
      */
     public Map<String, Object> preview(Long orgId, Long studentId, BigDecimal amount, LocalDate date) {
+        return preview(orgId, studentId, amount, date, false);
+    }
+
+    /**
+     * 公网商城试算：测试 / 联调用的历史方案不参与展示与自动选优，
+     * 避免家长端被「满 1 减 0.1」这类测试券悄悄减掉应收。
+     */
+    public Map<String, Object> publicPreview(Long orgId, Long studentId, BigDecimal amount, LocalDate date) {
+        return preview(orgId, studentId, amount, date, true);
+    }
+
+    private Map<String, Object> preview(Long orgId, Long studentId, BigDecimal amount, LocalDate date,
+                                        boolean publicOnly) {
         BigDecimal gross = nz(amount).max(BigDecimal.ZERO);
         LocalDate day = date == null ? LocalDate.now() : date;
         List<Map<String, Object>> items = new ArrayList<>();
-        for (EduPromotion promotion : candidates(orgId, day)) {
+        for (EduPromotion promotion : candidates(orgId, day, publicOnly)) {
             BigDecimal discount = calc(gross, promotion);
             if (discount == null) {
                 continue;
@@ -363,10 +376,23 @@ public class PromotionService {
      * 下单 / 收款时校验并计算所选优惠：必须审批通过、在时间窗口内、金额达到门槛
      */
     public Applied resolve(Long orgId, Long promotionId, BigDecimal amount, LocalDate date, Long studentId) {
+        return resolve(orgId, promotionId, amount, date, studentId, false);
+    }
+
+    /** 公网商城校验：测试方案一律不可用，即使有人手工传了 promotionId */
+    public Applied publicResolve(Long orgId, Long promotionId, BigDecimal amount, LocalDate date, Long studentId) {
+        return resolve(orgId, promotionId, amount, date, studentId, true);
+    }
+
+    private Applied resolve(Long orgId, Long promotionId, BigDecimal amount, LocalDate date, Long studentId,
+                            boolean publicOnly) {
         if (promotionId == null) {
             return null;
         }
         EduPromotion promotion = requirePromotion(orgId, promotionId);
+        if (publicOnly && isInternalTest(promotion)) {
+            throw new BizException("该优惠方案仅供内部测试，不能在公网商城使用");
+        }
         String status = viewStatus(promotion, LocalDateTime.now());
         if (!STATUS_APPROVED.equals(status)) {
             throw new BizException("优惠方案「" + promotion.getName() + "」"
@@ -525,13 +551,29 @@ public class PromotionService {
     /**
      * 可用方案：审批通过 + 该日期落在时间窗口内
      */
-    private List<EduPromotion> candidates(Long orgId, LocalDate day) {
+    private List<EduPromotion> candidates(Long orgId, LocalDate day, boolean publicOnly) {
         return promotionMapper.selectList(new LambdaQueryWrapper<EduPromotion>()
                         .eq(EduPromotion::getOrgId, orgId)
                         .eq(EduPromotion::getStatus, STATUS_APPROVED))
                 .stream()
                 .filter(p -> inWindow(p, day))
+                .filter(p -> !publicOnly || !isInternalTest(p))
                 .toList();
+    }
+
+    /** 测试 / 联调方案名称标记：公网商城不展示、不自动套用 */
+    private static final List<String> INTERNAL_NAME_MARKERS = List.of("【测试】", "【闭环】", "【线上回归】");
+
+    static boolean isInternalTest(EduPromotion promotion) {
+        String name = promotion == null || promotion.getName() == null ? "" : promotion.getName().trim();
+        if (name.isEmpty()) {
+            return false;
+        }
+        String lower = name.toLowerCase();
+        if (lower.startsWith("test-") || lower.startsWith("test_") || lower.startsWith("测试-")) {
+            return true;
+        }
+        return INTERNAL_NAME_MARKERS.stream().anyMatch(name::contains);
     }
 
     private boolean inWindow(EduPromotion promotion, LocalDate day) {

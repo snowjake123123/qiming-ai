@@ -129,8 +129,10 @@ public class PayrollController {
      */
     @RequireAction("payroll.pay")
     @PostMapping("/{id}/pay")
-    public Result<Map<String, Object>> pay(@PathVariable Long id) {
+    public Result<Map<String, Object>> pay(@PathVariable Long id,
+                                           @RequestParam(required = false) String reason) {
         requireManager();
+        actionPermissionService.requireBodyReason("payroll.pay", reason);
         return Result.ok(payrollService.pay(UserContext.orgId(), UserContext.userId(), id));
     }
 
@@ -139,10 +141,14 @@ public class PayrollController {
      */
     @RequireAction("payroll.reverse")
     @PostMapping("/{id}/reverse")
-    public Result<Map<String, Object>> reverse(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+    public Result<Map<String, Object>> reverse(@PathVariable Long id,
+                                               @RequestBody(required = false) Map<String, Object> body,
+                                               @RequestParam(required = false) String reason) {
         requireManager();
-        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
-        return Result.ok(payrollService.reverse(UserContext.orgId(), UserContext.userId(), id, reason));
+        String bodyReason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        String finalReason = bodyReason != null && !bodyReason.isBlank() ? bodyReason : reason;
+        actionPermissionService.requireBodyReason("payroll.reverse", finalReason);
+        return Result.ok(payrollService.reverse(UserContext.orgId(), UserContext.userId(), id, finalReason));
     }
 
     /**

@@ -36,9 +36,10 @@ public class ActionInterceptor implements HandlerInterceptor {
             return true;
         }
         ActionContext.set(require.value());
+        // 原因从 query 读出仅用于动作日志；强制校验下放到各 Controller，
+        // 这样 JSON body 里的 reason 同样生效，不会出现「body 传了仍报未填写」
         String reason = request.getParameter("reason");
         try {
-            actionPermissionService.requireReason(require.value(), reason);
             actionPermissionService.check(
                     UserContext.orgId(), UserContext.userId(), UserContext.get().role(), require.value(),
                     reason, null, null, request.getMethod() + " " + request.getRequestURI(), clientIp(request));

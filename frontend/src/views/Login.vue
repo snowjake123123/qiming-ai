@@ -101,7 +101,7 @@ const accounts = [
   { label: '校长', username: 'boss' },
   { label: '招生顾问', username: 'sales' },
   { label: '老师', username: 'teacher' },
-  { label: '平台管理员', username: 'admin', password: 'admin888' },
+  { label: '平台管理员', username: 'admin' },
   { label: '家长端', username: '13900000001', password: '000001', wide: true }
 ]
 

@@ -361,6 +361,7 @@ public class ContractService {
             supplement.setVoidReason("主合同已重签 / 作废，补充协议失效");
             supplement.setUpdatedAt(LocalDateTime.now());
             contractMapper.updateById(supplement);
+            closeSignTodo(supplement.getOrgId(), supplement.getId());
             count++;
         }
         return count;
@@ -447,6 +448,8 @@ public class ContractService {
                 + (reason == null || reason.isBlank() ? "" : "：" + reason), 200));
         old.setUpdatedAt(LocalDateTime.now());
         contractMapper.updateById(old);
+        // 旧版本作废，其「待家长签署」待办同步关闭；新版本提交后再生成新的待办
+        closeSignTodo(old.getOrgId(), old.getId());
         if (TYPE_MAIN.equals(type)) {
             // 主合同重签后，旧补充协议必须失效，不能继续挂在已 VOID 的版本链上
             supersedeSupplements(old.getOrderId(), fresh.getId());
@@ -557,9 +560,25 @@ public class ContractService {
             // 主合同作废，补充协议同时失效
             supersedeSupplements(contract.getOrderId(), contract.getId());
         }
+        // 合同作废后「待家长签署」待办必须关闭，避免运营重复催签已作废合同
+        closeSignTodo(contract.getOrgId(), contract.getId());
         recordEvent(contract, "VOID", fromStatus, STATUS_VOID, voidReason, null,
                 snapshotOf(null, contract, null));
         return view(contractMapper.selectById(contract.getId()), true);
+    }
+
+    /**
+     * 关闭某份合同的「待家长签署」待办：作废 / 重签失效后都不应继续悬挂。
+     * 后台任务或支付回调里可能没有登录上下文，取不到操作人时按系统关闭留空。
+     */
+    private void closeSignTodo(Long orgId, Long contractId) {
+        Long doneBy;
+        try {
+            doneBy = UserContext.userId();
+        } catch (RuntimeException e) {
+            doneBy = null;
+        }
+        todoService.closePendingByRef(orgId, "CONTRACT_SIGN_PENDING", "CONTRACT", contractId, doneBy);
     }
 
     /**
@@ -600,6 +619,7 @@ public class ContractService {
         for (EduContract contract : affected) {
             recordEvent(contract, "VOID", fromStatus.get(contract.getId()), STATUS_VOID, voidReason, null,
                     snapshotOf(null, contract, null));
+            closeSignTodo(orgId, contract.getId());
         }
         return rows;
     }

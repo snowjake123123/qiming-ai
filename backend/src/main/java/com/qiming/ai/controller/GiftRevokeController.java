@@ -7,6 +7,7 @@ import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.mapper.EduOrderMapper;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.service.GiftRevokeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,6 +34,7 @@ public class GiftRevokeController {
     private final GiftRevokeService giftRevokeService;
     private final EduOrderMapper orderMapper;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
 
     public record ApplyRequest(Integer lessons, String reason) {
     }
@@ -46,6 +48,7 @@ public class GiftRevokeController {
                                              @RequestBody(required = false) ApplyRequest request) {
         requireApplyRight(orderId);
         ApplyRequest req = request == null ? new ApplyRequest(null, null) : request;
+        actionPermissionService.requireBodyReason("gift.revoke", req.reason());
         return Result.ok(giftRevokeService.apply(orderId, req.lessons(), req.reason()));
     }
 

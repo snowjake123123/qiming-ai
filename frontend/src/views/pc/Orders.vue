@@ -1193,7 +1193,7 @@ const refundStatusOptions = [
 const reviewOpen = ref(false)
 const reviewTarget = ref(null)
 const reviewForm = reactive({
-  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
+  refundMethod: 'CASH', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
 })
 
 // 退费详情只读：申请金额与审批金额分开看，审批后金额被改过也能追溯原始申请
@@ -2165,7 +2165,7 @@ const openReview = (record) => {
   reviewTarget.value = record
   reviewForm.amount = Number(record.amount) || 0
   reviewForm.refundLessons = Number(record.lessons) || 0
-  reviewForm.refundMethod = record.refundMethod || 'WECHAT'
+  reviewForm.refundMethod = record.refundMethod || 'CASH'
   reviewForm.refundNo = record.refundNo || ''
   reviewForm.reviewRemark = ''
   reviewForm.reason = ''

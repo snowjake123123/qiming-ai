@@ -489,7 +489,7 @@ button.m-row, button.m-card { width: 100%; text-align: left; }
 .progress > i { display: block; height: 100%; border-radius: 4px; background: var(--pine); }
 .warn-line { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); border-radius: var(--r-sm); padding: 10px 13px; font-size: 12.5px; }
 .info-line { background: var(--info-bg); border: 1px solid var(--info-border); color: var(--info-text); border-radius: var(--r-sm); padding: 10px 13px; font-size: 12.5px; }
-.toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%); background: var(--pine-deep); color: var(--on-dark); padding: 9px 18px; border-radius: 999px; font-size: 12.5px; z-index: 90; box-shadow: 0 10px 24px -12px rgba(0, 0, 0, .5); max-width: min(86vw, 860px); text-align: center; line-height: 1.6; }
+.toast { position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%); background: var(--pine-deep); color: var(--on-dark); padding: 9px 18px; border-radius: 999px; font-size: 12.5px; z-index: 4000; box-shadow: 0 10px 24px -12px rgba(0, 0, 0, .5); max-width: min(86vw, 860px); text-align: center; line-height: 1.6; }
 /* 移动布局（含桌面宽度打开 /m 页面）统一把提示放顶部安全区，不遮 tabbar 与吸底操作条 */
 body.m-layout .toast { top: calc(14px + env(safe-area-inset-top)); bottom: auto; }
 

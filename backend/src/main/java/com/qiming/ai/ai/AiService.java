@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.RenewalRisk;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.SubjectProfile;
 import com.qiming.ai.common.UserContext;
@@ -852,16 +853,25 @@ public class AiService {
         long leads = leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, UserContext.orgId()).eq(Lead::getDeleted, 0)
                 .ge(Lead::getCreatedAt, LocalDate.now().atStartOfDay()));
-        List<Renewal> renewals = renewalMapper.selectList(new LambdaQueryWrapper<Renewal>()
-                .eq(Renewal::getOrgId, UserContext.orgId()).ne(Renewal::getStatus, "DONE")
-                .orderByAsc(Renewal::getDueDate).last("limit 3"));
+        // 与工作台指标卡同一口径：非 DONE / 忽略的续费任务，风险等级按学员实时课时与有效期重算
+        List<Renewal> pendingRenewals = renewalMapper.selectList(new LambdaQueryWrapper<Renewal>()
+                .eq(Renewal::getOrgId, UserContext.orgId())
+                .notIn(Renewal::getStatus, List.of("DONE", "IGNORED"))
+                .orderByAsc(Renewal::getDueDate));
+        Map<Long, Student> students = studentMapper.selectList(new LambdaQueryWrapper<Student>()
+                        .eq(Student::getOrgId, UserContext.orgId())).stream()
+                .collect(Collectors.toMap(Student::getId, s -> s, (a, b) -> a));
+        long highRisk = pendingRenewals.stream()
+                .filter(r -> RenewalRisk.isHigh(r, students.get(r.getStudentId())))
+                .count();
+        List<Renewal> topRenewals = pendingRenewals.stream().limit(3).toList();
         long pendingComments = checkinMapper.selectCount(new LambdaQueryWrapper<Checkin>()
                 .eq(Checkin::getOrgId, UserContext.orgId()).eq(Checkin::getCommentStatus, "PENDING"));
         List<Lesson> todayLessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                 .eq(Lesson::getOrgId, UserContext.orgId()).eq(Lesson::getLessonDate, LocalDate.now()));
 
         Map<String, Object> fallback = new LinkedHashMap<>();
-        fallback.put("headline", "今天有 " + leads + " 条新线索、" + renewals.size() + " 个续费风险值得先看");
+        fallback.put("headline", "今天有 " + leads + " 条新线索、" + highRisk + " 个续费高风险值得先看");
         fallback.put("highlights", List.of(
                 "新增线索 " + leads + " 条，建议 10 分钟内首响",
                 "待确认 AI 点评 " + pendingComments + " 条",
@@ -872,9 +882,12 @@ public class AiService {
                 "放学前给高风险续费家长发一条学习回顾"));
 
         String facts = "新增线索 " + leads + " 条；待确认点评 " + pendingComments + " 条；今日课程 "
-                + todayLessons.size() + " 节；续费风险 " + renewals.size() + " 个："
-                + renewals.stream().map(r -> "学员" + r.getStudentId() + " 剩余" + r.getRemainingLessons()
-                + "课时").collect(Collectors.joining("，"));
+                + todayLessons.size() + " 节；续费高风险 " + highRisk + " 个（口径：" + RenewalRisk.definition()
+                + "），待跟进续费任务 " + pendingRenewals.size() + " 个："
+                + topRenewals.stream().map(r -> "学员" + r.getStudentId() + " 剩余"
+                + RenewalRisk.remaining(r, students.get(r.getStudentId())) + "课时 / "
+                + RenewalRisk.daysLeft(r, students.get(r.getStudentId())) + "天")
+                .collect(Collectors.joining("，"));
         AiGateway.AiText ai = gateway.chat("morning_brief",
                 "你是校区校长的助理。只输出 JSON，不要代码块。字段：headline(一句话，30字内)、"
                         + "highlights(字符串数组，3条)、actions(字符串数组，3条)。只能基于依据中的数据。",

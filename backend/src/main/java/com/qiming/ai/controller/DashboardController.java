@@ -2,6 +2,7 @@ package com.qiming.ai.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.ai.AiService;
+import com.qiming.ai.common.RenewalRisk;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
@@ -161,7 +162,8 @@ public class DashboardController {
                     metric("trial", "进入试听", trialArrived, "人", "累计转化池"),
                     // 「待跟进」含已联系：避免校长以为顾问还没联系，点开续费页只有 0 条待处理
                     metric("renewalRisk", "续费风险", highRisk, "个",
-                            "续费跟进中 " + scopedRenewals.size() + "（待处理 " + renewalTodo + " · 已联系 " + renewalContacted + "）"),
+                            "续费高风险（" + RenewalRisk.definition() + "）；续费跟进中 " + scopedRenewals.size()
+                                    + "（待处理 " + renewalTodo + " · 已联系 " + renewalContacted + "）"),
                     metric("checkin", "今日打卡", scopedCheckins.size(), "人", "平均 " + avgScore + " 分"));
         } else {
             metrics = List.of();
@@ -283,29 +285,19 @@ public class DashboardController {
                 && !("NEW".equals(lead.getStage()) && lead.getLastFollowAt() == null);
     }
 
-    /** 续费剩余课时：以学员当前课时账户为准，续费快照只做兜底 */
+    /** 续费剩余课时：以学员当前课时账户为准，续费快照只做兜底（口径见 {@link RenewalRisk}） */
     private int liveRemaining(Renewal r, Student student) {
-        if (student == null) {
-            return r.getRemainingLessons() == null ? 0 : r.getRemainingLessons();
-        }
-        int total = student.getTotalLessons() == null ? 0 : student.getTotalLessons();
-        int used = student.getUsedLessons() == null ? 0 : student.getUsedLessons();
-        return Math.max(0, total - used);
+        return RenewalRisk.remaining(r, student);
     }
 
     /** 续费到期天数：以学员当前有效期为准，避免续费后快照仍是旧值 */
     private long liveDays(Renewal r, Student student) {
-        if (student != null && student.getEnrollEndDate() != null) {
-            return java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), student.getEnrollEndDate());
-        }
-        return r.getDaysLeft() == null ? 0 : r.getDaysLeft();
+        return RenewalRisk.daysLeft(r, student);
     }
 
-    /** 续费风险等级按实时课时与有效期重算，避免快照与学员详情不一致 */
+    /** 续费风险等级按实时课时与有效期重算，与 AI 早报同一口径 */
     private String liveRisk(Renewal r, Student student) {
-        int remaining = liveRemaining(r, student);
-        long days = liveDays(r, student);
-        return days <= 7 || remaining <= 2 ? "HIGH" : (days <= 30 || remaining <= 5 ? "FOCUS" : "NORMAL");
+        return RenewalRisk.level(r, student);
     }
 
     @GetMapping("/mobile-home")

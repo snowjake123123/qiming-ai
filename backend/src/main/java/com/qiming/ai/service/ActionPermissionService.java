@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -151,16 +152,20 @@ public class ActionPermissionService {
     }
 
     /**
-     * 旧角色判断的收口开关：只有 DENY 模式下、且本次请求的动作已被动作矩阵放行时返回 true。
-     * LOG 模式始终返回 false，保证灰度期维持现有角色判断，不因矩阵配置放开权限。
+     * 旧角色判断的收口开关：
+     * <ul>
+     *   <li>LOG 模式恒为 true：灰度期只写动作日志（allowed=false），不得因动作权限返回 4031；</li>
+     *   <li>DENY 模式仅当动作矩阵放行时返回 true，否则由旧角色判断给出 4031。</li>
+     * </ul>
+     * 认证、租户、数据范围与业务状态不经过本方法，仍按各自原有规则拒绝。
      */
     public boolean passThroughLegacy() {
-        if (!MODE_DENY.equals(enforceMode(com.qiming.ai.common.UserContext.orgId()))) {
-            return false;
+        Long orgId = com.qiming.ai.common.UserContext.orgId();
+        if (MODE_LOG.equals(enforceMode(orgId))) {
+            return true;
         }
         String code = com.qiming.ai.common.ActionContext.get();
-        return code != null && allowed(com.qiming.ai.common.UserContext.orgId(),
-                com.qiming.ai.common.UserContext.get().role(), code);
+        return code != null && allowed(orgId, com.qiming.ai.common.UserContext.get().role(), code);
     }
 
     /** 旧判断拒绝时的统一文案：带动作名与 4031，便于客服定位 */
@@ -179,19 +184,10 @@ public class ActionPermissionService {
     }
 
     /**
-     * 需原因的动作：缺失或少于 5 个字直接 4001（与灰度模式无关，属于业务前置条件）。
-     * 只对已接入前端原因输入的动作用强制名单，其余动作先记录待后续批次。
+     * 原因随请求体提交的动作用：在解析 body 后调用，缺失或过短直接 4001。
+     * 原因校验下放到各 Controller，query 与 JSON body 两种形态都能被接受，
+     * 避免拦截器只读 query 导致「body 传了原因仍报未填写」。
      */
-    public void requireReason(String code, String reason) {
-        if (!REASON_ENFORCED.contains(code)) {
-            return;
-        }
-        if (reason == null || reason.trim().length() < 5) {
-            throw new BizException(4001, "请填写操作原因（不少于 5 个字）");
-        }
-    }
-
-    /** 原因随请求体提交的动作用：在解析 body 后调用，缺失或过短直接 4001 */
     public void requireBodyReason(String code, String reason) {
         ActionCatalog.Action action = ActionCatalog.get(code);
         if (action == null || !action.needReason()) {
@@ -222,14 +218,6 @@ public class ActionPermissionService {
             }
         }
     }
-
-    /** 已强制原因的动作用；随批次逐步扩大，避免一次性拦住还没有原因输入的旧页面 */
-    public static final Set<String> REASON_ENFORCED = Set.of(
-            // contract.void 不在此列：它同时兼容 query 与 JSON body 两种原因传递，
-            // 拦截器只能读 query，校验下放到 ContractController.voidPost，两种形态都要 200
-            "contract.resign", "contract.sign", "payroll.reverse", "payroll.pay",
-            "gift.revoke", "monthClose.unlock", "order.cancel", "permission.edit");
-
 
     // ==================== 拦截 ====================
 
@@ -272,9 +260,10 @@ public class ActionPermissionService {
 
     /**
      * 保存单个角色的动作开关；可选同时切换灰度模式。
-     * 兜底校验：校长自身的 {@code permission.edit} / {@code staff.role} 不允许关闭，
-     * 避免把机构锁死成「没人能改权限」。
+     * 兜底校验：校长自身的 {@code permission.edit} / {@code staff.role} 不允许关闭；
+     * 关闭某个动作后若没有任何角色仍拥有（会锁死机构），整批 400 回滚。
      */
+    @Transactional
     public Map<String, Object> save(Long orgId, Long operatorId, Map<String, Object> body) {
         if (body == null) {
             throw new BizException("请提交要保存的动作权限");
@@ -304,7 +293,11 @@ public class ActionPermissionService {
             boolean allow = bool(entry.getValue());
             if ("BOSS".equals(role) && !allow
                     && ("permission.edit".equals(code) || "staff.role".equals(code))) {
-                throw new BizException("至少保留一名校长可修改权限与角色，「改权限配置」与「改角色」不能关闭");
+                throw new BizException(400, "至少保留一名校长可修改权限与角色，「改权限配置」与「改角色」不能关闭");
+            }
+            if (!allow && ANTI_LOCKOUT_CODES.contains(code)) {
+                // 防锁死：关闭最后一个拥有该动作的角色必须明确 400，不能静默保留
+                assertAnotherRoleKeeps(orgId, role, code);
             }
             if (!allow && !action.defaultRoles().contains(role) && !"PLATFORM_ADMIN".equals(role)) {
                 // 基线之外的角色本来就没有该动作，允许保存为 0（显式关闭），只是不会因此获得权限
@@ -343,6 +336,34 @@ public class ActionPermissionService {
     }
 
     // ==================== 内部 ====================
+
+    /** 关闭后可能把机构锁死的动作：至少要保留一个角色仍为开启 */
+    private static final Set<String> ANTI_LOCKOUT_CODES = Set.of("permission.edit", "staff.role");
+
+    /**
+     * 防锁死校验：本次把 {@code role} 的该动作关闭后，若其余角色都不再拥有，
+     * 直接 400 让调用方拿到失败信号，而不是静默保留内置角色。
+     */
+    private void assertAnotherRoleKeeps(Long orgId, String role, String code) {
+        List<String> others = new ArrayList<>(ActionCatalog.CONFIG_ROLES);
+        if (!others.contains("PLATFORM_ADMIN")) {
+            others.add("PLATFORM_ADMIN");
+        }
+        Map<String, Boolean> perms = loadPerms(orgId);
+        for (String other : others) {
+            if (other.equalsIgnoreCase(role)) {
+                continue;
+            }
+            Boolean row = perms.get(key(other, code));
+            boolean enabled = row != null ? row : ADMIN_ROLES.contains(other);
+            if (enabled) {
+                return;
+            }
+        }
+        ActionCatalog.Action action = ActionCatalog.get(code);
+        String name = action == null ? code : action.name();
+        throw new BizException(400, "至少保留一个角色拥有「" + name + "」，否则将无法再修改权限配置");
+    }
 
     private void updatePerm(Long orgId, String role, String code, boolean allow, Long operatorId) {
         int updated = jdbcTemplate.update("UPDATE sys_action_perm SET allowed = ?, updated_by = ?, updated_at = ?"
