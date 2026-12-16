@@ -66,6 +66,7 @@ public class AcademicController {
     private final TodoService todoService;
     private final com.qiming.ai.mapper.EduGiftRevokeMapper giftRevokeMapper;
     private final com.qiming.ai.service.MonthCloseService monthCloseService;
+    private final com.qiming.ai.service.ShopSeatService shopSeatService;
 
     private static final Map<String, String> HOUR_LABELS = Map.of(
             "ENROLL", "报名",
@@ -524,6 +525,8 @@ public class AcademicController {
         paymentMapper.insert(payment);
         if ("PAID".equals(order.getStatus())) {
             activateOrderIfPaid(order);
+            // 商城班期订单：线下收款确认同样触发 座位 SOLD + 自动生成合同
+            shopSeatService.onOrderPaid(order);
         }
         return Result.ok(Map.of("id", order.getId(), "paid", order.getPaid(), "status", order.getStatus()));
     }
@@ -633,7 +636,11 @@ public class AcademicController {
     public Result<Map<String, Object>> cancelOrder(@PathVariable Long id) {
         requireManager("取消订单");
         EduOrder order = requireOrderForUpdate(id);
-        return Result.ok(enrollmentService.cancelUnpaidOrder(order, UserContext.userId()));
+        Map<String, Object> result = enrollmentService.cancelUnpaidOrder(order, UserContext.userId());
+        // 商城班期订单：取消后立即释放锁定的座位，余位马上回到商城
+        int released = shopSeatService.releaseByOrder(order.getId(), "后台取消未支付订单");
+        result.put("releasedSeats", released);
+        return Result.ok(result);
     }
 
     /**

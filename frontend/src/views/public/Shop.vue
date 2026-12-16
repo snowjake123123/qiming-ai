@@ -68,6 +68,40 @@
             <button type="button" class="form-change" @click="clearSelection">更换班级</button>
           </div>
 
+          <div v-if="selected.sessions && selected.sessions.length" class="field">
+            <label>选择班期 <i>*</i></label>
+            <div class="session-list">
+              <button v-for="s in selected.sessions" :key="s.id" class="session-item"
+                      :class="{ on: selected.sessionId === s.id, full: s.remaining <= 0 }"
+                      :disabled="s.remaining <= 0" @click="pickSession(s)">
+                <b>{{ s.name }}</b>
+                <span>{{ formatDate(s.startDate) }} ~ {{ formatDate(s.endDate) }}</span>
+                <em>{{ s.remaining <= 0 ? '已满' : '余 ' + s.remaining + ' 位' }} · 已报 {{ s.sold }}/{{ s.capacity }}</em>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="seatMapVisible && selected.sessionId" class="field">
+            <label>选择座位 <i>*</i><small class="seat-hint">单笔最多 {{ maxPerOrder }} 个 · 锁定 {{ lockMinutes }} 分钟</small></label>
+            <div class="seat-legend">
+              <span><i class="dot free"></i>可选</span>
+              <span><i class="dot locked"></i>锁定中</span>
+              <span><i class="dot sold"></i>已售</span>
+              <span><i class="dot disabled"></i>不可用</span>
+            </div>
+            <div class="seat-grid">
+              <button v-for="seat in seats" :key="seat.seatNo" class="seat-item"
+                      :class="{ on: selected.seatNos.includes(seat.seatNo), sold: seat.status === 'SOLD',
+                                locked: seat.status === 'LOCKED', disabled: seat.status === 'DISABLED' }"
+                      :disabled="seat.status !== 'FREE'" @click="toggleSeat(seat)">
+                {{ seat.seatNo }}
+              </button>
+            </div>
+            <p class="small muted">
+              当前班期余位 {{ currentSession.remaining }} 个；提交后座位为您保留 {{ lockMinutes }} 分钟，超时自动释放
+            </p>
+          </div>
+
           <div class="field">
             <label>孩子姓名 <i>*</i></label>
             <input v-model.trim="form.childName" class="shop-input" maxlength="20" placeholder="请填写孩子姓名" />
@@ -122,10 +156,16 @@
           <b>{{ result.duplicate ? '您已经提交过报名' : (paid ? '支付成功，报名完成' : '报名已提交') }}</b>
           <div class="result-order">
             <div><span>订单号</span><b>{{ result.orderNo }}</b></div>
-            <div><span>课程 / 班级</span><b>{{ result.courseName }} · {{ result.className }}</b></div>
+            <div><span>课程 / 班级</span><b>{{ result.courseName }} · {{ result.className || result.sessionName }}</b></div>
+            <div v-if="result.sessionName"><span>班期</span><b>{{ result.sessionName }}</b></div>
+            <div v-if="result.seats && result.seats.length"><span>座位</span><b>{{ result.seats.join('、') }}</b></div>
             <div><span>应付金额</span><b>{{ '￥' + money(result.payable) }}</b></div>
             <div><span>订单状态</span><b>{{ paid ? '已支付' : result.statusText }}</b></div>
           </div>
+
+          <p v-if="!paid && result.lockExpireAt" class="lock-countdown" :class="{ urgent: lockLeft <= 60 }">
+            座位已锁定，剩余 {{ lockText }}，超时未支付将自动释放
+          </p>
 
           <div v-if="qrImage && !paid" class="result-qr">
             <img :src="qrImage" alt="支付二维码" />
@@ -171,12 +211,34 @@ const h5Url = ref('')
 const formCard = ref(null)
 const selected = reactive({
   classId: null, className: '', courseName: '', courseId: null,
-  price: null, priceText: '', bestPromotionId: null, promotions: []
+  price: null, priceText: '', bestPromotionId: null, promotions: [],
+  sessions: [], sessionId: null, seatNos: []
 })
 const form = reactive({ childName: '', parentName: '', phone: '', promotionId: null })
+const seatInfo = ref({})
+const seats = ref([])
+const nowTs = ref(Date.now())
 let timer = null
+let ticker = null
 
 const money = (value) => Number(value || 0).toFixed(2)
+const formatDate = (value) => (value ? String(value).slice(0, 10) : '')
+
+const maxPerOrder = computed(() => Number(info.value.maxPerOrder || 1))
+const lockMinutes = computed(() => Number(info.value.lockMinutes || 15))
+const seatMapVisible = computed(() => info.value.seatEnabled !== false
+  && seatInfo.value.seatMode === 'SEAT' && seats.value.length > 0)
+const currentSession = computed(() => seatInfo.value || {})
+const lockLeft = computed(() => {
+  const expire = result.value?.lockExpireAt ? new Date(String(result.value.lockExpireAt).replace(' ', 'T')).getTime() : 0
+  return expire ? Math.max(0, Math.floor((expire - nowTs.value) / 1000)) : 0
+})
+const lockText = computed(() => {
+  const left = lockLeft.value
+  const minutes = String(Math.floor(left / 60)).padStart(2, '0')
+  const seconds = String(left % 60).padStart(2, '0')
+  return `${minutes}:${seconds}`
+})
 
 const channels = computed(() => info.value.payChannels || {})
 
@@ -229,15 +291,61 @@ const pick = (course, clazz) => {
   selected.priceText = course.priceText
   selected.bestPromotionId = course.bestPromotionId
   selected.promotions = course.promotions || []
+  selected.sessions = clazz.sessions || []
+  selected.sessionId = null
+  selected.seatNos = []
+  seatInfo.value = {}
+  seats.value = []
   form.promotionId = null
   result.value = null
   paid.value = false
   qrImage.value = ''
   h5Url.value = ''
+  // 有班期的班级默认选第一个还有余位的班期，家长不用多点一步
+  if (selected.sessions.length) {
+    const first = selected.sessions.find((item) => Number(item.remaining) > 0)
+    if (first) pickSession(first)
+  }
   // 选班后表单在首屏外：自动滚到报名表单，避免家长以为点击没反应
   nextTick(() => {
     formCard.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
+}
+
+// 选班期：价格以班期为准，座位重新拉取（座位状态随时可能被别人抢走）
+const pickSession = async (session) => {
+  if (!session || Number(session.remaining) <= 0) return
+  selected.sessionId = session.id
+  selected.seatNos = []
+  if (session.price != null) selected.price = session.price
+  await loadSessionSeats()
+}
+
+const loadSessionSeats = async () => {
+  if (!selected.classId) return
+  try {
+    const data = await shopApi.sessions(orgCode.value, selected.classId)
+    const found = (data?.sessions || []).find((item) => item.id === selected.sessionId)
+    seatInfo.value = found || {}
+    seats.value = found?.seats || []
+  } catch (e) {
+    seatInfo.value = {}
+    seats.value = []
+  }
+}
+
+// 选座：最多 maxPerOrder 个，点已选座位取消
+const toggleSeat = (seat) => {
+  if (seat.status !== 'FREE') return
+  const index = selected.seatNos.indexOf(seat.seatNo)
+  if (index >= 0) {
+    selected.seatNos.splice(index, 1)
+    return
+  }
+  if (selected.seatNos.length >= maxPerOrder.value) {
+    selected.seatNos.splice(0, selected.seatNos.length - maxPerOrder.value + 1)
+  }
+  selected.seatNos.push(seat.seatNo)
 }
 
 // 取消已选班级，回到「选课程与班级」这一步；已填的孩子信息保留，换班后不用重填
@@ -250,6 +358,11 @@ const clearSelection = () => {
   selected.priceText = ''
   selected.bestPromotionId = null
   selected.promotions = []
+  selected.sessions = []
+  selected.sessionId = null
+  selected.seatNos = []
+  seatInfo.value = {}
+  seats.value = []
   form.promotionId = null
 }
 
@@ -311,6 +424,14 @@ const startPoll = () => {
 const submit = async () => {
   if (submitting.value) return
   if (!selected.classId) return
+  if (selected.sessions.length && !selected.sessionId) {
+    alertTip('请选择班期')
+    return
+  }
+  if (seatMapVisible.value && !selected.seatNos.length) {
+    alertTip('请选择座位')
+    return
+  }
   if (!form.childName) {
     alertTip('请填写孩子姓名')
     return
@@ -321,23 +442,30 @@ const submit = async () => {
   }
   submitting.value = true
   try {
-    const data = await shopApi.enroll(orgCode.value, {
-      classId: selected.classId,
+    const payload = {
       childName: form.childName,
       parentName: form.parentName,
       phone: form.phone,
       promotionId: form.promotionId,
       channel: payable.value > 0 ? channel.value : 'OFFLINE',
       clientType: window.innerWidth < 860 ? 'H5' : 'PC'
-    })
+    }
+    // 有班期走选座报名（锁座 + 开单），没有班期的老班级继续走按余位报名的旧入口
+    const data = selected.sessionId
+      ? await shopApi.seatEnroll(orgCode.value, {
+        ...payload, sessionId: selected.sessionId, seatNos: seatMapVisible.value ? selected.seatNos : []
+      })
+      : await shopApi.enroll(orgCode.value, { ...payload, classId: selected.classId })
     result.value = data || {}
     paid.value = data?.status === 'PAID'
     qrImage.value = data?.payment?.qrImage || ''
     h5Url.value = data?.payment?.h5Url || ''
     if (!result.value.tip) result.value.tip = '报名已提交，校区老师会尽快与您确认'
-    if (!paid.value && result.value.payable > 0) startPoll()
+    if (!paid.value && Number(result.value.payable) > 0) startPoll()
   } catch (e) {
     alertTip(e.message)
+    // 座位被抢：刷新座位图，家长可以立刻改选
+    if (selected.sessionId) loadSessionSeats()
   } finally {
     submitting.value = false
   }
@@ -357,14 +485,26 @@ const reset = () => {
   qrImage.value = ''
   h5Url.value = ''
   selected.classId = null
+  selected.sessions = []
+  selected.sessionId = null
+  selected.seatNos = []
+  seatInfo.value = {}
+  seats.value = []
   form.childName = ''
   form.parentName = ''
   form.promotionId = null
   load()
 }
 
-onMounted(load)
-onBeforeUnmount(stopPoll)
+onMounted(() => {
+  load()
+  // 锁座倒计时：每秒刷新剩余时间，到 0 后提示座位可能已被释放
+  ticker = setInterval(() => (nowTs.value = Date.now()), 1000)
+})
+onBeforeUnmount(() => {
+  stopPoll()
+  if (ticker) clearInterval(ticker)
+})
 </script>
 
 <style scoped>
@@ -446,6 +586,31 @@ onBeforeUnmount(stopPoll)
 .shop-empty b, .shop-error b { font-size: 15px; color: var(--pine-deep, #123D37); }
 .shop-error b { color: var(--cinnabar, #C0452F); }
 .shop-foot { text-align: center; font-size: 10.5px; color: var(--ink-3, #8A8579); line-height: 1.6; padding: 0 10px; }
+
+/* 班期与座位图 */
+.session-list { display: flex; flex-direction: column; gap: 8px; }
+.session-item { text-align: left; border: 1px solid rgba(214, 203, 181, .8); background: #FFFDF7; border-radius: 12px; padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; }
+.session-item.on { border-color: var(--pine, #17524A); box-shadow: 0 0 0 2px rgba(23, 82, 74, .12); }
+.session-item.full { opacity: .55; }
+.session-item b { font-size: 13px; color: var(--pine-deep, #123D37); }
+.session-item span { font-size: 10.5px; color: var(--ink-3, #8A8579); }
+.session-item em { font-size: 11px; font-style: normal; color: var(--cinnabar, #C0452F); }
+.seat-hint { margin-left: 6px; font-size: 10px; color: var(--ink-3, #8A8579); font-weight: 400; }
+.seat-legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 10px; color: var(--ink-3, #8A8579); margin-bottom: 8px; }
+.seat-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.seat-legend .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; border: 1px solid #D6CBB5; }
+.seat-legend .dot.free { background: #EAF4EC; border-color: #9CC3A6; }
+.seat-legend .dot.locked { background: #F6E7C8; border-color: #D9B271; }
+.seat-legend .dot.sold { background: #E7E3DA; border-color: #C6BFB1; }
+.seat-legend .dot.disabled { background: #F3DCD7; border-color: #D9A79B; }
+.seat-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.seat-item { font-size: 11px; padding: 7px 0; border-radius: 8px; border: 1px solid #9CC3A6; background: #EAF4EC; color: var(--pine-deep, #123D37); }
+.seat-item.on { background: var(--pine, #17524A); border-color: var(--pine, #17524A); color: #F7EDDD; font-weight: 600; }
+.seat-item.sold, .seat-item.locked, .seat-item.disabled { border-color: #DCD6C9; background: #EFEBE2; color: #A39C8C; }
+.seat-item.disabled { text-decoration: line-through; }
+.lock-countdown { margin: 8px 0 0; font-size: 11.5px; color: var(--cinnabar, #C0452F); background: #FBEAE4; border: 1px solid #EAC9BE; border-radius: 10px; padding: 7px 10px; text-align: center; }
+.lock-countdown.urgent { animation: pulse 1.2s infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
 .small { font-size: 11px; }
 .muted { color: var(--ink-3, #8A8579); }
 .shop-toast { position: fixed; left: 50%; bottom: 15%; transform: translateX(-50%); max-width: 78%; background: rgba(29, 40, 35, .92); color: #F7EDDD; font-size: 12.5px; line-height: 1.6; padding: 9px 15px; border-radius: 10px; z-index: 30; }

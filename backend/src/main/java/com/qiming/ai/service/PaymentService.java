@@ -94,6 +94,7 @@ public class PaymentService {
     private final SysUserMapper userMapper;
     private final SettingService settingService;
     private final EnrollmentService enrollmentService;
+    private final ShopSeatService shopSeatService;
     private final ScopeService scopeService;
     private final QrCodeService qrCodeService;
     private final ObjectMapper objectMapper;
@@ -729,6 +730,8 @@ public class PaymentService {
         if (STATUS_PAID.equals(order.getStatus())) {
             // 收清后复用报名收费闭环：发课时、写课时流水、关闭待收款待办
             enrollmentService.activateOrderIfPaid(order);
+            // 商城班期订单：座位 LOCKED → SOLD，并按机构配置自动生成待签署合同
+            shopSeatService.onOrderPaid(order);
         }
     }
 

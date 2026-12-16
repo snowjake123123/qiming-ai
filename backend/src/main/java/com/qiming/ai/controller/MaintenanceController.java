@@ -20,6 +20,7 @@ import java.util.Map;
 public class MaintenanceController {
 
     private final DailyMaintenanceJob dailyMaintenanceJob;
+    private final com.qiming.ai.job.ShopSeatReleaseJob shopSeatReleaseJob;
     private final ScopeService scopeService;
 
     /**
@@ -31,5 +32,16 @@ public class MaintenanceController {
             throw new BizException(403, "仅校长或平台管理员可执行维护任务");
         }
         return Result.ok(dailyMaintenanceJob.run());
+    }
+
+    /**
+     * 手动跑一次锁座超时释放：上线验收 / 排障用，与每分钟定时任务同一套逻辑
+     */
+    @PostMapping("/maintenance/shop-seat-release")
+    public Result<Map<String, Object>> runSeatRelease() {
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "仅校长或平台管理员可执行维护任务");
+        }
+        return Result.ok(shopSeatReleaseJob.run());
     }
 }

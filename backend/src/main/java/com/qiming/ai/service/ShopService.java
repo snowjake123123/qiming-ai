@@ -12,6 +12,7 @@ import com.qiming.ai.entity.Course;
 import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.EduPayment;
+import com.qiming.ai.entity.EduShopSession;
 import com.qiming.ai.entity.HourPackage;
 import com.qiming.ai.entity.Lead;
 import com.qiming.ai.entity.Org;import com.qiming.ai.entity.OrgSetting;
@@ -21,6 +22,7 @@ import com.qiming.ai.mapper.CourseMapper;
 import com.qiming.ai.mapper.EduClassMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.mapper.EduPaymentMapper;
+import com.qiming.ai.mapper.EduShopSessionMapper;
 import com.qiming.ai.mapper.LeadMapper;
 import com.qiming.ai.mapper.OrgMapper;
 import com.qiming.ai.mapper.OrgSettingMapper;
@@ -88,6 +90,8 @@ public class ShopService {
     private final LeadMapper leadMapper;
     private final EduOrderMapper orderMapper;
     private final EduPaymentMapper paymentMapper;
+    private final EduShopSessionMapper sessionMapper;
+    private final com.qiming.ai.mapper.EduShopSeatMapper seatMapper;
     private final com.qiming.ai.mapper.HourPackageMapper packageMapper;
     private final SysUserMapper userMapper;
     private final SettingService settingService;
@@ -95,6 +99,7 @@ public class ShopService {
     private final EnrollmentService enrollmentService;
     private final com.qiming.ai.service.ZeroOrderService zeroOrderService;
     private final PaymentService paymentService;
+    private final ShopSeatService shopSeatService;
     private final ParentAccountService parentAccountService;
     private final ObjectMapper objectMapper;
     private final PlatformTransactionManager transactionManager;
@@ -114,6 +119,14 @@ public class ShopService {
     /** 自助报名入参：studentId / promotionId / channel 都可空 */
     public record EnrollRequest(Long classId, String childName, String parentName, String phone,
                                 Long studentId, Long promotionId, String channel, String clientType) {
+    }
+
+    /**
+     * 选座报名入参：sessionId 必填；seatNos 在选座模式必填（不选座 / 关闭选座时由后端自动占座）。
+     */
+    public record SeatEnrollRequest(Long sessionId, List<String> seatNos, String childName, String parentName,
+                                    String phone, Long studentId, Long promotionId, String channel,
+                                    String clientType) {
     }
 
     /** 订单事务提交后的结果；支付在事务外继续使用 orderId / payable */
@@ -261,6 +274,7 @@ public class ShopService {
         Long orgId = org.getId();
         ShopConfig config = config(orgId);
         boolean whitelist = !config.courses().isEmpty();
+        Map<Long, SeatStat> seatStats = seatStatsByClass(orgId);
 
         List<Course> courses = courseMapper.selectList(new LambdaQueryWrapper<Course>()
                 .eq(Course::getOrgId, orgId)
@@ -295,18 +309,18 @@ public class ShopService {
                 if (picked.isEmpty()) {
                     continue;
                 }
-                items.add(courseView(orgId, course, item, picked, enrolledMap, teachers));
+                items.add(courseView(orgId, course, item, picked, enrolledMap, teachers, seatStats));
             }
         } else {
             for (Course course : courses) {
                 List<EduClass> picked = classes.stream()
                         .filter(c -> Objects.equals(c.getCourseId(), course.getId()))
-                        .filter(c -> !fullOf(c, enrolledMap))
+                        .filter(c -> !fullOf(c, enrolledMap, seatStats.get(c.getId())))
                         .toList();
                 if (picked.isEmpty()) {
                     continue;
                 }
-                items.add(courseView(orgId, course, null, picked, enrolledMap, teachers));
+                items.add(courseView(orgId, course, null, picked, enrolledMap, teachers, seatStats));
             }
         }
 
@@ -316,6 +330,10 @@ public class ShopService {
         view.put("orgCode", shopCode(orgId));
         view.put("notice", config.notice());
         view.put("enrollEnabled", config.enrollEnabled());
+        ShopSeatService.SeatConfig seatConfig = shopSeatService.config(orgId);
+        view.put("seatEnabled", seatConfig.seatEnabled());
+        view.put("lockMinutes", seatConfig.lockMinutes());
+        view.put("maxPerOrder", seatConfig.maxPerOrder());
         view.put("courses", items);
         view.put("payChannels", paymentService.channels(orgId));
         return view;
@@ -326,7 +344,7 @@ public class ShopService {
      */
     private Map<String, Object> courseView(Long orgId, Course course, CourseItem item,
                                           List<EduClass> classes, Map<Long, Long> enrolledMap,
-                                          Map<Long, SysUser> teachers) {
+                                          Map<Long, SysUser> teachers, Map<Long, SeatStat> seatStats) {
         BigDecimal price = item == null ? null : item.price();
         Integer lessons = item != null && item.lessons() != null ? item.lessons() : course.getTotalLessons();
         String title = item == null || item.title() == null || item.title().isBlank()
@@ -337,7 +355,7 @@ public class ShopService {
         List<Map<String, Object>> classViews = new ArrayList<>();
         boolean hasFull = false;
         for (EduClass clazz : classes) {
-            Map<String, Object> classView = classView(clazz, enrolledMap, teachers);
+            Map<String, Object> classView = classView(clazz, enrolledMap, teachers, seatStats.get(clazz.getId()));
             hasFull = hasFull || Boolean.TRUE.equals(classView.get("full"));
             classViews.add(classView);
         }
@@ -386,10 +404,12 @@ public class ShopService {
     }
 
     /**
-     * 班级余位：只统计在读（ACTIVE）学员，与班级列表、学员分班口径一致
+     * 班级余位：有班期的班级按座位 SOLD 口径统计人数与余位（与选座页同一份数据），
+     * 没有班期的老班级仍按在读学员数统计，保证旧入口与旧展示不受影响。
      */
-    private Map<String, Object> classView(EduClass clazz, Map<Long, Long> enrolledMap, Map<Long, SysUser> teachers) {
-        long enrolled = enrolledMap.getOrDefault(clazz.getId(), 0L);
+    private Map<String, Object> classView(EduClass clazz, Map<Long, Long> enrolledMap,
+                                          Map<Long, SysUser> teachers, SeatStat seatStat) {
+        long enrolled = seatStat == null ? enrolledMap.getOrDefault(clazz.getId(), 0L) : seatStat.sold();
         int capacity = capacity(clazz);
         SysUser teacher = clazz.getTeacherId() == null ? null : teachers.get(clazz.getTeacherId());
         Map<String, Object> view = new LinkedHashMap<>();
@@ -400,8 +420,14 @@ public class ShopService {
         view.put("unitName", clazz.getUnitName() == null ? "" : clazz.getUnitName());
         view.put("capacity", capacity);
         view.put("enrolled", enrolled);
-        view.put("remaining", Math.max(0, capacity - enrolled));
-        view.put("full", enrolled >= capacity);
+        long remaining = seatStat == null ? Math.max(0, capacity - enrolled) : seatStat.free();
+        view.put("remaining", remaining);
+        view.put("full", remaining <= 0);
+        view.put("enrolledSource", seatStat == null ? "STUDENT" : "SEAT");
+        if (seatStat != null) {
+            view.put("sessions", seatStat.sessions());
+            view.put("seatMode", "SEAT");
+        }
         return view;
     }
 
@@ -438,6 +464,97 @@ public class ShopService {
         } catch (Exception e) {
             return text;
         }
+    }
+
+    // ==================== 班期与选座 ====================
+
+    /** 班级维度的座位汇总：sold 用于人数口径，free 用于余位，sessions 是可选班期 */
+    private record SeatStat(long sold, long free, List<Map<String, Object>> sessions) {
+    }
+
+    /**
+     * 按班级聚合在售班期的座位情况：余位只认 FREE（过期 LOCKED 视为可抢），
+     * 人数口径按 SOLD 统计，与后台报名列表、选座页保持同一份数据。
+     */
+    private Map<Long, SeatStat> seatStatsByClass(Long orgId) {
+        List<EduShopSession> sessions = sessionMapper.selectList(new LambdaQueryWrapper<EduShopSession>()
+                .eq(EduShopSession::getOrgId, orgId)
+                .eq(EduShopSession::getSaleStatus, "ON")
+                .orderByAsc(EduShopSession::getStartDate)
+                .orderByAsc(EduShopSession::getId));
+        if (sessions.isEmpty()) {
+            return Map.of();
+        }
+        List<com.qiming.ai.entity.EduShopSeat> seats = seatMapper.selectList(
+                new LambdaQueryWrapper<com.qiming.ai.entity.EduShopSeat>()
+                        .eq(com.qiming.ai.entity.EduShopSeat::getOrgId, orgId));
+        LocalDateTime now = LocalDateTime.now();
+        Map<Long, long[]> bySession = new LinkedHashMap<>();
+        for (com.qiming.ai.entity.EduShopSeat seat : seats) {
+            long[] stat = bySession.computeIfAbsent(seat.getSessionId(), key -> new long[2]);
+            if (com.qiming.ai.entity.EduShopSeat.STATUS_SOLD.equals(seat.getStatus())) {
+                stat[0]++;
+            } else if (com.qiming.ai.entity.EduShopSeat.STATUS_FREE.equals(seat.getStatus())
+                    || (com.qiming.ai.entity.EduShopSeat.STATUS_LOCKED.equals(seat.getStatus())
+                    && (seat.getLockExpireAt() == null || !seat.getLockExpireAt().isAfter(now)))) {
+                stat[1]++;
+            }
+        }
+        Map<Long, SeatStat> result = new LinkedHashMap<>();
+        Map<Long, List<Map<String, Object>>> sessionViews = new LinkedHashMap<>();
+        Map<Long, long[]> classStat = new LinkedHashMap<>();
+        for (EduShopSession session : sessions) {
+            long[] stat = bySession.getOrDefault(session.getId(), new long[2]);
+            long[] sum = classStat.computeIfAbsent(session.getClassId(), key -> new long[2]);
+            sum[0] += stat[0];
+            sum[1] += stat[1];
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", session.getId());
+            item.put("sessionId", session.getId());
+            item.put("name", session.getName());
+            item.put("startDate", session.getStartDate());
+            item.put("endDate", session.getEndDate());
+            item.put("weekday", session.getWeekday());
+            item.put("startTime", session.getStartTime());
+            item.put("endTime", session.getEndTime());
+            item.put("price", session.getPrice());
+            item.put("capacity", session.getCapacity());
+            item.put("seatMode", session.getSeatMode());
+            item.put("sold", stat[0]);
+            item.put("remaining", stat[1]);
+            sessionViews.computeIfAbsent(session.getClassId(), key -> new ArrayList<>()).add(item);
+        }
+        classStat.forEach((classId, sum) -> result.put(classId,
+                new SeatStat(sum[0], sum[1], sessionViews.getOrDefault(classId, List.of()))));
+        return result;
+    }
+
+    /**
+     * 公开班期列表：班期 + 实时余位 + 座位图（选座模式且机构开启选座时下发）。
+     * 只给座位号与状态，不含任何订单 / 学员信息。
+     */
+    public Map<String, Object> sessions(Org org, Long classId) {
+        Long orgId = org.getId();
+        ShopSeatService.SeatConfig seatConfig = shopSeatService.config(orgId);
+        LambdaQueryWrapper<EduShopSession> query = new LambdaQueryWrapper<EduShopSession>()
+                .eq(EduShopSession::getOrgId, orgId)
+                .eq(EduShopSession::getSaleStatus, "ON")
+                .orderByAsc(EduShopSession::getStartDate)
+                .orderByAsc(EduShopSession::getId);
+        if (classId != null) {
+            query.eq(EduShopSession::getClassId, classId);
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EduShopSession session : sessionMapper.selectList(query)) {
+            items.add(shopSeatService.seatMap(orgId, session.getId()));
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("orgName", org.getName());
+        view.put("seatEnabled", seatConfig.seatEnabled());
+        view.put("lockMinutes", seatConfig.lockMinutes());
+        view.put("maxPerOrder", seatConfig.maxPerOrder());
+        view.put("sessions", items);
+        return view;
     }
 
     // ==================== 自助报名 ====================
@@ -685,6 +802,183 @@ public class ShopService {
         return view;
     }
 
+    /**
+     * 选座报名：锁座与开单在同一事务内完成，任一座位被抢走整笔回滚（订单不会残留）。
+     * 支付仍在事务外发起；锁座时长与单笔座位数取机构配置。
+     */
+    public Map<String, Object> seatEnroll(Org org, SeatEnrollRequest request) {
+        Long orgId = org.getId();
+        if (request == null || request.sessionId() == null) {
+            throw new BizException(4001, "请选择要报名的班期");
+        }
+        ShopConfig config = config(orgId);
+        if (!config.enrollEnabled()) {
+            throw new BizException("该机构商城暂停自助报名，请联系校区老师");
+        }
+        EduShopSession session = sessionMapper.selectById(request.sessionId());
+        if (session == null || !Objects.equals(session.getOrgId(), orgId)) {
+            throw new BizException(404, "班期不存在或已下线，请重新选择");
+        }
+        if (!"ON".equals(session.getSaleStatus())) {
+            throw new BizException(4001, "该班期已停售，请选择其他班期");
+        }
+        EduClass clazz = session.getClassId() == null ? null : classMapper.selectById(session.getClassId());
+        if (clazz == null || !Objects.equals(clazz.getOrgId(), orgId)) {
+            throw new BizException(404, "班级不存在或已下架，请重新选择");
+        }
+        Course course = session.getCourseId() == null ? null : courseMapper.selectById(session.getCourseId());
+        if (course == null || !Objects.equals(course.getOrgId(), orgId) || !"ACTIVE".equals(course.getStatus())) {
+            throw new BizException("该班期所属课程已下架，请选择其他班期");
+        }
+        boolean whitelist = !config.courses().isEmpty();
+        if (whitelist && pickItem(config, clazz.getId(), course.getId()) == null) {
+            throw new BizException("该班期暂未开放网报，请选择其他班期或联系校区老师");
+        }
+        String childName = clip(request.childName(), 20);
+        if (childName == null || childName.isBlank()) {
+            throw new BizException("请填写孩子姓名");
+        }
+        String parentName = clip(request.parentName(), 20);
+        String phone = request.phone() == null ? "" : request.phone().trim().replace(" ", "");
+        if (!PHONE.matcher(phone).matches()) {
+            throw new BizException("请填写正确的手机号");
+        }
+        String channel = normalizeChannel(request.channel());
+        String clientType = request.clientType() == null || request.clientType().isBlank()
+                ? "H5" : request.clientType().trim().toUpperCase();
+
+        ShopSeatService.SeatConfig seatConfig = shopSeatService.config(orgId);
+        boolean chooseSeat = seatConfig.seatEnabled() && !"FREE".equalsIgnoreCase(session.getSeatMode());
+        List<String> seatNos = new ArrayList<>();
+        if (chooseSeat) {
+            if (request.seatNos() == null || request.seatNos().isEmpty()) {
+                throw new BizException(4001, "请选择座位");
+            }
+            for (String raw : request.seatNos()) {
+                if (raw != null && !raw.trim().isEmpty()) {
+                    seatNos.add(raw.trim().toUpperCase());
+                }
+            }
+            if (seatNos.isEmpty()) {
+                throw new BizException(4001, "请选择座位");
+            }
+            if (seatNos.size() > seatConfig.maxPerOrder()) {
+                throw new BizException(4001, "单笔最多选择 " + seatConfig.maxPerOrder() + " 个座位");
+            }
+        }
+
+        TransactionTemplate orderTx = new TransactionTemplate(transactionManager);
+        orderTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        List<String> wantedSeats = chooseSeat ? seatNos : null;
+        SeatEnrollment created = asSystem(orgId, () -> orderTx.execute(status -> {
+            Student student = resolveStudent(orgId, request.studentId(), childName, parentName, phone, clazz);
+            BigDecimal amount = nz(session.getPrice());
+            int lessons = EnrollmentService.nz(course.getTotalLessons());
+
+            Long promotionId = request.promotionId();
+            BigDecimal discount = BigDecimal.ZERO;
+            boolean autoPicked = promotionId == null;
+            if (amount.compareTo(BigDecimal.ZERO) > 0) {
+                if (promotionId == null) {
+                    Map<String, Object> preview = promotionService.preview(orgId, student.getId(), amount, LocalDate.now());
+                    if (preview.get("bestPromotionId") instanceof Long bestId) {
+                        promotionId = bestId;
+                    }
+                }
+                if (promotionId != null) {
+                    try {
+                        PromotionService.Applied applied = promotionService.resolve(orgId, promotionId,
+                                amount, LocalDate.now(), student.getId());
+                        discount = nz(applied.discountAmount());
+                    } catch (BizException e) {
+                        if (!autoPicked) {
+                            throw e;
+                        }
+                        promotionId = null;
+                    }
+                }
+            }
+            BigDecimal payable = amount.subtract(discount).max(BigDecimal.ZERO);
+            String remark = clip("商城选座报名 " + marker(clazz.getId()) + " #s" + session.getId() + "# 班期「"
+                    + session.getName() + "」", 160);
+            EduOrder order = enrollmentService.createOrder(
+                    new EnrollmentService.OrderDraft(student.getId(), course.getId(), course.getName(), "ENROLL",
+                            lessons, amount, BigDecimal.ZERO, BigDecimal.ZERO, null, remark, null, promotionId),
+                    true);
+            List<com.qiming.ai.entity.EduShopSeat> locked = wantedSeats == null
+                    ? shopSeatService.autoLockSeats(orgId, order.getId(), student.getId(), session.getId(),
+                    seatConfig.lockMinutes())
+                    : shopSeatService.lockSeats(orgId, order.getId(), student.getId(), session.getId(),
+                    wantedSeats, seatConfig.lockMinutes());
+            if (locked.isEmpty()) {
+                throw new BizException(409, "该座位刚被选走，请重新选择");
+            }
+            String seatText = locked.stream().map(com.qiming.ai.entity.EduShopSeat::getSeatNo)
+                    .sorted().collect(Collectors.joining("、"));
+            order.setRemark(clip(remark + "座位 " + seatText, 200));
+            orderMapper.updateById(order);
+            touchLead(orgId, clazz, course, student, childName, parentName, phone, order,
+                    payable.compareTo(BigDecimal.ZERO) > 0);
+            return new SeatEnrollment(order, payable, locked);
+        }));
+        if (created == null) {
+            throw new BizException("报名订单创建失败，请稍后重试");
+        }
+        EduOrder order = created.order();
+        BigDecimal payable = created.payable();
+
+        // 支付与旧入口一致：通道不可用时降级线下收款登记，不把已锁座订单丢掉
+        String payError = null;
+        PaymentService.PayResult pay = null;
+        if (payable.compareTo(BigDecimal.ZERO) > 0) {
+            try {
+                String wanted = channel;
+                pay = asSystem(orgId, () -> paymentService.create(order.getId(), wanted, clientType));
+            } catch (BizException e) {
+                payError = e.getMessage();
+                try {
+                    pay = asSystem(orgId, () -> paymentService.create(order.getId(),
+                            PaymentService.CHANNEL_OFFLINE, clientType));
+                } catch (BizException offlineError) {
+                    log.warn("shop seat offline payment register failed order={} reason={}",
+                            order.getId(), offlineError.getMessage());
+                }
+            }
+        }
+        LocalDateTime lockExpireAt = created.seats().stream()
+                .map(com.qiming.ai.entity.EduShopSeat::getLockExpireAt)
+                .filter(Objects::nonNull).max(LocalDateTime::compareTo).orElse(null);
+        Map<String, Object> view = orderView(order);
+        view.put("sessionId", session.getId());
+        view.put("sessionName", session.getName());
+        view.put("classId", clazz.getId());
+        view.put("className", clazz.getName());
+        view.put("courseName", course.getName());
+        view.put("seats", created.seats().stream().map(com.qiming.ai.entity.EduShopSeat::getSeatNo).sorted().toList());
+        view.put("lockExpireAt", lockExpireAt);
+        view.put("lockMinutes", seatConfig.lockMinutes());
+        view.put("payment", pay == null ? null : payView(pay));
+        view.put("payError", payError);
+        view.put("duplicate", false);
+        String tip;
+        if (payError != null) {
+            tip = "在线支付暂不可用：" + payError + "；已为您登记线下收款，座位保留 "
+                    + seatConfig.lockMinutes() + " 分钟，请尽快完成缴费";
+        } else if (pay != null) {
+            tip = "座位已为您锁定 " + seatConfig.lockMinutes() + " 分钟，请尽快完成支付；超时未支付座位将自动释放";
+        } else {
+            tip = "报名已提交，校区老师会尽快与您联系确认";
+        }
+        view.put("tip", tip);
+        log.info("shop seat enroll org={} order={} session={} seats={} payable={}",
+                orgId, order.getOrderNo(), session.getId(), view.get("seats"), payable);
+        return view;
+    }
+
+    private record SeatEnrollment(EduOrder order, BigDecimal payable,
+                                  List<com.qiming.ai.entity.EduShopSeat> seats) {
+    }
+
     /** 白名单命中：课程未配置班级时代表该课程全部班级可报 */
     private CourseItem pickItem(ShopConfig config, Long classId, Long courseId) {
         for (CourseItem item : config.courses()) {
@@ -876,7 +1170,7 @@ public class ShopService {
                 if (!Objects.equals(clazz.getCourseId(), course.getId())) {
                     continue;
                 }
-                classViews.add(classView(clazz, enrolledMap, teachers));
+                classViews.add(classView(clazz, enrolledMap, teachers, null));
             }
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("courseId", course.getId());
@@ -1045,6 +1339,13 @@ public class ShopService {
     }
 
     private boolean fullOf(EduClass clazz, Map<Long, Long> enrolledMap) {
+        return fullOf(clazz, enrolledMap, null);
+    }
+
+    private boolean fullOf(EduClass clazz, Map<Long, Long> enrolledMap, SeatStat seatStat) {
+        if (seatStat != null) {
+            return seatStat.free() <= 0;
+        }
         return enrolledMap.getOrDefault(clazz.getId(), 0L) >= capacity(clazz);
     }
 

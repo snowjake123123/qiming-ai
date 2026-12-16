@@ -354,6 +354,23 @@ public class ContractService {
     }
 
     /**
+     * 改期 / 改班重签：先把变更说明写进正文（新班期、座位变化），再走标准重签版本链，
+     * 保证家长看到的 v{n+1} 里能读到「为什么改、改成什么」。
+     */
+    @Transactional
+    public Map<String, Object> resignWithNote(Long id, String reason, String note) {
+        EduContract contract = requireContract(id);
+        if (note != null && !note.isBlank()) {
+            String html = contract.getContentHtml() == null ? "" : contract.getContentHtml();
+            contract.setContentHtml(html + "<div class=\"contract-supplement\"><h3>变更说明</h3><p>"
+                    + escape(clip(note, 300)) + "</p></div>");
+            contract.setUpdatedAt(LocalDateTime.now());
+            contractMapper.updateById(contract);
+        }
+        return resign(id, reason);
+    }
+
+    /**
      * 重签：旧版 VOID，生成同版本链的新版 v+1，并用 parentContractId 串起来
      */
     @Transactional

@@ -88,6 +88,7 @@ public class ApprovalCenterService {
     private final PromotionService promotionService;
     private final InvoiceService invoiceService;
     private final ContractService contractService;
+    private final ShopSeatService shopSeatService;
     private final MonthCloseService monthCloseService;
 
     // ==================== 列表 ====================
@@ -426,6 +427,11 @@ public class ApprovalCenterService {
             promotionService.revokeApply(latest.getOrgId(), latest.getId());
             invoiceService.voidByOrder(latest.getOrgId(), latest.getId(), "订单整单退费，发票红冲");
             contractService.voidByOrder(latest.getOrgId(), latest.getId());
+            // 整单退费释放座位：释放后该座位可以立即被其他家长购买（机构可关闭）
+            if (shopSeatService.config(latest.getOrgId()).releaseSeatOnRefund()) {
+                int released = shopSeatService.releaseByOrder(latest.getId(), "整单退费释放座位");
+                result.put("releasedSeats", released);
+            }
         } else if (latest != null) {
             // 部分退费：主合同保持 SIGNED，生成补充协议并自动提交家长签署；
             // 生成失败直接抛出，让整笔退费回滚，避免出现「钱退了、协议没留痕」
