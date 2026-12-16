@@ -67,6 +67,7 @@ public class AcademicController {
     private final com.qiming.ai.mapper.EduGiftRevokeMapper giftRevokeMapper;
     private final com.qiming.ai.service.MonthCloseService monthCloseService;
     private final com.qiming.ai.service.ShopSeatService shopSeatService;
+    private final com.qiming.ai.service.PayRefundService payRefundService;
 
     private static final Map<String, String> HOUR_LABELS = Map.of(
             "ENROLL", "报名",
@@ -778,11 +779,34 @@ public class AcademicController {
         if (!List.of("DONE", "REJECTED").contains(status)) {
             throw new BizException("审批结果不合法");
         }
-        return Result.ok(approvalCenterService.reviewRefund(id, status, request.refundMethod(),
-                request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark()));
+        Map<String, Object> result = approvalCenterService.reviewRefund(id, status, request.refundMethod(),
+                request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark());
+        // 微信原路退回：审批只锁单，这里紧接着发起退款；失败不撤销审批，退费单置 FAILED 可重试
+        if (Boolean.TRUE.equals(result.get("refundPending"))) {
+            try {
+                Map<String, Object> payRefund = payRefundService.execute(id);
+                result.put("payRefund", payRefund);
+                result.put("refundStatus", payRefund.get("status"));
+                result.put("status", payRefund.get("status"));
+            } catch (BizException e) {
+                result.put("refundError", e.getMessage());
+            }
+        }
+        return Result.ok(result);
     }
 
     public record RefundBackfillRequest(String refundMethod, String refundNo) {
+    }
+
+    /**
+     * 发起 / 重试微信原路退款（规格 1.4.3）：审批通过后自动调用，失败也可在退费台账手工重试。
+     * 幂等：同一退费单只有一张 pay_refund，已 SUCCESS / PROCESSING 直接返回既有结果。
+     */
+    @RequireAction("refund.approve")
+    @PostMapping("/refunds/{id}/execute")
+    public Result<Map<String, Object>> executeRefund(@PathVariable Long id) {
+        requireManager("发起退款");
+        return Result.ok(payRefundService.execute(id));
     }
 
     /**

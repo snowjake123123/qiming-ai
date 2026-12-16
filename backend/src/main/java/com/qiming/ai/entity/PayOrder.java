@@ -1,0 +1,45 @@
+package com.qiming.ai.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+/**
+ * 微信支付 APIv3 支付单（规格 1.3）：一笔订单可以有多次支付尝试，
+ * 换渠道会关闭旧单再建新单；SUCCESS 之后不再新建。
+ */
+@Data
+@TableName("pay_order")
+public class PayOrder {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private Long orgId;
+    private Long orderId;
+    /** 商户单号，全局唯一 */
+    private String outTradeNo;
+    /** 微信支付单号，回调成功后回填 */
+    private String transactionId;
+    /** JSAPI / H5 / NATIVE */
+    private String channel;
+    /** MP / H5 / PC */
+    private String scene;
+    private BigDecimal amount;
+    /** CREATED / PREPAID / SUCCESS / CLOSED / FAILED */
+    private String status;
+    private String prepayId;
+    /** Native 二维码内容 */
+    private String codeUrl;
+    private String payerOpenid;
+    private LocalDateTime paidAt;
+    private LocalDateTime expireAt;
+    /** TIMEOUT / USER_CANCEL / SEAT_RELEASE / MANUAL */
+    private String closeReason;
+    /** 回调原文（脱敏后保留 180 天） */
+    private String rawNotify;
+    private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
+}

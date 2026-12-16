@@ -588,15 +588,24 @@ public class EnrollmentService {
      */
     @Transactional
     public void revokeGiftHours(EduOrder order, int lessons, String reason) {
+        revokeGrantedHours(order, lessons, "GIFT_REVOKE", reason);
+    }
+
+    /**
+     * 回收订单已发课时（赠课撤销 / 对账冲正共用）：
+     * 负向写课时流水、课包总量同步扣减，归零置 EXHAUSTED。调用方负责判断是否已整单退费。
+     */
+    @Transactional
+    public void revokeGrantedHours(EduOrder order, int lessons, String logType, String reason) {
         if (lessons <= 0) {
             throw new BizException(400, "撤销课时必须大于 0");
         }
         Student student = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
         if (student == null) {
-            throw new BizException("赠课学员不存在，无法回收课时");
+            throw new BizException("学员不存在，无法回收课时");
         }
-        applyHours(student, order.getId(), -lessons, "GIFT_REVOKE",
-                "赠课撤销 " + lessons + " 课时（订单 " + order.getOrderNo() + "）"
+        applyHours(student, order.getId(), -lessons, logType,
+                "回收 " + lessons + " 课时（订单 " + order.getOrderNo() + "）"
                         + (reason == null || reason.isBlank() ? "" : "：" + reason), null,
                 "ORDER", order.getId());
         HourPackage pkg = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
@@ -703,8 +712,10 @@ public class EnrollmentService {
                 .eq(HourPackage::getOrgId, UserContext.orgId())
                 .eq(HourPackage::getOrderId, order.getId())
                 .orderByDesc(HourPackage::getId).last("limit 1"));
-        boolean granted = pkg != null && !"PENDING".equals(pkg.getStatus())
-                && !"REFUNDED".equals(pkg.getStatus());
+        // 已实收的订单一定发过课时（部分历史课包没有回填 orderId），不能只靠课包是否存在判断
+        boolean granted = nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0
+                || (pkg != null && !"PENDING".equals(pkg.getStatus())
+                && !"REFUNDED".equals(pkg.getStatus()));
         int pkgTotal = pkg == null ? nz(order.getLessons()) : nz(pkg.getTotalHours());
         int pkgUsed = pkg == null ? 0 : nz(pkg.getUsedHours());
         int originalRemaining = Math.max(0, pkgTotal - pkgUsed);
@@ -748,18 +759,20 @@ public class EnrollmentService {
                         "订单 " + order.getOrderNo() + " 退费扣回 " + lessonsToRevoke + " 课时", null,
                         "ORDER", order.getId());
             }
-            int used = nz(pkg.getUsedHours());
-            int total = Math.max(used, nz(pkg.getTotalHours()) - lessonsToRevoke);
-            pkg.setTotalHours(total);
-            // 课时扣到 0 的课包不能继续 ACTIVE：整单退为 REFUNDED，部分退到 0 为 EXHAUSTED
-            if (fullRefund) {
-                pkg.setStatus(used >= total ? "EXHAUSTED" : "REFUNDED");
-            } else if (total <= used || total <= 0) {
-                pkg.setStatus("EXHAUSTED");
-            } else {
-                pkg.setStatus("ACTIVE");
+            if (pkg != null) {
+                int used = nz(pkg.getUsedHours());
+                int total = Math.max(used, nz(pkg.getTotalHours()) - lessonsToRevoke);
+                pkg.setTotalHours(total);
+                // 课时扣到 0 的课包不能继续 ACTIVE：整单退为 REFUNDED，部分退到 0 为 EXHAUSTED
+                if (fullRefund) {
+                    pkg.setStatus(used >= total ? "EXHAUSTED" : "REFUNDED");
+                } else if (total <= used || total <= 0) {
+                    pkg.setStatus("EXHAUSTED");
+                } else {
+                    pkg.setStatus("ACTIVE");
+                }
+                packageMapper.updateById(pkg);
             }
-            packageMapper.updateById(pkg);
         } else if (pkg != null && fullRefund && !"REFUNDED".equals(pkg.getStatus())) {
             // 只有整单退费才把课包整体作废；部分退费课包继续有效
             pkg.setStatus("REFUNDED");

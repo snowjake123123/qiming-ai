@@ -14,5 +14,10 @@ export const paymentAdminApi = {
   //   mockEnabled
   // }
   // 密钥字段留空时后端保留原值；如需清空可额外传 clearApiKey / clearPrivateKey / clearPublicKey。
-  saveConfig: (payload) => http.put('/payments/config', payload)
+  saveConfig: (payload) => http.put('/payments/config', payload),
+
+  // 微信支付 APIv3（规格 1.2，共 14 项）：私钥 / APIv3 密钥只写不读，返回掩码与 has 标记。
+  // 保存时后端做格式 + 连通性自检，不通过会强制关闭入口并回传 selfCheck。
+  getV3Config: () => http.get('/pay/config'),
+  saveV3Config: (payload) => http.put('/pay/config', payload)
 }

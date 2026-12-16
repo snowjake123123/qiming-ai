@@ -362,6 +362,138 @@
     <div class="card" style="margin-top: 16px">
       <div class="row">
         <div>
+          <div class="card-title">微信支付 APIv3（JSAPI / H5 / Native / 退款 / 对账）</div>
+          <div class="small muted" style="margin-top: 4px">
+            共 14 项配置。私钥与 APIv3 密钥只写不读，页面仅回显掩码；支持环境变量注入，注入后标记「由环境变量提供」。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <span v-if="v3Loaded" class="tag" :class="v3Form.ready ? 'tag-jade' : 'tag-plain'">
+          {{ v3Form.ready ? '可下单' : '未就绪' }}
+        </span>
+        <button class="btn btn-sm" :disabled="v3Loading" @click="loadV3Config">
+          {{ v3Loading ? '读取中…' : '重新读取' }}
+        </button>
+        <button class="btn btn-sm btn-primary" :disabled="v3Saving" @click="saveV3Config">
+          {{ v3Saving ? '保存中…' : '保存 APIv3 配置' }}
+        </button>
+      </div>
+
+      <div v-if="v3Error" class="pay-error">{{ v3Error }}</div>
+      <div v-else-if="v3Form.selfCheck && !v3Form.selfCheck.ok" class="pay-error">
+        自检未通过：{{ v3Form.selfCheck.message }}
+      </div>
+
+      <div class="field-row" style="margin-top: 14px">
+        <div class="field">
+          <label>启用微信支付</label>
+          <select v-model="v3Form.enabled" class="select">
+            <option :value="true">启用</option>
+            <option :value="false">关闭</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>公众号 / 小程序 AppID</label>
+          <input v-model.trim="v3Form.appId" class="input" placeholder="JSAPI 必填" />
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>商户号 mchId</label>
+          <input v-model.trim="v3Form.mchId" class="input" placeholder="如 1600000000" />
+        </div>
+        <div class="field">
+          <label>商户证书序列号</label>
+          <input v-model.trim="v3Form.serialNo" class="input" placeholder="API 证书中的 serial_no" />
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>商户 API 私钥</label>
+          <textarea v-model="v3Form.privateKey" rows="3" class="textarea secret-input"
+                    autocomplete="new-password" spellcheck="false"
+                    :placeholder="v3Form.privateKeyFromEnv ? '由环境变量提供，不可在此修改'
+                      : (v3Form.hasPrivateKey ? '已配置（' + v3Form.privateKeyMasked + '），留空保持不变' : '粘贴 apiclient_key.pem 内容')"></textarea>
+          <div class="small muted">只写不读：保存后不再回显原文，接口仅返回是否已配置。</div>
+        </div>
+        <div class="field">
+          <label>APIv3 密钥（32 字节）</label>
+          <textarea v-model="v3Form.apiV3Key" rows="3" class="textarea secret-input"
+                    autocomplete="new-password" spellcheck="false"
+                    :placeholder="v3Form.apiV3KeyFromEnv ? '由环境变量提供，不可在此修改'
+                      : (v3Form.hasApiV3Key ? '已配置（' + v3Form.apiV3KeyMasked + '），留空保持不变' : '请输入 32 字节 APIv3 密钥')"></textarea>
+          <div class="small muted">不是 APIv2 密钥，也不是 32 位十六进制。</div>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top: 10px">
+        <label>微信支付平台证书 / 公钥（验签用）</label>
+        <textarea v-model="v3Form.platformCert" rows="3" class="textarea secret-input"
+                  :placeholder="v3Form.platformCertFromEnv ? '由环境变量提供'
+                    : '粘贴平台证书 PEM（BEGIN CERTIFICATE）或微信支付公钥 PEM'"></textarea>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>支付回调地址</label>
+          <input v-model.trim="v3Form.notifyUrl" class="input" placeholder="https://域名/api/pay/notify/wechat" />
+        </div>
+        <div class="field">
+          <label>退款回调地址</label>
+          <input v-model.trim="v3Form.refundNotifyUrl" class="input" placeholder="https://域名/api/pay/notify/wechat/refund" />
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>H5 支付授权域名</label>
+          <input v-model.trim="v3Form.h5Domain" class="input" placeholder="如 pay.example.com" />
+        </div>
+        <div class="field">
+          <label>收银台商户简称</label>
+          <input v-model.trim="v3Form.brandName" class="input" placeholder="展示给家长的商户简称" />
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>自动日结</label>
+          <select v-model="v3Form.reconcileEnabled" class="select">
+            <option :value="true">开启</option>
+            <option :value="false">关闭</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>日结执行时间（cron 或 HH:mm）</label>
+          <input v-model.trim="v3Form.reconcileCron" class="input" placeholder="0 0 10 * * ? 或 10:00" />
+        </div>
+        <div class="field">
+          <label>线下收款登记</label>
+          <select v-model="v3Form.offlineEnabled" class="select">
+            <option :value="true">允许</option>
+            <option :value="false">关闭</option>
+          </select>
+        </div>
+      </div>
+
+      <div v-if="v3Form.mockAvailable" class="field" style="margin-top: 10px">
+        <label>模拟支付（仅本地 profile 生效）</label>
+        <select v-model="v3Form.mockEnabled" class="select">
+          <option :value="false">关闭</option>
+          <option :value="true">开启（不产生真实资金流水）</option>
+        </select>
+      </div>
+
+      <div class="small muted" style="margin-top: 12px">
+        保存时做连通性自检：用该配置查询一笔不存在的订单，返回 ORDER_NOT_EXIST 视为可用；自检失败会强制关闭支付入口并提示原因。
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px">
+      <div class="row">
+        <div>
           <div class="card-title">合同模板</div>
           <div class="small muted" style="margin-top: 4px">
             对应机构设置 org_setting.contract_template；支持 HTML 与下列占位符，保存后新生成 / 刷新的未签合同使用最新模板。
@@ -962,6 +1094,100 @@ const savePaymentConfig = async () => {
   }
 }
 
+// ===== 微信支付 APIv3：字段与 PayConfigService.view / save 严格对应（14 项，密钥只写不读） =====
+const emptyV3 = () => ({
+  enabled: false, appId: '', mchId: '', serialNo: '', privateKey: '', apiV3Key: '', platformCert: '',
+  notifyUrl: '', refundNotifyUrl: '', h5Domain: '', brandName: '',
+  reconcileEnabled: true, reconcileCron: '0 0 10 * * ?', offlineEnabled: true, mockEnabled: false,
+  hasPrivateKey: false, privateKeyMasked: '', privateKeyFromEnv: false,
+  hasApiV3Key: false, apiV3KeyMasked: '', apiV3KeyFromEnv: false,
+  platformCertFromEnv: false, mockAvailable: false, ready: false, selfCheck: { ok: true, message: '' }
+})
+const v3Form = reactive(emptyV3())
+const v3Loading = ref(false)
+const v3Saving = ref(false)
+const v3Loaded = ref(false)
+const v3Error = ref('')
+
+const loadV3Config = async () => {
+  v3Loading.value = true
+  v3Error.value = ''
+  try {
+    applyV3Config(await paymentAdminApi.getV3Config())
+  } catch (e) {
+    v3Error.value = e.message || 'APIv3 配置读取失败'
+  } finally {
+    v3Loading.value = false
+  }
+}
+
+const applyV3Config = (data) => {
+  Object.assign(v3Form, emptyV3(), {
+    enabled: Boolean(data?.enabled),
+    appId: data?.appId || '',
+    mchId: data?.mchId || '',
+    serialNo: data?.serialNo || '',
+    privateKey: '',
+    apiV3Key: '',
+    platformCert: data?.platformCert || '',
+    notifyUrl: data?.notifyUrl || '',
+    refundNotifyUrl: data?.refundNotifyUrl || '',
+    h5Domain: data?.h5Domain || '',
+    brandName: data?.brandName || '',
+    reconcileEnabled: data?.reconcileEnabled !== false,
+    reconcileCron: data?.reconcileCron || '0 0 10 * * ?',
+    offlineEnabled: data?.offlineEnabled !== false,
+    mockEnabled: Boolean(data?.mockEnabled),
+    hasPrivateKey: Boolean(data?.hasPrivateKey),
+    privateKeyMasked: data?.privateKeyMasked || '',
+    privateKeyFromEnv: Boolean(data?.privateKeyFromEnv),
+    hasApiV3Key: Boolean(data?.hasApiV3Key),
+    apiV3KeyMasked: data?.apiV3KeyMasked || '',
+    apiV3KeyFromEnv: Boolean(data?.apiV3KeyFromEnv),
+    platformCertFromEnv: Boolean(data?.platformCertFromEnv),
+    mockAvailable: Boolean(data?.mockAvailable),
+    ready: Boolean(data?.ready),
+    selfCheck: data?.selfCheck || { ok: true, message: '' }
+  })
+  v3Loaded.value = true
+}
+
+const saveV3Config = async () => {
+  v3Saving.value = true
+  v3Error.value = ''
+  try {
+    const view = await paymentAdminApi.saveV3Config({
+      enabled: Boolean(v3Form.enabled),
+      appId: v3Form.appId || '',
+      mchId: v3Form.mchId || '',
+      serialNo: v3Form.serialNo || '',
+      // 留空表示保持原值，避免把掩码当成新密钥提交
+      privateKey: v3Form.privateKey || '',
+      apiV3Key: v3Form.apiV3Key || '',
+      platformCert: v3Form.platformCert || '',
+      notifyUrl: v3Form.notifyUrl || '',
+      refundNotifyUrl: v3Form.refundNotifyUrl || '',
+      h5Domain: v3Form.h5Domain || '',
+      brandName: v3Form.brandName || '',
+      reconcileEnabled: Boolean(v3Form.reconcileEnabled),
+      reconcileCron: v3Form.reconcileCron || '',
+      offlineEnabled: Boolean(v3Form.offlineEnabled),
+      mockEnabled: Boolean(v3Form.mockEnabled)
+    })
+    applyV3Config(view)
+    if (view?.selfCheck && !view.selfCheck.ok) {
+      notify('自检未通过：' + view.selfCheck.message)
+    } else {
+      notify('APIv3 配置已保存')
+    }
+  } catch (e) {
+    v3Error.value = e.message || 'APIv3 配置保存失败'
+    notify(v3Error.value)
+  } finally {
+    v3Saving.value = false
+  }
+}
+
 // ===== 合同模板：仅维护 org_setting.contract_template，不改动合同生成逻辑 =====
 const CONTRACT_MAX_LENGTH = 4000
 const contractTokens = ['{{学生姓名}}', '{{家长姓名}}', '{{课程}}', '{{金额}}', '{{课时}}', '{{机构}}', '{{签署日期}}']
@@ -1375,7 +1601,7 @@ onMounted(async () => {
   await loadPoints()
   await Promise.all([loadRedemptions(), loadTvShareLink()])
   // 支付 / 合同模板是独立卡片：读取失败只在本卡片提示，不阻塞其他设置
-  await Promise.all([loadPaymentConfig(), loadContractTemplate()])
+  await Promise.all([loadPaymentConfig(), loadV3Config(), loadContractTemplate()])
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }

@@ -57,6 +57,7 @@ const routes = [
       { path: 'reports', component: () => import('../views/pc/Reports.vue'), meta: { title: '教务报表', sub: '营收、课耗、出勤与教师课时', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
       // 月结：财务只读，锁定 / 解锁按钮在页面内按角色隐藏
       { path: 'month-close', component: () => import('../views/pc/MonthClose.vue'), meta: { title: '月结锁定', sub: '锁定月快照 · 调整期入账 · 操作日志', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
+      { path: 'pay-reconcile', component: () => import('../views/pc/PayReconcile.vue'), meta: { title: '支付对账', sub: 'T-1 微信账单 · 五类差异 · 补单冲正', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
       { path: 'payroll', component: () => import('../views/pc/Payroll.vue'), meta: { title: '教师课酬', sub: '课时 / 课消 / 人次规则 · 月度生成与复核', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'tv', component: () => import('../views/pc/TvBoard.vue'), meta: { title: '数据大屏', sub: '投屏用 · 多指标轮播', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'materials', component: () => import('../views/pc/Materials.vue'), meta: { title: '教材 · 图文课 · 测验', sub: 'AI 识别教材，生成图文课与课后测验', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },

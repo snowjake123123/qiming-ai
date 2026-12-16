@@ -72,6 +72,8 @@ public final class ActionCatalog {
             new Action("invoice.void", "红冲发票", "财务", "CRITICAL", List.of("BOSS", "FINANCE"), true),
             new Action("monthClose.lock", "月结锁定", "财务", "CRITICAL", List.of("BOSS", "PLATFORM_ADMIN"), true),
             new Action("monthClose.unlock", "解锁月结", "财务", "CRITICAL", List.of("BOSS", "PLATFORM_ADMIN"), true),
+            // 支付对账：补单 / 冲正 / 忽略差异，冲正原因在服务内强制校验
+            new Action("pay.reconcile", "支付对账处理", "财务", "HIGH", List.of("BOSS", "FINANCE"), false),
             // 报表
             new Action("report.viewAll", "跨校区看数", "报表", "MID", List.of("BOSS", "FINANCE", "PLATFORM_ADMIN"), false),
             new Action("report.export", "导出报表", "报表", "MID", List.of("BOSS", "FINANCE"), false),

@@ -40,6 +40,10 @@ public class EduRefund {
     private String reviewRemark;
     private LocalDateTime reviewedAt;
     private LocalDateTime createdAt;
+    /** 线上退款成功时间（回调回写） */
+    private LocalDateTime refundTime;
+    /** 退款渠道：WECHAT / OFFLINE 等 */
+    private String refundChannel;
     // ===== 月结归属期：锁定月退费走调整期入账 =====
     /** 入账月（正常=业务归属月；调整期=发生月） */
     private String entryMonth;

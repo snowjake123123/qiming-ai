@@ -369,6 +369,34 @@ export const api = {
   parentOrders: () => http.get('/parent/orders'),
   cancelParentOrder: (id) => http.post(`/parent/orders/${id}/cancel`),
 
+  // ---------- 微信支付 APIv3 / 退款 / 日结对账 ----------
+  payConfig: () => http.get('/pay/config'),
+  savePayConfig: (payload) => http.put('/pay/config', payload),
+  payChannels: () => http.get('/pay/channels'),
+  prepay: (payload) => http.post('/pay/prepay', payload),
+  payStatus: (outTradeNo) => http.get(`/pay/orders/${outTradeNo}`),
+  closePayOrder: (outTradeNo) => http.post(`/pay/orders/${outTradeNo}/close`),
+  payOrdersOfOrder: (orderId) => http.get('/pay/orders', { params: { orderId } }),
+  executeRefund: (refundId) => http.post(`/refund/${refundId}/execute`),
+  // 本地 mock：标记微信侧已付款 / 模拟回调 / 补偿 / 注入账单行，仅 mock 开关打开时可用
+  mockPay: (payload) => http.post('/pay/mock/pay', payload),
+  mockPayNotify: (payload) => http.post('/pay/mock/notify', payload),
+  mockRefundNotify: (payload) => http.post('/pay/mock/refund-notify', payload),
+  mockCompensate: () => http.post('/pay/mock/compensate'),
+  mockBill: (payload) => http.post('/pay/mock/reconcile/bill', payload),
+  // 支付对账：批次 / 差异 / 补单 / 冲正 / 忽略 / 重跑 / 关批 / 导出
+  payReconcileBatches: () => http.get('/pay/reconcile/batches'),
+  payReconcileRun: (payload) => http.post('/pay/reconcile/run', payload),
+  payReconcileDiffs: (params) => http.get('/pay/reconcile/diffs', { params }),
+  payReconcileSupplement: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/supplement`, payload),
+  payReconcileReverse: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/reverse`, payload),
+  payReconcileIgnore: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/ignore`, payload),
+  payReconcileRerun: (id) => http.post(`/pay/reconcile/${id}/rerun`),
+  payReconcileClose: (id) => http.post(`/pay/reconcile/${id}/close`),
+  payReconcileExport: (batchId) => http.get('/pay/reconcile/diffs/export',
+    { params: batchId ? { batchId } : {}, responseType: 'blob' }),
+  payReconcileSummary: () => http.get('/pay/reconcile/summary'),
+
   // ---------- 作业拍照提交与批改 ----------
   parentHomeworks: () => http.get('/parent/homeworks'),
   parentHomework: (id) => http.get(`/parent/homeworks/${id}`),

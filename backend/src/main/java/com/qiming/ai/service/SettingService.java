@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.entity.OrgSetting;
 import com.qiming.ai.mapper.OrgSettingMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -12,6 +13,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -54,6 +56,14 @@ public class SettingService {
     public static final String DEFAULT_ATTENDANCE_SCAN_HOUR = "20:30";
 
     private final OrgSettingMapper settingMapper;
+    private final JdbcTemplate jdbcTemplate;
+
+    /**
+     * 支付配置按 mchid 反查机构等运维查询直接走 SQL，不额外建 Mapper
+     */
+    public List<Map<String, Object>> queryForList(String sql, Object... args) {
+        return jdbcTemplate.queryForList(sql, args);
+    }
 
     public int claimDailyLimit(Long orgId) {
         return intValue(KEY_CLAIM_DAILY_LIMIT, orgId, DEFAULT_CLAIM_DAILY_LIMIT);
