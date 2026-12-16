@@ -267,7 +267,13 @@ public class ContractService {
         supplement.setExpireAt(LocalDateTime.now().plusDays(30));
         supplement.setCreatedAt(LocalDateTime.now());
         supplement.setUpdatedAt(LocalDateTime.now());
-        contractMapper.insert(supplement);
+        try {
+            contractMapper.insert(supplement);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 并发生成补充协议撞号：重新取一次序号再插入（uk_contract_no 兜底）
+            supplement.setContractNo(contractNumberService.supplementNo(family, nextSupplementIndex(family)));
+            contractMapper.insert(supplement);
+        }
         // 生成即提交：家长端马上能看到待签署，不需要运营再点一次「提交签署」
         submit(supplement.getId());
         ensureSignTodo(order, supplement);
@@ -278,11 +284,12 @@ public class ContractService {
         return detail(supplement.getId());
     }
 
-    /** 族内补充协议序号：取已编号的 -BC{n} 最大值 +1，编号删了也不复用 */
+    /** 族内补充协议序号：取已编号的 -BC{n} 最大值 +1，编号删了也不复用；行锁避免并发取到同一个序号 */
     private int nextSupplementIndex(String family) {
         List<EduContract> numbered = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
                 .eq(EduContract::getOrgId, UserContext.orgId())
-                .likeRight(EduContract::getContractNo, family + "-BC"));
+                .likeRight(EduContract::getContractNo, family + "-BC")
+                .last("FOR UPDATE"));
         int max = 0;
         for (EduContract contract : numbered) {
             String no = contract.getContractNo();
@@ -387,6 +394,11 @@ public class ContractService {
         // 且只允许对链上最新一版重签，避免对已作废的 v1 再签出一个重复的 v2
         Long rootId = parentOf(old);
         String type = old.getContractType() == null ? TYPE_MAIN : old.getContractType();
+        // 行锁串行化同族重签：并发重签不能取到同一个版本号（uk_contract_no 是最后兜底）
+        contractMapper.selectOne(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, old.getOrgId())
+                .eq(EduContract::getId, rootId)
+                .last("FOR UPDATE"));
         List<EduContract> chain = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
                 .eq(EduContract::getOrgId, old.getOrgId())
                 .eq(EduContract::getContractType, type)
@@ -417,7 +429,11 @@ public class ContractService {
         fresh.setExpireAt(LocalDateTime.now().plusDays(30));
         fresh.setCreatedAt(LocalDateTime.now());
         fresh.setUpdatedAt(LocalDateTime.now());
-        contractMapper.insert(fresh);
+        try {
+            contractMapper.insert(fresh);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            throw new BizException(409, "合同编号冲突（可能有人同时在重签），请刷新后重试");
+        }
         old.setStatus(STATUS_VOID);
         old.setSupersededById(fresh.getId());
         old.setVoidedAt(LocalDateTime.now());

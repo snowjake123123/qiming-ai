@@ -38,6 +38,7 @@ public class OrgController {
     private final com.qiming.ai.service.FeatureService featureService;
     private final PlatformAccessLogMapper accessLogMapper;
     private final com.qiming.ai.service.TodoService todoService;
+    private final com.qiming.ai.service.ActionPermissionService actionPermissionService;
 
     private void requirePlatformAdmin() {
         if (!"PLATFORM_ADMIN".equals(UserContext.get().role())) {
@@ -80,6 +81,8 @@ public class OrgController {
         org.setStatus("ACTIVE");
         org.setCreatedAt(LocalDateTime.now());
         orgMapper.insert(org);
+        // 新机构立即初始化动作权限矩阵，否则非管理员角色会因「缺行 = 拒绝」被全部 4031
+        actionPermissionService.initializeOrg(org.getId());
 
         // 新企业默认一个「总部」校区，校长与后续新增人员都从这里归属
         Campus headquarters = new Campus();

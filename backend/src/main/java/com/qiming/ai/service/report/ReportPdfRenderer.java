@@ -59,8 +59,11 @@ public class ReportPdfRenderer {
     private static final float[] RED = {0.75f, 0.22f, 0.17f};
     private static final float[] WHITE = {1f, 1f, 1f};
 
-    private static volatile byte[] regularBytes;
-    private static volatile byte[] boldBytes;
+    /** 字体只读一次并常驻：类初始化由 JVM 保证线程安全，避免并发首次导出重复读 10MB+ 字体 */
+    private static final class FontCache {
+        static final byte[] REGULAR = readFont("/fonts/NotoSansSC-Regular.ttf");
+        static final byte[] BOLD = readFont("/fonts/NotoSansSC-Bold.ttf");
+    }
 
     public byte[] render(Report report, PdfMeta meta) throws IOException {
         try (PDDocument document = new PDDocument()) {
@@ -76,16 +79,7 @@ public class ReportPdfRenderer {
     }
 
     private static byte[] fontBytes(boolean bold) {
-        if (bold) {
-            if (boldBytes == null) {
-                boldBytes = readFont("/fonts/NotoSansSC-Bold.ttf");
-            }
-            return boldBytes;
-        }
-        if (regularBytes == null) {
-            regularBytes = readFont("/fonts/NotoSansSC-Regular.ttf");
-        }
-        return regularBytes;
+        return bold ? FontCache.BOLD : FontCache.REGULAR;
     }
 
     private static byte[] readFont(String path) {

@@ -115,22 +115,32 @@ public class ContractController {
         return Result.ok(contractService.detail(id));
     }
 
-    public record SignRequest(String signerName) {
+    public record SignRequest(String signerName, String reason) {
     }
 
     /**
-     * 家长签署：只允许家长账号签署自己孩子的合同，记录签署人、时间与 IP。
-     * 校方代签走 {@link #counterSign}，两者权限与留痕口径不同。
+     * 签署：家长账号签自己孩子的合同走原路径；内部角色调用同一路径时自动转成「校方代签」语义，
+     * 校验 {@code contract.sign} 动作并要求原因（≥5 字），不再直接 403，兼容旧前端与旧脚本。
      */
     @PostMapping("/{id}/sign")
     public Result<Map<String, Object>> sign(@PathVariable Long id,
                                             @RequestBody(required = false) SignRequest request,
                                             HttpServletRequest servletRequest) {
+        String signer = request == null || request.signerName() == null || request.signerName().isBlank()
+                ? null : request.signerName().trim();
         if (!scopeService.isParent()) {
-            throw new BizException(403, "家长签署入口仅供家长账号使用，校方请使用「代签登记」");
+            // 旧签署入口转代签：与 /counter-sign 同一套动作权限与原因留痕
+            requireSchoolSide();
+            requireContractAccess(id);
+            String reason = servletRequest.getParameter("reason");
+            if ((reason == null || reason.isBlank()) && request != null) {
+                reason = request.reason();
+            }
+            actionPermissionService.enforce("contract.sign", reason, "contract", id, "旧签署入口转校方代签");
+            String schoolSigner = signer == null ? UserContext.get().name() : signer;
+            return Result.ok(contractService.sign(id, schoolSigner, clientIp(servletRequest)));
         }
         requireContractAccess(id);
-        String signer = request == null ? null : request.signerName();
         return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
     }
 

@@ -8,6 +8,7 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -30,6 +31,7 @@ public class ActionPermissionSchemaMigration implements ApplicationRunner {
     private static final List<String> ALL_ROLES = List.of("BOSS", "SALES", "TEACHER", "FINANCE", "PLATFORM_ADMIN");
 
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
     public void run(ApplicationArguments args) {
@@ -106,9 +108,20 @@ public class ActionPermissionSchemaMigration implements ApplicationRunner {
      * （PLATFORM_ADMIN 走管理员豁免，默认全开）；只补缺失行，不覆盖已有配置。
      */
     private int backfillPerms() {
+        Integer inserted = transactionTemplate.execute(status -> doBackfillPerms());
+        return inserted == null ? 0 : inserted;
+    }
+
+    /**
+     * 多实例同时启动时，先用 {@code SELECT ... FOR UPDATE} 锁住机构行再回填，
+     * 第二个实例会排队等第一个提交，看到已有行后直接跳过；唯一键冲突也当作并发已初始化处理，
+     * 不再让回填异常把启动打断。
+     */
+    private int doBackfillPerms() {
         List<Long> orgIds = jdbcTemplate.queryForList("SELECT id FROM sys_org", Long.class);
         int inserted = 0;
         for (Long orgId : orgIds) {
+            jdbcTemplate.queryForList("SELECT id FROM sys_org WHERE id = ? FOR UPDATE", Long.class, orgId);
             for (ActionCatalog.Action action : ActionCatalog.ACTIONS) {
                 for (String role : ALL_ROLES) {
                     Integer exists = jdbcTemplate.queryForObject(
@@ -118,10 +131,15 @@ public class ActionPermissionSchemaMigration implements ApplicationRunner {
                         continue;
                     }
                     boolean allowed = action.defaultRoles().contains(role) || "PLATFORM_ADMIN".equals(role);
-                    jdbcTemplate.update("INSERT INTO sys_action_perm (org_id, role, action_code, allowed,"
-                                    + " updated_by, updated_at) VALUES (?,?,?,?,NULL,?)",
-                            orgId, role, action.code(), allowed ? 1 : 0, LocalDateTime.now());
-                    inserted++;
+                    try {
+                        jdbcTemplate.update("INSERT INTO sys_action_perm (org_id, role, action_code, allowed,"
+                                        + " updated_by, updated_at) VALUES (?,?,?,?,NULL,?)",
+                                orgId, role, action.code(), allowed ? 1 : 0, LocalDateTime.now());
+                        inserted++;
+                    } catch (org.springframework.dao.DuplicateKeyException e) {
+                        log.debug("action perm already initialized by another instance: org={} role={} code={}",
+                                orgId, role, action.code());
+                    }
                 }
             }
         }

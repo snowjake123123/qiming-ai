@@ -33,16 +33,14 @@ public class GiftBackfillController {
     private final GiftBackfillService giftBackfillService;
     private final ScopeService scopeService;
 
-    /** 差异清单：台账有、课包缺的历史赠课单 */
-    @RequireAction("permission.edit")
+    /** 差异清单：台账有、课包缺的历史赠课单（只读，不要求原因，权限由 requireAdmin 把关） */
     @GetMapping("/admin/gift-backfill/diff")
     public Result<Map<String, Object>> diff(@RequestParam(required = false) Long orgId,
                                             @RequestParam(defaultValue = "200") int limit) {
         return Result.ok(giftBackfillService.diff(readOrg(orgId), limit));
     }
 
-    /** 预演：只出报告，不写库 */
-    @RequireAction("permission.edit")
+    /** 预演：只出报告，不写库（只读语义，不要求原因） */
     @PostMapping("/admin/gift-backfill/dry-run")
     public Result<Map<String, Object>> dryRun(@RequestParam(required = false) Long orgId,
                                               @RequestParam(defaultValue = "200") int limit) {
@@ -83,8 +81,7 @@ public class GiftBackfillController {
         return Result.ok(giftBackfillService.single(orgId, UserContext.userId(), id, reasonOf(reason, body)));
     }
 
-    /** 执行记录 */
-    @RequireAction("permission.edit")
+    /** 执行记录（只读，不要求原因） */
     @GetMapping("/admin/gift-backfill/runs")
     public Result<List<Map<String, Object>>> runs(@RequestParam(required = false) Long orgId,
                                                   @RequestParam(defaultValue = "20") int limit) {

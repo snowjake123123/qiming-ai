@@ -118,12 +118,17 @@ public class ContractNumberSchemaMigration implements ApplicationRunner {
             log.info("index {} created on {}", name, table);
         } catch (Exception e) {
             String message = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
-            if (message.contains("already exists") || message.contains("1061") || message.contains("duplicate")) {
+            if (message.contains("already exists") || message.contains("1061")) {
                 return;
             }
-            log.warn("index {} 创建失败，通常是存在重复数据；请先执行 "
-                    + "SELECT org_id, contract_no, COUNT(*) FROM edu_contract WHERE contract_no IS NOT NULL "
-                    + "GROUP BY org_id, contract_no HAVING COUNT(*) > 1 清理后再重启：{}", name, e.getMessage());
+            String hint = "请先执行 SELECT org_id, contract_no, COUNT(*) FROM edu_contract "
+                    + "WHERE contract_no IS NOT NULL GROUP BY org_id, contract_no HAVING COUNT(*) > 1 清理重复编号后重启";
+            if (unique) {
+                // 唯一索引是合同编号的最后一道防线，建不上不能静默降级：直接阻断启动
+                throw new IllegalStateException("唯一索引 " + name + " 创建失败（" + table + " " + columns
+                        + "），" + hint + "：", e);
+            }
+            log.warn("index {} 创建失败，通常是存在重复数据；{}：{}", name, hint, e.getMessage());
         }
     }
 

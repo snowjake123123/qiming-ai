@@ -444,12 +444,32 @@ public class EnrollmentService {
         if (nz(order.getPaid()).compareTo(BigDecimal.ZERO) > 0) {
             throw new BizException("该订单已有实收金额，请走退费流程，不能直接取消");
         }
-        order.setStatus("CANCELLED");
-        String remark = order.getRemark();
-        if (remark != null && (remark.contains("请补录") || remark.contains("未收款"))) {
-            order.setRemark("报名已取消，无需补录金额与课时");
+        String cancelRemark = order.getRemark();
+        if (cancelRemark != null && (cancelRemark.contains("请补录") || cancelRemark.contains("未收款"))) {
+            cancelRemark = "报名已取消，无需补录金额与课时";
         }
-        orderMapper.updateById(order);
+        // 状态条件更新：支付回调可能刚把订单改成 PAID 并写入 paid，这里不能把订单覆盖回 CANCELLED
+        int cancelledRows = orderMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<EduOrder>()
+                        .eq(EduOrder::getId, order.getId())
+                        .eq(EduOrder::getOrgId, order.getOrgId())
+                        .eq(EduOrder::getPaid, BigDecimal.ZERO)
+                        .notIn(EduOrder::getStatus, List.of("PAID", "CANCELLED", "REFUNDED"))
+                        .set(EduOrder::getStatus, "CANCELLED")
+                        .set(EduOrder::getRemark, cancelRemark));
+        if (cancelledRows == 0) {
+            EduOrder fresh = orderMapper.selectById(order.getId());
+            if (fresh != null && nz(fresh.getPaid()).compareTo(BigDecimal.ZERO) > 0) {
+                throw new BizException("该订单已收款，不能取消");
+            }
+            result.put("status", fresh == null ? order.getStatus() : fresh.getStatus());
+            result.put("cancelled", true);
+            result.put("alreadyCancelled", true);
+            result.put("revokedLessons", 0);
+            return result;
+        }
+        order.setStatus("CANCELLED");
+        order.setRemark(cancelRemark);
         // 回收本单已发的未使用课时（赠课单开单即发课时，取消后不能继续挂在学员账户上）
         List<HourPackage> packages = packageMapper.selectList(new LambdaQueryWrapper<HourPackage>()
                 .eq(HourPackage::getOrgId, order.getOrgId())

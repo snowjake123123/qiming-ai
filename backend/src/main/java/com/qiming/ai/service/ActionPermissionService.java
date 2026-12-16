@@ -82,6 +82,37 @@ public class ActionPermissionService {
         return result;
     }
 
+    /**
+     * 新机构初始化：按动作字典给每个角色补齐授权行。
+     * 不补会导致非管理员角色在 {@link #allowed} 里命中「缺行 = 拒绝」而全部 4031。
+     * 幂等：已有行跳过，并发初始化撞唯一键也只记录不抛错。
+     */
+    public void initializeOrg(Long orgId) {
+        if (orgId == null) {
+            return;
+        }
+        List<String> roles = List.of("BOSS", "SALES", "TEACHER", "FINANCE", "PLATFORM_ADMIN");
+        for (ActionCatalog.Action action : ActionCatalog.ACTIONS) {
+            for (String role : roles) {
+                Integer exists = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM sys_action_perm WHERE org_id = ? AND role = ? AND action_code = ?",
+                        Integer.class, orgId, role, action.code());
+                if (exists != null && exists > 0) {
+                    continue;
+                }
+                boolean allowed = action.defaultRoles().contains(role) || "PLATFORM_ADMIN".equals(role);
+                try {
+                    jdbcTemplate.update("INSERT INTO sys_action_perm (org_id, role, action_code, allowed,"
+                                    + " updated_by, updated_at) VALUES (?,?,?,?,NULL,?)",
+                            orgId, role, action.code(), allowed ? 1 : 0, LocalDateTime.now());
+                } catch (org.springframework.dao.DuplicateKeyException e) {
+                    log.debug("action perm already initialized: org={} role={} code={}", orgId, role, action.code());
+                }
+            }
+        }
+        cache.remove(orgId);
+    }
+
     /** 当前角色可执行的动作集合，供 /auth/me 与前端 v-action 指令使用 */
     public Set<String> actionsFor(Long orgId, String role) {
         Set<String> result = new LinkedHashSet<>();
@@ -176,10 +207,20 @@ public class ActionPermissionService {
      * 校验并写动作日志，同时把动作编码放进上下文，供旧角色判断在 DENY 模式下放行。
      */
     public void enforce(String code, String reason, String targetType, Long targetId, String detail) {
+        // 嵌套调用（如旧入口转代签）先记住外层动作码，结束后还原，避免污染当前请求的动作上下文
+        String previous = com.qiming.ai.common.ActionContext.get();
         com.qiming.ai.common.ActionContext.set(code);
-        requireBodyReason(code, reason);
-        check(UserContext.orgId(), UserContext.userId(), UserContext.get().role(), code, reason,
-                targetType, targetId, detail, null);
+        try {
+            requireBodyReason(code, reason);
+            check(UserContext.orgId(), UserContext.userId(), UserContext.get().role(), code, reason,
+                    targetType, targetId, detail, null);
+        } finally {
+            if (previous == null) {
+                com.qiming.ai.common.ActionContext.clear();
+            } else {
+                com.qiming.ai.common.ActionContext.set(previous);
+            }
+        }
     }
 
     /** 已强制原因的动作用；随批次逐步扩大，避免一次性拦住还没有原因输入的旧页面 */

@@ -265,6 +265,18 @@ public class MonthCloseService {
         }
     }
 
+    /**
+     * 收款前校验：锁定月订单不能再登记收款（线上 / 线下同一口径），
+     * 避免锁定月实收被改动，导致快照与实时数据不一致。
+     */
+    public void assertCollectable(EduOrder order) {
+        String month = monthOf(order == null ? null : order.getCreatedAt());
+        if (isLocked(UserContext.orgId(), month)) {
+            throw new BizException(400, "该订单归属月（" + month
+                    + "）已锁定，不能再登记收款；如确需入账请先解锁或由财务在调整期登记");
+        }
+    }
+
     public void assertPayrollWritable(String payMonth, String action) {
         if (isLocked(UserContext.orgId(), payMonth)) {
             throw new BizException(400, "该月已锁定，请走冲正+补发");

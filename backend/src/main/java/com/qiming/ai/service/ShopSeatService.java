@@ -586,12 +586,7 @@ public class ShopSeatService {
         if (order == null || order.getId() == null) {
             return;
         }
-        int sold = seatMapper.update(null, new LambdaUpdateWrapper<EduShopSeat>()
-                .eq(EduShopSeat::getOrderId, order.getId())
-                .eq(EduShopSeat::getStatus, EduShopSeat.STATUS_LOCKED)
-                .set(EduShopSeat::getStatus, EduShopSeat.STATUS_SOLD)
-                .set(EduShopSeat::getLockExpireAt, null)
-                .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
+        int sold = holdSoldSeats(order.getId());
         if (sold > 0) {
             log.info("shop seats sold order={} count={}", order.getOrderNo(), sold);
         }
@@ -620,6 +615,23 @@ public class ShopSeatService {
             // 收款已入账，合同自动生成失败不能回滚资金，留日志由运营在后台补生成
             log.warn("shop auto contract failed order={} reason={}", order.getOrderNo(), e.getMessage());
         }
+    }
+
+    /**
+     * 把订单仍处于 LOCKED 的座位置 SOLD（条件更新，幂等）。
+     * 锁定月收到支付时也用它先占住座位，避免释放任务把已付款订单改回 CANCELLED。
+     */
+    @Transactional
+    public int holdSoldSeats(Long orderId) {
+        if (orderId == null) {
+            return 0;
+        }
+        return seatMapper.update(null, new LambdaUpdateWrapper<EduShopSeat>()
+                .eq(EduShopSeat::getOrderId, orderId)
+                .eq(EduShopSeat::getStatus, EduShopSeat.STATUS_LOCKED)
+                .set(EduShopSeat::getStatus, EduShopSeat.STATUS_SOLD)
+                .set(EduShopSeat::getLockExpireAt, null)
+                .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
     }
 
     private void ensureSignTodo(EduOrder order, Long contractId, Map<String, Object> contract) {
@@ -729,11 +741,17 @@ public class ShopSeatService {
         } catch (Exception e) {
             log.warn("cancel unpaid shop order {} failed: {}", order.getOrderNo(), e.getMessage());
             try {
-                orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
+                // 兜底取消也必须带状态 / 实收条件：已支付订单不能被改回 CANCELLED
+                int rows = orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
                         .eq(EduOrder::getId, order.getId())
                         .eq(EduOrder::getOrgId, order.getOrgId())
+                        .eq(EduOrder::getPaid, 0)
+                        .notIn(EduOrder::getStatus, List.of("PAID", "CANCELLED", "REFUNDED"))
                         .set(EduOrder::getStatus, "CANCELLED"));
-                return true;
+                if (rows == 0) {
+                    log.info("force cancel skipped, order already paid or closed: {}", order.getOrderNo());
+                }
+                return rows > 0;
             } catch (Exception inner) {
                 log.warn("force cancel order {} failed: {}", order.getOrderNo(), inner.getMessage());
                 return false;
