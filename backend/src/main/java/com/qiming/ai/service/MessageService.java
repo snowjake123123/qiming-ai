@@ -899,9 +899,22 @@ public class MessageService {
 
     public Map<String, Object> logs(Long orgId, String templateCode, String channel, String status,
                                     String from, String to, String keyword, Integer page, Integer size) {
+        return logs(orgId, null, templateCode, channel, status, from, to, keyword, page, size);
+    }
+
+    /**
+     * 发送记录：senderId 不为空时只返回该员工触发的记录（顾问 / 老师的数据范围），
+     * 校长、财务、平台管理员传 null 看全机构。
+     */
+    public Map<String, Object> logs(Long orgId, Long senderId, String templateCode, String channel, String status,
+                                    String from, String to, String keyword, Integer page, Integer size) {
         StringBuilder where = new StringBuilder(" WHERE org_id = ?");
         List<Object> args = new ArrayList<>();
         args.add(orgId);
+        if (senderId != null) {
+            where.append(" AND sender_id = ?");
+            args.add(senderId);
+        }
         if (notBlank(templateCode)) {
             where.append(" AND template_code = ?");
             args.add(templateCode);
@@ -939,7 +952,7 @@ public class MessageService {
         List<Map<String, Object>> items = jdbcTemplate.query(
                 "SELECT id, event_id, template_code, channel, receiver_type, receiver_id, phone, status,"
                         + " provider_msg_id, error_code, error_msg, retry_count, scheduled_at, sent_at,"
-                        + " delivered_at, read_at, ref_type, ref_id, content, created_at FROM msg_send_log"
+                        + " delivered_at, read_at, ref_type, ref_id, content, sender_id, created_at FROM msg_send_log"
                         + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
                 (rs, i) -> {
                     Map<String, Object> item = rowMap(rs);
@@ -957,6 +970,7 @@ public class MessageService {
                     item.put("readAt", item.remove("read_at"));
                     item.put("refType", item.remove("ref_type"));
                     item.put("refId", item.remove("ref_id"));
+                    item.put("senderId", item.remove("sender_id"));
                     item.put("createdAt", item.remove("created_at"));
                     return item;
                 }, pageArgs.toArray());
@@ -1139,6 +1153,17 @@ public class MessageService {
                 + " AND channel = 'INBOX' AND read_at IS NULL", LocalDateTime.now(), logId, orgId);
     }
 
+    /** 员工站内信未读数：与「我的通知」列表同一口径（INBOX + SENT + read_at IS NULL） */
+    public long unreadStaff(Long orgId, Long staffId) {
+        if (orgId == null || staffId == null) {
+            return 0;
+        }
+        Integer unread = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM msg_send_log WHERE org_id = ?"
+                + " AND channel = 'INBOX' AND status = 'SENT' AND read_at IS NULL"
+                + " AND receiver_type = ? AND receiver_id = ?", Integer.class, orgId, RECEIVER_STAFF, staffId);
+        return unread == null ? 0 : unread;
+    }
+
     public Map<String, Object> parentSetting(Long orgId, Long studentId) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("visible", anyChannelReady(orgId));
@@ -1189,16 +1214,19 @@ public class MessageService {
             variablesJson = "{}";
         }
         LocalDateTime now = LocalDateTime.now();
+        // 触发人：员工手动发送时记录本人，定时任务 / 回调没有登录态记为 null（系统触发）
+        Long senderId = UserContext.current() == null ? null : UserContext.current().id();
         jdbcTemplate.update("INSERT INTO msg_send_log(org_id, event_id, template_code, channel, receiver_type,"
                         + " receiver_id, phone, openid, ref_type, ref_id, variables, content, status, provider_msg_id,"
-                        + " error_code, error_msg, retry_count, next_retry_at, scheduled_at, sent_at, created_at)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+                        + " error_code, error_msg, retry_count, next_retry_at, scheduled_at, sent_at, sender_id,"
+                        + " created_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
                 req.orgId(), eventId, req.templateCode(), channel, req.receiverType(), req.receiverId(),
                 maskPhone(phone), openid, req.refType(), req.refId(), variablesJson, content, status, providerId,
                 errorCode, clip(errorMsg, 200),
                 extra == null ? null : extra.get("nextRetryAt"),
                 extra == null ? null : extra.get("scheduledAt"),
-                STATUS_SENT.equals(status) ? now : null, now);
+                STATUS_SENT.equals(status) ? now : null, senderId, now);
         Long id = jdbcTemplate.queryForObject("SELECT MAX(id) FROM msg_send_log WHERE event_id = ?",
                 Long.class, eventId);
         if (STATUS_FAILED.equals(status)) {

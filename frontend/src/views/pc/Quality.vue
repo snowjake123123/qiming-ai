@@ -421,7 +421,7 @@ const createTodo = async () => {
   savingTodo.value = true
   try {
     const result = await api.qualityTodo(detail.value.id)
-    notify(result.assigneeId ? '已生成跟进待办，负责人可在待办中心处理' : '已生成跟进待办')
+    notify(result.assigneeId ? '已生成跟进待办，负责人可在待办处理' : '已生成跟进待办')
   } catch (e) {
     notify(e.message)
   } finally {

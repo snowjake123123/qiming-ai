@@ -2232,9 +2232,19 @@ onMounted(async () => {
     from.setDate(from.getDate() - 90)
     range.from = from.toISOString().slice(0, 10)
   }
+  // 待办「去处理」跳转：?tab=refund&refundId=123 直接打开退费台账的审批抽屉（字段完整，一次通过）
+  const wantRefund = String(route.query.tab || '') === 'refund'
   // 先订单后退费：订单失败时两处计数一起归零，不出现 0 与 27 并存
   const ok = await loadOrders()
-  if (ok && canCreateOrder.value) await loadRefunds()
+  if (ok && canCreateOrder.value) {
+    await loadRefunds()
+    if (wantRefund) {
+      tab.value = 'refunds'
+      const refundId = Number(route.query.refundId || 0)
+      const record = refundId ? refunds.value.find((item) => Number(item.id) === refundId) : null
+      if (record) openReview(record)
+    }
+  }
   await loadStudents()
   api.payChannels().then((data) => { payChannels.value = data || {} }).catch(() => {})
   try {

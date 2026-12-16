@@ -37,6 +37,58 @@ public class TodoService {
     private static final List<String> NON_ACTIONABLE_TYPES =
             List.of("PLATFORM_ACCESS", "COURSEWARE_REVIEW_RESULT");
 
+    // ==================== 分类（IA 合并：审批并入待办，一级入口只留待办 / 消息） ====================
+
+    public static final String CATEGORY_APPROVAL = "APPROVAL";
+    public static final String CATEGORY_TEACHING = "TEACHING";
+    public static final String CATEGORY_FINANCE = "FINANCE";
+    public static final String CATEGORY_CONTRACT = "CONTRACT";
+    public static final List<String> CATEGORIES =
+            List.of(CATEGORY_APPROVAL, CATEGORY_TEACHING, CATEGORY_FINANCE, CATEGORY_CONTRACT);
+
+    /**
+     * 待办类型 → 四个 Tab 的映射。历史数据不迁移，读的时候按 type 归入分类，
+     * 未登记的类型统一落到「教务」，保证任何一条历史 PENDING 都能在 Tab 里找到。
+     */
+    private static final java.util.Map<String, String> TYPE_CATEGORY = java.util.Map.ofEntries(
+            // 审批：凡需审批必有待办（请假 / 退费 / 异动 / 赠课 / 赠课撤销）
+            java.util.Map.entry("LEAVE_APPROVAL", CATEGORY_APPROVAL),
+            java.util.Map.entry("REFUND_APPROVAL", CATEGORY_APPROVAL),
+            java.util.Map.entry("STUDENT_CHANGE_APPROVAL", CATEGORY_APPROVAL),
+            java.util.Map.entry("ORDER_GIFT_APPROVAL", CATEGORY_APPROVAL),
+            java.util.Map.entry("GIFT_REVOKE_APPROVAL", CATEGORY_APPROVAL),
+            // 合同
+            java.util.Map.entry("CONTRACT_SIGN_PENDING", CATEGORY_CONTRACT),
+            java.util.Map.entry("CONTRACT_REGENERATE", CATEGORY_CONTRACT),
+            java.util.Map.entry("CONTRACT_RENEW", CATEGORY_CONTRACT),
+            // 财务
+            java.util.Map.entry("PAY_RECONCILE_DIFF", CATEGORY_FINANCE),
+            java.util.Map.entry("PAY_UNCLAIMED", CATEGORY_FINANCE),
+            java.util.Map.entry("PAY_REFUND_FAILED", CATEGORY_FINANCE),
+            java.util.Map.entry("PAYMENT_LOCKED_MONTH", CATEGORY_FINANCE),
+            java.util.Map.entry("PAYROLL_CONFIRM", CATEGORY_FINANCE),
+            java.util.Map.entry("ORDER_AMOUNT_PENDING", CATEGORY_FINANCE),
+            java.util.Map.entry("MSG_SEND_ALERT", CATEGORY_FINANCE),
+            java.util.Map.entry("AI_CREDIT_ALERT", CATEGORY_FINANCE),
+            // 教务
+            java.util.Map.entry("LESSON_ROLLCALL_MISSED", CATEGORY_TEACHING),
+            java.util.Map.entry("LESSON_FINISH_PENDING", CATEGORY_TEACHING),
+            java.util.Map.entry("LESSON_OVERDRAFT", CATEGORY_TEACHING),
+            java.util.Map.entry("MAKEUP_PENDING", CATEGORY_TEACHING),
+            java.util.Map.entry("ATTENDANCE_EXCEPTION", CATEGORY_TEACHING),
+            java.util.Map.entry("ASSESSMENT_FAILED", CATEGORY_TEACHING),
+            java.util.Map.entry("NOTICE_SEND_FAILED", CATEGORY_TEACHING),
+            java.util.Map.entry("PAYMENT_RECEIVED", CATEGORY_TEACHING),
+            java.util.Map.entry("MANUAL", CATEGORY_TEACHING));
+
+    /** 待办类型归入哪个 Tab；未登记类型默认「教务」 */
+    public static String categoryOf(String type) {
+        if (type == null) {
+            return CATEGORY_TEACHING;
+        }
+        return TYPE_CATEGORY.getOrDefault(type, CATEGORY_TEACHING);
+    }
+
     /**
      * 生成待办：审核回调、定时任务、家长会/交接等都走这里，统一交给同一个判重入口
      */
@@ -186,6 +238,39 @@ public class TodoService {
 
     public long pendingCount() {
         return countByStatus("PENDING");
+    }
+
+    /**
+     * 待处理待办按分类汇总，供 /api/workbench/summary 统一出数：
+     * 侧栏 badge、工作台卡、待办 Tab、移动底栏都读这一份，不再各自查表。
+     * 与 {@link #list(String)} 使用同一套数据范围与非业务过滤口径。
+     */
+    public java.util.Map<String, Object> pendingStats() {
+        LambdaQueryWrapper<SysTodo> query = new LambdaQueryWrapper<SysTodo>()
+                .eq(SysTodo::getOrgId, UserContext.orgId())
+                .eq(SysTodo::getStatus, "PENDING")
+                .notIn(SysTodo::getType, NON_ACTIONABLE_TYPES);
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            query.eq(SysTodo::getAssigneeId, UserContext.userId());
+        }
+        LocalDateTime now = LocalDateTime.now();
+        java.util.Map<String, Long> byCategory = new java.util.LinkedHashMap<>();
+        CATEGORIES.forEach(category -> byCategory.put(category, 0L));
+        long[] overdue = {0};
+        long[] total = {0};
+        for (SysTodo todo : todoMapper.selectList(query)) {
+            String category = categoryOf(todo.getType());
+            byCategory.merge(category, 1L, Long::sum);
+            total[0]++;
+            if (todo.getDueAt() != null && todo.getDueAt().isBefore(now)) {
+                overdue[0]++;
+            }
+        }
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("total", total[0]);
+        result.put("overdue", overdue[0]);
+        result.put("byCategory", byCategory);
+        return result;
     }
 
     /**

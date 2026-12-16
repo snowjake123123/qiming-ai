@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <div class="page-title">提醒中心</div>
+        <div class="page-title">上课提醒</div>
         <div class="page-sub">按课表生成上课提醒，发送时按「微信模板消息 → 企微客服消息 → 短信」自动降级，失败行可展开看每个通道的原因</div>
       </div>
       <div class="page-actions">

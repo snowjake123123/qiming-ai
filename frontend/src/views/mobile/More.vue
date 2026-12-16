@@ -14,10 +14,10 @@
     </div>
 
     <router-link v-if="auth.user?.role !== 'PARENT'" to="/m/todos" class="m-row acc todo-entry"
-                 :aria-label="`待办中心，待处理 ${todosCount} 条，共 ${todosTotal} 条`">
+                 :aria-label="`待办，待处理 ${todosCount} 条，共 ${todosTotal} 条`">
       <Icon name="bell" :size="18" />
       <div class="meta">
-        <b class="todo-title">待办中心 ·<i class="todo-count" :class="{ zero: !todosCount }" aria-hidden="true">{{ todosCount }}</i></b>
+        <b class="todo-title">待办 ·<i class="todo-count" :class="{ zero: !todosCount }" aria-hidden="true">{{ todosCount }}</i></b>
         <span>{{ todoSub }}</span>
       </div>
       <Icon name="arrow" :size="15" />
@@ -39,7 +39,7 @@
     <div class="m-list">
       <router-link to="/m/messages" class="m-row acc">
         <Icon name="bell" :size="18" />
-        <div class="meta"><b>站内信</b><span>系统通知与业务提醒，未读可在消息中心处理</span></div>
+        <div class="meta"><b>消息</b><span>我收到的系统通知与业务提醒</span></div>
         <Icon name="arrow" :size="15" />
       </router-link>
       <button class="m-row acc" @click="pwdOpen = true">
@@ -131,7 +131,7 @@ const todoSub = computed(() => {
     const leave = Number(badges.value.leavesTodo || 0)
     // 点评 / 作业 / 请假是独立业务待办，不在待办中心总数里：
     // 用「另有」并列展示，不再用「其中」制造归属关系，避免 9+1+1 与总数对不上
-    return `待办中心 待处理 ${todosCount.value} / 共 ${todosTotal.value}；另有待点评 ${checkin} 条、待批改作业 ${homework} 条、待审请假 ${leave} 条`
+    return `待办 待处理 ${todosCount.value} / 共 ${todosTotal.value}；另有待点评 ${checkin} 条、待批改作业 ${homework} 条、待审请假 ${leave} 条`
   }
   return todosCount.value > 0
     ? `待处理 ${todosCount.value} 条 / 共 ${todosTotal.value} 条，点进来看具体待办`
@@ -190,7 +190,7 @@ const menus = {
         { path: '/m/leaves', label: '请假审批', sub: '家长请假处理', icon: 'check' },
         { path: '/m/coursewares', label: '在线课件', sub: '上课直接打开', icon: 'book' },
         { path: '/m/album', label: '课堂相册', sub: '照片视频分享', icon: 'image' },
-        { path: '/m/notices', label: '提醒中心', sub: '上课提醒触达', icon: 'bell' },
+        { path: '/m/notices', label: '上课提醒', sub: '上课提醒触达', icon: 'bell' },
         { path: '/m/feedback', label: '课后反馈', sub: '一键生成反馈', icon: 'feedback' },
         { path: '/m/checkin', label: '打卡纠音', sub: '录音与评分', icon: 'mic' },
         { path: '/m/review', label: '打卡点评', sub: '确认老师点评', icon: 'checkin' }
@@ -219,7 +219,7 @@ const menus = {
         { path: '/m/feedback', label: '课后反馈', sub: '说一句就够', icon: 'feedback' },
         { path: '/m/payroll', label: '我的工资条', sub: '已确认 / 已发放课酬', icon: 'wallet' },
         { path: '/m/album', label: '课堂相册', sub: '上传照片视频', icon: 'image' },
-        { path: '/m/notices', label: '提醒中心', sub: '上课提醒', icon: 'bell' },
+        { path: '/m/notices', label: '上课提醒', sub: '上课提醒', icon: 'bell' },
         { path: '/m/leaves', label: '请假审批', sub: '本班请假处理', icon: 'check' }
       ]
     },
@@ -237,7 +237,8 @@ const menus = {
       items: [
         { path: '/m/leads', label: '线索跟进', sub: '我的线索与公海', icon: 'leads' },
         { path: '/m/trials', label: '试听跟进', sub: '邀约与到店', icon: 'target' },
-        { path: '/m/wecom', label: '企微消息', sub: '直接回复家长', icon: 'chat' }
+        { path: '/m/wecom', label: '企微消息', sub: '直接回复家长', icon: 'chat' },
+        { path: '/m/renewal', label: '续费方案', sub: '课时不足与到期跟进', icon: 'renew' }
       ]
     }
   ],

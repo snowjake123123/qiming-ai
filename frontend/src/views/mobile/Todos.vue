@@ -1,5 +1,17 @@
 <template>
   <div class="m-page">
+    <!-- 续费从底部 tab 移入待办：入口卡保留，功能不丢 -->
+    <router-link v-if="canSeeRenewal" to="/m/renewal" class="m-card renew-entry">
+      <div class="row">
+        <div>
+          <b>续费方案</b>
+          <div class="small muted">课时不足 / 到期学员的风险与话术</div>
+        </div>
+        <span class="spacer"></span>
+        <span class="tag tag-amber">去跟进</span>
+      </div>
+    </router-link>
+
     <div class="chip-tabs" style="margin-bottom: 12px">
       <button v-for="t in tabs" :key="t.value" :class="{ on: status === t.value }" @click="setStatus(t.value)">
         {{ t.label }}
@@ -19,6 +31,9 @@
         <div class="row" style="margin-top: 8px">
           <span class="small muted">{{ todo.status === 'DONE' ? '已完成' : '待处理' }}</span>
           <span class="spacer"></span>
+          <!-- 去处理：只按后端 target.path 跳，退费直达退费抽屉 -->
+          <button v-if="todo.status !== 'DONE' && todo.target?.path && !isPendingClass(todo)"
+                  class="btn btn-sm btn-pine" @click="goHandle(todo)">去处理</button>
           <!-- 待分班：点一下就能选班，保存即完成待办，不用再回学员档案里找这个孩子 -->
           <button v-if="canAssign && todo.status !== 'DONE' && isPendingClass(todo)"
                   class="btn btn-sm btn-pine" @click="startAssign(todo)">
@@ -58,13 +73,17 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import Toast from '../../components/Toast.vue'
 
 const auth = useAuthStore()
+const router = useRouter()
 // 分班只放给校长 / 平台管理员，老师与家长不显示选班入口
 const canAssign = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+// 续费入口按角色开放：与 /m/renewal 的路由 roles 保持一致
+const canSeeRenewal = computed(() => ['BOSS', 'SALES', 'PLATFORM_ADMIN'].includes(auth.user?.role))
 
 const tabs = [
   { value: 'PENDING', label: '待处理' },
@@ -98,6 +117,11 @@ const setStatus = (value) => {
   load()
 }
 
+// 去处理：后端给 target.path，前端不再自己拼路由
+const goHandle = (todo) => {
+  if (todo.target?.path) router.push(todo.target.path)
+}
+
 const complete = async (todo) => {
   try {
     await api.todoDone(todo.id)
@@ -109,6 +133,22 @@ const complete = async (todo) => {
 }
 
 const typeName = (type) => ({
+  LEAVE_APPROVAL: '请假审批',
+  REFUND_APPROVAL: '退费审批',
+  STUDENT_CHANGE_APPROVAL: '学员异动',
+  ORDER_GIFT_APPROVAL: '赠课审批',
+  GIFT_REVOKE_APPROVAL: '赠课撤销',
+  CONTRACT_SIGN_PENDING: '合同待签',
+  CONTRACT_REGENERATE: '合同待重签',
+  PAY_RECONCILE_DIFF: '对账差异',
+  PAY_REFUND_FAILED: '退款失败',
+  PAYROLL_CONFIRM: '课酬确认',
+  ORDER_AMOUNT_PENDING: '待收款',
+  LESSON_ROLLCALL_MISSED: '未点名',
+  LESSON_FINISH_PENDING: '待结课',
+  MAKEUP_PENDING: '待补课',
+  PAYMENT_RECEIVED: '待分班',
+  RENEWAL_SUPPORT: '续费跟进',
   AI_HANDOFF: '转人工',
   SURVEY_FOLLOWUP: '低分回访',
   PARENT_MEETING: '家长会跟进',
@@ -187,4 +227,7 @@ onMounted(() => {
 .todo-title { display: block; font-size: 14px; margin-top: 6px; color: var(--ink); }
 .todo-content { margin-top: 4px; color: var(--ink-2); line-height: 1.65; white-space: pre-wrap; }
 .assign-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-2); }
+/* 续费入口卡：从底部 tab 移出后仍留在待办顶部，一眼能看到 */
+.renew-entry { margin-bottom: 10px; }
+.renew-entry b { font-size: 14px; }
 </style>

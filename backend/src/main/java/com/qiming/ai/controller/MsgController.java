@@ -33,6 +33,7 @@ import java.util.Map;
 public class MsgController {
 
     private final MessageService messageService;
+    private final com.qiming.ai.service.WorkbenchSummaryService summaryService;
 
     @GetMapping("/config")
     public Result<Map<String, Object>> config() {
@@ -61,6 +62,10 @@ public class MsgController {
         return Result.ok(messageService.updateTemplate(UserContext.orgId(), id, body));
     }
 
+    /**
+     * 发送记录：校长 / 财务 / 平台管理员看全机构；顾问、老师按数据范围只能看自己触发的记录
+     * （前端对非管理员不展示该视图，接口层同样收窄，避免直接调接口越权）。
+     */
     @GetMapping("/logs")
     public Result<Map<String, Object>> logs(@RequestParam(required = false) String templateCode,
                                             @RequestParam(required = false) String channel,
@@ -70,9 +75,13 @@ public class MsgController {
                                             @RequestParam(required = false) String keyword,
                                             @RequestParam(required = false) Integer page,
                                             @RequestParam(required = false) Integer size) {
-        requireManager();
-        return Result.ok(messageService.logs(UserContext.orgId(), templateCode, channel, status, from, to,
-                keyword, page, size));
+        String role = UserContext.get().role();
+        if ("PARENT".equals(role)) {
+            throw new BizException(403, "家长账号不能查看发送记录");
+        }
+        Long senderId = isMessageManager(role) ? null : UserContext.userId();
+        return Result.ok(messageService.logs(UserContext.orgId(), senderId, templateCode, channel, status,
+                from, to, keyword, page, size));
     }
 
     /** 重发：新增记录，不覆盖原失败记录 */
@@ -142,6 +151,8 @@ public class MsgController {
     @PutMapping("/inbox/{id}/read")
     public Result<Map<String, Object>> read(@PathVariable Long id) {
         messageService.markRead(UserContext.orgId(), UserContext.userId(), id);
+        // 已读后立刻失效汇总缓存，消息 badge 与「我的通知」未读数同步减 1
+        summaryService.invalidate(UserContext.orgId());
         return Result.ok(Map.of("read", true));
     }
 
@@ -167,10 +178,13 @@ public class MsgController {
     }
 
     private void requireManager() {
-        String role = UserContext.get() == null ? null : UserContext.get().role();
-        if (!"BOSS".equals(role) && !"PLATFORM_ADMIN".equals(role) && !"FINANCE".equals(role)) {
+        if (!isMessageManager(UserContext.get() == null ? null : UserContext.get().role())) {
             throw new BizException(403, "仅校长、财务或平台管理员可维护消息配置");
         }
+    }
+
+    private static boolean isMessageManager(String role) {
+        return "BOSS".equals(role) || "PLATFORM_ADMIN".equals(role) || "FINANCE".equals(role);
     }
 
     private Map<String, String> variables(Object value) {

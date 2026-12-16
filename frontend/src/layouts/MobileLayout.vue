@@ -62,7 +62,7 @@
             </router-link>
             <router-link to="/m/messages" class="acc-item" @click="closeAccount">
               <Icon name="bell" :size="17" />
-              <div><b>站内信</b><span>系统通知与业务提醒</span></div>
+              <div><b>消息</b><span>我收到的系统通知与业务提醒</span></div>
               <Icon name="arrow" :size="15" />
             </router-link>
             <button class="acc-item" @click="pwdOpen = !pwdOpen">
@@ -133,42 +133,43 @@ const badgeCount = (tab) => {
 
 const badgeTone = (tab) => ['checkinPending', 'bossTodo', 'noticesToday', 'todos'].includes(tab.badgeKey)
 
-// 每个角色最多 5 个底部入口，其余功能收进「我的」，避免底部栏挤成一排
+// 四个「中心」收成两个一级入口：待办（含审批）与消息。其余功能收进「我的」，不丢入口。
+// 课表仅教务角色可访问，销售 / 财务保留各自的主入口，第三位统一是「待办」。
 const roleTabs = {
   BOSS: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
-    { path: '/m/leads', label: '招生', icon: 'leads', badgeKey: 'leadsPending' },
-    { path: '/m/schedule', label: '教务', icon: 'clock', badgeKey: 'bossTodo' },
-    { path: '/m/reports', label: '经营', icon: 'chart' },
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/home', label: '首页', icon: 'home' },
+    { path: '/m/schedule', label: '课表', icon: 'clock', badgeKey: 'bossTodo' },
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   PLATFORM_ADMIN: [
-    { path: '/m/platform', label: '平台', icon: 'dashboard' },
-    { path: '/m/home', label: '工作台', icon: 'home' },
-    { path: '/m/reports', label: '经营', icon: 'chart' },
-    // 「我的」气泡与「我的」页待办中心同源（badges.todos）
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/home', label: '首页', icon: 'home' },
+    { path: '/m/schedule', label: '课表', icon: 'clock', badgeKey: 'bossTodo' },
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   TEACHER: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/schedule', label: '课表', icon: 'clock' },
-    { path: '/m/review', label: '点评', icon: 'checkin', badgeKey: 'checkinPending' },
-    { path: '/m/feedback', label: '反馈', icon: 'feedback' },
-    // 「我的」气泡只显示待办总数，与「我的」页待办中心数字一致，不再叠加作业 / 请假
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   FINANCE: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/reports', label: '报表', icon: 'chart' },
-    { path: '/m/month-close', label: '月结', icon: 'wallet' },
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   SALES: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/leads', label: '线索', icon: 'leads', badgeKey: 'leadsPending' },
-    { path: '/m/trials', label: '试听', icon: 'target', badgeKey: 'trialsTodo' },
-    { path: '/m/wecom', label: '企微', icon: 'chat', badgeKey: 'wecomUnread' },
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   PARENT: [
     { path: '/m/child', label: '孩子', icon: 'home' },
@@ -183,8 +184,8 @@ const roleTabs = {
 const tabs = computed(() => roleTabs[auth.user?.role] || roleTabs.TEACHER)
 
 // 底部 tab 一律精确匹配当前路径：/m/child/me 下只有「我的」高亮，「孩子」不再跟着亮
-// 二级页（站内信等）归属父级 tab，进入后父级仍高亮，避免出现「没有任何 tab 选中」的死胡同
-const SUB_PAGE_PARENT = { '/m/messages': '/m/more', '/m/notices': '/m/more' }
+// 二级页（上课提醒等）归属父级 tab，进入后父级仍高亮，避免出现「没有任何 tab 选中」的死胡同
+const SUB_PAGE_PARENT = { '/m/notices': '/m/more', '/m/leaves': '/m/todos', '/m/renewal': '/m/todos' }
 const isActive = (tab) => !!tab.path && (route.path === tab.path || SUB_PAGE_PARENT[route.path] === tab.path)
 
 const roleName = (role) => ({

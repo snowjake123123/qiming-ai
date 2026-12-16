@@ -21,6 +21,7 @@ public class ApprovalController {
 
     private final ApprovalCenterService approvalCenterService;
     private final ScopeService scopeService;
+    private final com.qiming.ai.service.WorkbenchSummaryService summaryService;
 
     /**
      * status 为空或 PENDING 只查待审批；DONE 查已处理记录（最近 200 条）
@@ -65,8 +66,11 @@ public class ApprovalController {
                 && (refundMethod == null || refundMethod.isBlank())) {
             refundMethod = "CASH";
         }
-        return Result.ok(approvalCenterService.review(kind, id, request.approve(), request.remark(),
+        Map<String, Object> result = approvalCenterService.review(kind, id, request.approve(), request.remark(),
                 request.lessonId(), refundMethod, request.refundNo(),
-                request.amount(), request.refundLessons()));
+                request.amount(), request.refundLessons());
+        // 审批完成即对应待办关闭：让待办 badge / 工作台卡立即反映（下一次读取会同步关闭待办）
+        summaryService.invalidate(com.qiming.ai.common.UserContext.orgId());
+        return Result.ok(result);
     }
 }
