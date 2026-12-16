@@ -9,7 +9,10 @@ export const useAuthStore = defineStore('auth', {
   getters: {
     loggedIn: (state) => Boolean(state.token),
     isBoss: (state) => state.user?.role === 'BOSS',
-    displayName: (state) => state.user?.name || '未登录'
+    displayName: (state) => state.user?.name || '未登录',
+    // 操作级权限：后端 /auth/me 返回当前角色可执行的动作，前端只用于按钮显隐
+    actions: (state) => state.user?.actions || [],
+    hasAction: (state) => (code) => (state.user?.actions || []).includes(code)
   },
   actions: {
     async login(username, password) {

@@ -33,7 +33,9 @@
           <tr>
             <th>学员</th>
             <th>来源</th>
+            <th>原课次</th>
             <th>补课安排</th>
+            <th>扣课时</th>
             <th>状态</th>
             <th style="width: 220px">操作</th>
           </tr>
@@ -44,7 +46,16 @@
             <td>
               {{ row.leaveId ? '请假自动建单' : '手动建单' }}
               <span v-if="row.leaveId && !row.lessonId" class="muted small"> · 待排补课</span>
-              <span v-else-if="row.lessonId" class="muted small"> · 课次 #{{ row.lessonId }}</span>
+            </td>
+            <td class="small">
+              <template v-if="row.sourceLessonDate">
+                <div>{{ row.sourceLessonDate }} {{ row.sourceLessonStartTime || '' }}<span v-if="row.sourceLessonEndTime">-{{ row.sourceLessonEndTime }}</span></div>
+                <div class="muted">
+                  {{ row.sourceLessonClassName || '未分班' }} · {{ row.sourceLessonTeacherName || '未指定老师' }}
+                  <span v-if="row.sourceLessonCourseName"> · {{ row.sourceLessonCourseName }}</span>
+                </div>
+              </template>
+              <span v-else class="muted">{{ row.lessonId ? ('课次 #' + row.lessonId) : '—' }}</span>
             </td>
             <td>
               <template v-if="row.makeupDate">
@@ -52,6 +63,7 @@
               </template>
               <span v-else class="muted">未排课</span>
             </td>
+            <td class="small muted">{{ row.deductText }}</td>
             <td><span class="tag" :class="tagClass(row.status)">{{ statusLabel(row.status) }}</span></td>
             <td>
               <button v-if="row.status === 'PENDING'" class="btn btn-sm" @click="openSchedule(row)">排课</button>
@@ -66,7 +78,7 @@
             </td>
           </tr>
           <tr v-if="!items.length">
-            <td colspan="5" class="muted">暂无补课单，请假审批通过后会自动生成；匹配不到课次的请假会在待办里生成「待排补课」</td>
+            <td colspan="7" class="muted">暂无补课单，请假审批通过后会自动生成；匹配不到课次的请假会在待办里生成「待排补课」</td>
           </tr>
         </tbody>
       </table>
@@ -76,12 +88,26 @@
       <div class="qm-panel">
         <div class="qm-panel-head">{{ editing ? '安排补课' : '手动建补课单' }}</div>
         <div class="qm-panel-body">
+          <div v-if="editing && editing.sourceLessonDate" class="small muted" style="margin-bottom: 8px">
+            原课：{{ editing.sourceLessonDate }} {{ editing.sourceLessonStartTime || '' }}<span v-if="editing.sourceLessonEndTime">-{{ editing.sourceLessonEndTime }}</span>
+            · {{ editing.sourceLessonClassName || '未分班' }} · {{ editing.sourceLessonTeacherName || '未指定老师' }}
+          </div>
           <div v-if="!editing" class="field">
             <label>学员</label>
-            <select v-model="form.studentId">
+            <select v-model="form.studentId" @change="loadLessonOptions">
               <option value="">请选择学员</option>
               <option v-for="student in students" :key="student.id" :value="student.id">{{ student.name }}</option>
             </select>
+          </div>
+          <div v-if="!editing" class="field">
+            <label>原课次（可选，关联请假与原课）</label>
+            <select v-model="form.lessonId" @change="applyLesson">
+              <option value="">不关联原课次</option>
+              <option v-for="lesson in lessonOptions" :key="lesson.id" :value="lesson.id">{{ lesson.label }}</option>
+            </select>
+            <div v-if="form.studentId && !lessonOptions.length" class="small muted">
+              该学员所在班近 30 天没有可关联课次，可直接手动填写补课时间
+            </div>
           </div>
           <div v-if="!editing" class="field">
             <label>补课主题</label>
@@ -123,7 +149,8 @@ const show = ref(false)
 const editing = ref(null)
 const saving = ref(false)
 const toast = ref(null)
-const form = ref({ studentId: '', title: '', makeupDate: '', startTime: '', endTime: '' })
+const form = ref({ studentId: '', lessonId: '', title: '', makeupDate: '', startTime: '', endTime: '' })
+const lessonOptions = ref([])
 
 const statusTabs = [
   { value: '', label: '全部' },
@@ -173,7 +200,8 @@ const setStatus = async (value) => {
 
 const openCreate = async () => {
   editing.value = null
-  form.value = { studentId: '', title: '', makeupDate: '', startTime: '', endTime: '' }
+  form.value = { studentId: '', lessonId: '', title: '', makeupDate: '', startTime: '', endTime: '' }
+  lessonOptions.value = []
   if (!students.value.length) {
     try {
       students.value = await api.students()
@@ -184,15 +212,40 @@ const openCreate = async () => {
   show.value = true
 }
 
+// 选择学员后拉该班近 30 天课次，手工建单可以直接挂到原课次上
+const loadLessonOptions = async () => {
+  form.value.lessonId = ''
+  lessonOptions.value = []
+  if (!form.value.studentId) return
+  try {
+    lessonOptions.value = await api.makeupLessonOptions(Number(form.value.studentId))
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const applyLesson = () => {
+  const lesson = lessonOptions.value.find((item) => String(item.id) === String(form.value.lessonId))
+  if (!lesson) return
+  form.value.makeupDate = lesson.lessonDate || form.value.makeupDate
+  form.value.startTime = lesson.startTime || form.value.startTime
+  form.value.endTime = lesson.endTime || form.value.endTime
+  if (!form.value.title) {
+    form.value.title = lesson.courseName ? `补课：${lesson.courseName}` : form.value.title
+  }
+}
+
 const openSchedule = (row) => {
   editing.value = row
   form.value = {
     studentId: row.studentId,
+    lessonId: '',
     title: row.title || '',
     makeupDate: row.makeupDate || '',
     startTime: row.startTime || '',
     endTime: row.endTime || ''
   }
+  lessonOptions.value = []
   show.value = true
 }
 
@@ -217,6 +270,7 @@ const submit = async () => {
       }
       await api.createMakeup({
         studentId: Number(form.value.studentId),
+        lessonId: form.value.lessonId ? Number(form.value.lessonId) : null,
         title: form.value.title,
         makeupDate: form.value.makeupDate,
         startTime: form.value.startTime,

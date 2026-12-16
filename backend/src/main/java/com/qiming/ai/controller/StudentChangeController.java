@@ -3,6 +3,7 @@ package com.qiming.ai.controller;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.service.StudentChangeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -21,6 +22,7 @@ public class StudentChangeController {
 
     private final StudentChangeService studentChangeService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
 
     @GetMapping
     public Result<List<Map<String, Object>>> list(@RequestParam(required = false) String status) {
@@ -32,8 +34,20 @@ public class StudentChangeController {
 
     @PostMapping
     public Result<Map<String, Object>> apply(@RequestBody ApplyRequest request) {
-        if (!scopeService.isBoss() && !scopeService.isSales() && !scopeService.isTeacher()) {
-            throw new BizException(403, "仅校长、招生顾问或老师可提交学员异动");
+        String type = request.type() == null ? "" : request.type().trim().toUpperCase();
+        // 转班 / 退班分别对应独立动作；休学、复学仍按原有角色判断
+        String actionCode = switch (type) {
+            case "TRANSFER" -> "student.transfer";
+            case "QUIT" -> "student.leave";
+            default -> null;
+        };
+        if (actionCode != null) {
+            actionPermissionService.enforce(actionCode, request.reason(), "STUDENT", request.studentId(), type);
+        }
+        boolean legacyAllowed = scopeService.isBoss() || scopeService.isSales() || scopeService.isTeacher();
+        if (!legacyAllowed && !actionPermissionService.passThroughLegacy()) {
+            throw actionCode != null ? actionPermissionService.legacyDenied("提交学员异动")
+                    : new BizException(403, "仅校长、招生顾问或老师可提交学员异动");
         }
         return Result.ok(studentChangeService.apply(request.studentId(), request.type(), request.toClassId(),
                 parseDate(request.effectiveDate()), request.reason()));

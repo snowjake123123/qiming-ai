@@ -75,3 +75,12 @@ $RECYCLE.BIN/
 backend/target/
 target/
 application-local.yml
+
+### 本地数据库与导出物：运行期产物不入库，避免二进制差异和补丁重复段
+backend/data/
+*.mv.db
+*.trace.db
+*.lock.db
+*.bundle
+*.patch
+qiming-dist.tar.gz

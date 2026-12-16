@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.auth.PasswordUtil;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.SysUserMapper;
@@ -33,11 +35,12 @@ import java.util.stream.Collectors;
 public class StaffController {
 
     /** 可维护的岗位：校长、招生顾问、老师 */
-    private static final List<String> ROLES = List.of("BOSS", "SALES", "TEACHER");
+    private static final List<String> ROLES = List.of("BOSS", "SALES", "TEACHER", "FINANCE");
 
     private final SysUserMapper userMapper;
     private final CampusService campusService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final HandoverService handoverService;
 
     public record StaffRequest(String name, String username, String password, String role, String title,
@@ -98,6 +101,7 @@ public class StaffController {
     /**
      * 新增员工：默认落到当前校区（校长在系统设置里就是自己的校区），平台管理员可指定校区
      */
+    @RequireAction("staff.create")
     @PostMapping("/staff")
     public Result<Map<String, Object>> create(@RequestBody StaffRequest request) {
         requireManager();
@@ -134,6 +138,7 @@ public class StaffController {
         return Result.ok(view(user, campusNames(orgId)));
     }
 
+    @RequireAction("staff.role")
     @PutMapping("/staff/{id}")
     public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody StaffRequest request) {
         requireManager();
@@ -182,6 +187,7 @@ public class StaffController {
         return Result.ok(view(user, campusNames(orgId)));
     }
 
+    @RequireAction("staff.role")
     @DeleteMapping("/staff/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireManager();
@@ -260,6 +266,8 @@ public class StaffController {
         roles.add(roleOption("BOSS", "校长", "查看全机构与各校区数据、分配线索、维护校区与员工"));
         roles.add(roleOption("SALES", "招生顾问", "线索公海认领跟进、渠道活码、营销数据与转化"));
         roles.add(roleOption("TEACHER", "老师", "只看自己带的班级与学员，备课、打卡、课后反馈"));
+        // 财务：报表与月结只读，赠课撤销 / 合同变更按后端白名单参与审批
+        roles.add(roleOption("FINANCE", "财务", "查看报表与月结快照、参与赠课撤销与合同变更审批"));
         return roles;
     }
 
@@ -334,7 +342,7 @@ public class StaffController {
     private String normalizeRole(String role) {
         String value = role == null ? "" : role.trim().toUpperCase();
         if (!ROLES.contains(value)) {
-            throw new BizException("岗位不合法，可选：校长、招生顾问、老师");
+            throw new BizException("岗位不合法，可选：校长、招生顾问、老师、财务");
         }
         return value;
     }
@@ -344,6 +352,7 @@ public class StaffController {
             case "BOSS" -> "校长";
             case "TEACHER" -> "老师";
             case "SALES" -> "招生顾问";
+            case "FINANCE" -> "财务";
             default -> "员工";
         };
     }
@@ -378,8 +387,11 @@ public class StaffController {
     }
 
     private void requireManager() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可维护员工");
+            throw actionPermissionService.legacyDenied("维护员工");
         }
     }
 }

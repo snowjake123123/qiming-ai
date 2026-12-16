@@ -625,8 +625,13 @@ function weekLabel(date) {
   const d = new Date(`${date}T00:00:00`)
   return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()] || ''
 }
-const lessonLabel = (s) => ({ PLANNED: '待上课', FINISHED: '已结束', CANCELED: '已取消' }[s] || s)
-const lessonTone = (s) => (s === 'FINISHED' ? 'tag-plain' : s === 'CANCELED' ? 'tag-amber' : 'tag-jade')
+const lessonLabel = (s) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', PENDING_FINISH: '已点名待结课', FINISHED: '已结束', CANCELED: '已取消'
+}[s] || s)
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 const roomName = (id) => rooms.value.find((r) => r.id === id)?.name || ''
 
 const loadRooms = async () => {

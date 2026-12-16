@@ -57,6 +57,26 @@ public class PublicShopController {
     }
 
     /**
+     * 班期与座位图：班期余位 + 座位号状态（选座模式），供家长端选座页使用
+     */
+    @GetMapping("/{orgCode}/sessions")
+    public Result<Map<String, Object>> sessions(@PathVariable String orgCode,
+                                                @RequestParam(required = false) Long classId) {
+        Org org = shopService.resolveOrg(orgCode);
+        return Result.ok(shopService.sessions(org, classId));
+    }
+
+    /**
+     * 选座报名：锁座 + 开单 + 发起支付；座位被抢时返回 409
+     */
+    @PostMapping("/{orgCode}/seat-enroll")
+    public Result<Map<String, Object>> seatEnroll(@PathVariable String orgCode,
+                                                  @RequestBody(required = false) ShopService.SeatEnrollRequest request) {
+        Org org = shopService.resolveOrg(orgCode);
+        return Result.ok(shopService.seatEnroll(org, request));
+    }
+
+    /**
      * 订单查询：订单号或支付单号 + 报名手机号后 4 位，防止订单号被枚举
      */
     @GetMapping("/{orgCode}/orders/{tradeNo}")

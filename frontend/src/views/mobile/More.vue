@@ -13,10 +13,11 @@
       </div>
     </div>
 
-    <router-link v-if="auth.user?.role !== 'PARENT'" to="/m/todos" class="m-row acc todo-entry">
+    <router-link v-if="auth.user?.role !== 'PARENT'" to="/m/todos" class="m-row acc todo-entry"
+                 :aria-label="`待办中心，待处理 ${todosCount} 条，共 ${todosTotal} 条`">
       <Icon name="bell" :size="18" />
       <div class="meta">
-        <b class="todo-title">待办中心 ·<i class="todo-count" :class="{ zero: !todosCount }">{{ todosCount }}</i></b>
+        <b class="todo-title">待办中心 ·<i class="todo-count" :class="{ zero: !todosCount }" aria-hidden="true">{{ todosCount }}</i></b>
         <span>{{ todoSub }}</span>
       </div>
       <Icon name="arrow" :size="15" />
@@ -25,9 +26,10 @@
     <template v-for="group in groups" :key="group.title">
       <h2 class="m-sec">{{ group.title }}</h2>
       <div class="tile-grid" :style="{ gridTemplateColumns: `repeat(${gridCols(group.items.length)}, 1fr)` }">
-        <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="tile">
+        <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="tile"
+                     :aria-label="item.label + (badgeFor(item.path) > 0 ? '，' + badgeFor(item.path) + ' 条待处理' : '')">
           <span class="tile-icon"><Icon :name="item.icon" :size="19" /></span>
-          <b>{{ item.label }}<i v-if="badgeFor(item.path) > 0" class="entry-badge">{{ badgeFor(item.path) }}</i></b>
+          <b>{{ item.label }}<i v-if="badgeFor(item.path) > 0" class="entry-badge" aria-hidden="true">{{ badgeFor(item.path) }}</i></b>
           <span>{{ itemSub(item) }}</span>
         </router-link>
       </div>
@@ -115,6 +117,7 @@ const badgeFor = (path) => {
 }
 
 const todosCount = computed(() => Number(badges.value.todos || 0))
+const todosTotal = computed(() => Number(badges.value.todosTotal || 0))
 
 const todoSub = computed(() => {
   if (['BOSS', 'TEACHER'].includes(auth.user?.role)) {
@@ -123,9 +126,11 @@ const todoSub = computed(() => {
     const leave = Number(badges.value.leavesTodo || 0)
     // 点评 / 作业 / 请假是独立业务待办，不在待办中心总数里：
     // 用「另有」并列展示，不再用「其中」制造归属关系，避免 9+1+1 与总数对不上
-    return `待办中心 ${todosCount.value} 条；另有待点评 ${checkin} 条、待批改作业 ${homework} 条、待审请假 ${leave} 条`
+    return `待办中心 待处理 ${todosCount.value} / 共 ${todosTotal.value}；另有待点评 ${checkin} 条、待批改作业 ${homework} 条、待审请假 ${leave} 条`
   }
-  return todosCount.value > 0 ? `有 ${todosCount.value} 条待处理，点进来看具体待办` : 'AI 转人工、低分回访、家长会跟进'
+  return todosCount.value > 0
+    ? `待处理 ${todosCount.value} 条 / 共 ${todosTotal.value} 条，点进来看具体待办`
+    : 'AI 转人工、低分回访、家长会跟进'
 })
 
 // 打卡点评入口直接写清「今天有多少人打卡 / 还有多少条没点评」，点进去前就知道工作量
@@ -163,7 +168,7 @@ const notify = (text) => {
 }
 
 const roleName = (role) => ({
-  BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
+  BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
 }[role] || role)
 
 const menus = {
@@ -195,7 +200,7 @@ const menus = {
       title: '经营数据',
       items: [
         { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' },
-        { path: '/m/payroll', label: '教师课酬', sub: '月度明细随时核对', icon: 'wallet' },
+        { path: '/m/month-close', label: '月结快照', sub: '只读：锁定状态与净营收', icon: 'wallet' },
         { path: '/m/purchase', label: '采购单', sub: '到货与付款进度', icon: 'grid' },
         { path: '/m/promotions', label: '优惠方案', sub: '规则与使用情况', icon: 'target' },
         { path: '/m/one-on-one', label: '1 对 1', sub: '当天课次一屏看完', icon: 'clock' },
@@ -212,6 +217,7 @@ const menus = {
         { path: '/m/homework', label: '作业批改', sub: '拍照作业复核', icon: 'check' },
         { path: '/m/review', label: '打卡点评', sub: '听录音确认点评', icon: 'checkin' },
         { path: '/m/feedback', label: '课后反馈', sub: '说一句就够', icon: 'feedback' },
+        { path: '/m/payroll', label: '我的工资条', sub: '已确认 / 已发放课酬', icon: 'wallet' },
         { path: '/m/album', label: '课堂相册', sub: '上传照片视频', icon: 'image' },
         { path: '/m/notices', label: '提醒中心', sub: '上课提醒', icon: 'bell' },
         { path: '/m/leaves', label: '请假审批', sub: '本班请假处理', icon: 'check' }
@@ -235,12 +241,22 @@ const menus = {
       ]
     }
   ],
+  FINANCE: [
+    {
+      title: '经营数据',
+      items: [
+        { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' },
+        { path: '/m/month-close', label: '月结快照', sub: '只读：锁定状态与净营收', icon: 'wallet' }
+      ]
+    }
+  ],
   PLATFORM_ADMIN: [
     {
       title: '平台',
       items: [
         { path: '/m/platform', label: '平台管理', sub: '企业、账号与审计', icon: 'dashboard' },
-        { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' }
+        { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' },
+        { path: '/m/month-close', label: '月结快照', sub: '只读：锁定状态与净营收', icon: 'wallet' }
       ]
     },
     {

@@ -2,13 +2,16 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.entity.EduContract;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.mapper.EduContractMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
+import com.qiming.ai.service.ContractNumberService;
 import com.qiming.ai.service.ContractService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -34,13 +37,16 @@ import java.util.Objects;
 public class ContractController {
 
     private final ContractService contractService;
+    private final ContractNumberService contractNumberService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final EduOrderMapper orderMapper;
     private final EduContractMapper contractMapper;
 
     /**
      * 按订单生成合同：已有未签合同会按最新模板刷新，已签的不能重新生成
      */
+    @RequireAction("contract.generate")
     @PostMapping("/generate")
     public Result<Map<String, Object>> generate(@RequestParam Long orderId) {
         // 合同由校方生成，家长只负责查看与签署
@@ -52,14 +58,52 @@ public class ContractController {
     }
 
     /**
-     * 订单下的合同列表
+     * 订单下的合同列表；不带 orderId 时作为合同中心，支持按编号 / 族号 / 状态 / 时间筛选
      */
     @GetMapping
-    public Result<List<Map<String, Object>>> list(@RequestParam(required = false) Long orderId) {
+    public Result<List<Map<String, Object>>> list(@RequestParam(required = false) Long orderId,
+                                                  @RequestParam(required = false) String contractNo,
+                                                  @RequestParam(required = false) String familyNo,
+                                                  @RequestParam(required = false) String status,
+                                                  @RequestParam(required = false) String from,
+                                                  @RequestParam(required = false) String to) {
         if (orderId != null) {
             requireOrderAccess(orderId);
+            return Result.ok(contractService.listByOrder(orderId));
         }
-        return Result.ok(contractService.listByOrder(orderId));
+        return Result.ok(contractService.search(contractNo, familyNo, status,
+                parseTime(from), parseTime(to)));
+    }
+
+    /**
+     * 合同操作时间线：作废 / 重签 / 补充协议的来龙去脉
+     */
+    @GetMapping("/{id}/events")
+    public Result<List<Map<String, Object>>> events(@PathVariable Long id) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        return Result.ok(contractService.events(id));
+    }
+
+    /**
+     * 导出留痕：前端打印 / 存 PDF 前调用，写一条 EXPORT 事件
+     */
+    @RequireAction("contract.export")
+    @PostMapping("/{id}/export")
+    public Result<Map<String, Object>> export(@PathVariable Long id) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        return Result.ok(contractService.exportRecord(id));
+    }
+
+    /**
+     * 历史合同编号回填：先 dry-run 看数量与冲突，确认后再执行；可重复执行
+     */
+    @PostMapping("/backfill")
+    public Result<Map<String, Object>> backfill(@RequestParam(defaultValue = "true") boolean dryRun) {
+        requireSchoolSide();
+        requirePlatformOrBoss("回填合同编号");
+        return Result.ok(contractNumberService.backfill(dryRun));
     }
 
     /**
@@ -75,32 +119,120 @@ public class ContractController {
     }
 
     /**
-     * 家长签署：记录签署人、时间与 IP，已签署不可重复签
+     * 家长签署：只允许家长账号签署自己孩子的合同，记录签署人、时间与 IP。
+     * 校方代签走 {@link #counterSign}，两者权限与留痕口径不同。
      */
     @PostMapping("/{id}/sign")
     public Result<Map<String, Object>> sign(@PathVariable Long id,
                                             @RequestBody(required = false) SignRequest request,
                                             HttpServletRequest servletRequest) {
+        if (!scopeService.isParent()) {
+            throw new BizException(403, "家长签署入口仅供家长账号使用，校方请使用「代签登记」");
+        }
         requireContractAccess(id);
         String signer = request == null ? null : request.signerName();
         return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
     }
 
+    public record CounterSignRequest(String signerName) {
+    }
+
     /**
-     * 作废合同：未签署合同可手动作废；已签署合同禁止删除，
-     * 只能通过整单退费或重签由系统自动作废，保留版本与审计痕迹（P0）。
+     * 校方代签 / 线下签署登记：必须走 contract.sign 动作权限，并在 query 里带 reason
+     */
+    @RequireAction("contract.sign")
+    @PostMapping("/{id}/counter-sign")
+    public Result<Map<String, Object>> counterSign(@PathVariable Long id,
+                                                   @RequestBody(required = false) CounterSignRequest request,
+                                                   HttpServletRequest servletRequest) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        String signer = request == null || request.signerName() == null || request.signerName().isBlank()
+                ? UserContext.get().name() : request.signerName().trim();
+        return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
+    }
+
+    /**
+     * 提交签署：DRAFT → PENDING_SIGN
+     */
+    @RequireAction("contract.submit")
+    @PostMapping("/{id}/submit")
+    public Result<Map<String, Object>> submit(@PathVariable Long id) {
+        requireContractManager("提交合同签署");
+        requireContractAccess(id);
+        return Result.ok(contractService.submit(id));
+    }
+
+    /**
+     * 重签：旧版 VOID + 新版 v+1，parentContractId 串版本链
+     */
+    @RequireAction("contract.resign")
+    @PostMapping("/{id}/resign")
+    public Result<Map<String, Object>> resign(@PathVariable Long id,
+                                              @RequestBody(required = false) Map<String, Object> body) {
+        requireContractManager("重签合同");
+        requireContractAccess(id);
+        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        return Result.ok(contractService.resign(id, reason));
+    }
+
+    /**
+     * 作废：保留合同与审计字段，不物理删除
+     */
+    @RequireAction("contract.void")
+    @PostMapping("/{id}/void")
+    public Result<Map<String, Object>> voidPost(@PathVariable Long id,
+                                                @RequestParam(required = false) String reason,
+                                                @RequestBody(required = false) Map<String, Object> body) {
+        requireContractManager("作废合同");
+        requireContractAccess(id);
+        String text = reason != null && !reason.isBlank() ? reason
+                : (body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason")));
+        return Result.ok(contractService.voidContract(id, text));
+    }
+
+    /**
+     * 生成补充协议：部分退费 / 转班 / 改课包时主合同保持不动
+     */
+    @RequireAction("contract.supplement")
+    @PostMapping("/supplement")
+    public Result<Map<String, Object>> supplement(@RequestParam Long orderId,
+                                                  @RequestBody(required = false) Map<String, Object> body) {
+        requireContractManager("生成补充协议");
+        requireOrderAccess(orderId);
+        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        String source = body == null || body.get("source") == null ? "MANUAL" : String.valueOf(body.get("source"));
+        return Result.ok(contractService.createSupplement(orderId, reason, source));
+    }
+
+    /**
+     * 物理删除：仅草稿允许；其它状态返回 403，请使用作废保留审计
      */
     @DeleteMapping("/{id}")
-    public Result<Map<String, Object>> voidContract(@PathVariable Long id) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可作废合同");
-        }
+    public Result<Map<String, Object>> delete(@PathVariable Long id) {
+        requireSchoolSide();
         requireContractAccess(id);
-        EduContract contract = contractMapper.selectById(id);
-        if (contract != null && ContractService.STATUS_SIGNED.equals(contract.getStatus())) {
-            throw new BizException(403, "已签署合同不能删除，请通过退费或重签自动作废");
+        return Result.ok(contractService.deleteDraft(id));
+    }
+
+    private void requireSchoolSide() {
+        if (scopeService.isParent()) {
+            throw new BizException(403, "合同由校区管理，家长只负责签署");
         }
-        return Result.ok(contractService.voidContract(id));
+    }
+
+    /**
+     * 作废 / 重签属于合同变更：只允许校长、平台管理员与财务角色操作，
+     * 老师与招生顾问即使能看到学员也不能改合同
+     */
+    private void requireContractManager(String action) {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
+        String role = scopeService.role() == null ? "" : scopeService.role().toUpperCase();
+        if (!java.util.List.of("BOSS", "PLATFORM_ADMIN", "FINANCE").contains(role)) {
+            throw actionPermissionService.legacyDenied(action);
+        }
     }
 
     private void requireOrderAccess(Long orderId) {
@@ -127,6 +259,30 @@ public class ContractController {
     private void requireStudentAccess(Long studentId, String document) {
         if (!scopeService.canAccessBusinessStudent(studentId)) {
             throw new BizException(403, "无权操作该学员的" + document);
+        }
+    }
+
+    /**
+     * 合同编号回填属于数据修复：只给校长与平台管理员
+     */
+    private void requirePlatformOrBoss(String action) {
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "仅校长或平台管理员可" + action);
+        }
+    }
+
+    private java.time.LocalDateTime parseTime(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            String text = value.trim();
+            if (text.length() == 10) {
+                return java.time.LocalDate.parse(text).atStartOfDay();
+            }
+            return java.time.LocalDateTime.parse(text.replace(' ', 'T'));
+        } catch (Exception e) {
+            return null;
         }
     }
 

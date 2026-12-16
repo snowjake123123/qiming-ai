@@ -565,6 +565,71 @@
 
     <div class="card" style="margin-top: 16px">
       <div class="row">
+        <div class="card-title" style="margin: 0">操作权限（动作级）</div>
+        <span class="spacer"></span>
+        <span class="tag" :class="actionMatrix.enforce === 'DENY' ? 'tag-cinnabar' : 'tag-amber'">
+          {{ actionMatrix.enforce === 'DENY' ? 'DENY 拦截中' : 'LOG 只记录' }}
+        </span>
+      </div>
+      <div class="small muted" style="margin-top: 4px">
+        按动作控制到角色：不勾选时按钮隐藏、接口返回 4031。校长与平台管理员默认豁免，可按动作关闭；
+        「改权限配置」与「改角色」不能对校长关闭，避免把机构锁死。
+      </div>
+
+      <div class="seg" style="margin-top: 12px">
+        <button v-for="role in actionMatrix.roles" :key="role"
+                :class="{ on: actionRole === role }" @click="pickActionRole(role)">
+          {{ (actionMatrix.roleLabels || {})[role] || role }}
+        </button>
+      </div>
+
+      <div class="row" style="margin-top: 12px; gap: 8px; flex-wrap: wrap">
+        <span class="small muted">灰度模式</span>
+        <div class="seg">
+          <button :class="{ on: actionMatrix.enforce === 'LOG' }" @click="actionMatrix.enforce = 'LOG'">LOG 只记录</button>
+          <button :class="{ on: actionMatrix.enforce === 'DENY' }" @click="actionMatrix.enforce = 'DENY'">DENY 拦截</button>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm btn-ghost" :disabled="actionSaving" @click="loadActionLogs">最近动作日志</button>
+        <button class="btn btn-sm btn-primary" :disabled="actionSaving" @click="saveActionPerms">
+          {{ actionSaving ? '保存中…' : '保存动作权限' }}
+        </button>
+      </div>
+
+      <div v-for="group in actionGroups" :key="group.module" style="margin-top: 14px">
+        <div class="small" style="font-weight: 600">{{ group.module }}</div>
+        <div class="perm-menus">
+          <label v-for="action in group.items" :key="action.code" class="perm-menu-item">
+            <input type="checkbox" :checked="actionDraft[action.code] === true"
+                   @change="actionDraft[action.code] = $event.target.checked" />
+            <span>{{ action.name }}</span>
+            <span class="tag" :class="riskTone(action.riskLevel)">{{ riskLabel(action.riskLevel) }}</span>
+            <span v-if="action.needReason" class="tag tag-plain">需原因</span>
+          </label>
+        </div>
+      </div>
+
+      <div v-if="actionLogs.length" class="table-wrap" style="margin-top: 14px">
+        <table class="table">
+          <thead>
+            <tr><th>时间</th><th>动作</th><th>角色</th><th>结果</th><th>拒绝原因</th><th>IP</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="log in actionLogs" :key="log.id">
+              <td class="small muted">{{ (log.createdAt || '').replace('T', ' ').slice(0, 16) }}</td>
+              <td class="small">{{ log.actionName }}</td>
+              <td class="small">{{ log.role }}</td>
+              <td><span class="tag" :class="log.allowed ? 'tag-jade' : 'tag-cinnabar'">{{ log.allowed ? '允许' : '拒绝' }}</span></td>
+              <td class="small muted">{{ log.deniedReason || '—' }}</td>
+              <td class="small muted">{{ log.ip || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px">
+      <div class="row">
         <div class="card-title" style="margin: 0">语音识别（豆包）</div>
         <span class="spacer"></span>
         <span v-if="asr" class="tag" :class="asr.ok ? 'tag-jade' : 'tag-cinnabar'">{{ asr.ok ? '可用' : '未连通' }}</span>
@@ -603,6 +668,62 @@
     </div>
 
 
+    <div class="card" style="margin-top: 16px">
+      <div class="row">
+        <div>
+          <div class="card-title">数据修复 · 历史赠课补发</div>
+          <div class="small muted" style="margin-top: 4px">
+            台账有课时但学员课包没发的历史 GIFT 单，补发只加课时与流水，不新增台账行，赠课成本不变。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" :disabled="backfillLoading" @click="loadGiftDiff">差异清单</button>
+        <button class="btn btn-sm" :disabled="backfillLoading" @click="runGiftDryRun">预演</button>
+      </div>
+      <div class="field-row" style="margin-top: 12px">
+        <div class="field">
+          <label>执行原因（必填，不少于 5 个字）</label>
+          <input v-model.trim="giftBackfill.reason" class="input" placeholder="如：历史赠课台账与课包对账修复" />
+        </div>
+        <div class="field">
+          <label>批次号（可不填）</label>
+          <input v-model.trim="giftBackfill.batchNo" class="input" placeholder="留空按时间自动生成" />
+        </div>
+      </div>
+      <div v-if="giftBackfill.items.length" class="table-wrap" style="margin-top: 12px">
+        <table class="table">
+          <thead>
+            <tr><th>订单</th><th>学员</th><th>台账</th><th>已发</th><th>缺口</th><th>状态</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in giftBackfill.items" :key="row.ledgerId">
+              <td class="small mono">{{ row.orderNo || row.orderId }}</td>
+              <td class="small">{{ row.studentName || '--' }}</td>
+              <td class="mono">{{ row.ledgerLessons }}</td>
+              <td class="mono">{{ row.grantedLessons == null ? '--' : row.grantedLessons }}</td>
+              <td class="mono">{{ row.gap || 0 }}</td>
+              <td>
+                <span class="tag" :class="row.status === 'READY' ? 'tag-jade' : 'tag-plain'">
+                  {{ row.status === 'READY' ? '待补发' : '跳过' }}
+                </span>
+              </td>
+              <td class="small muted">{{ row.message }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="empty">先点「差异清单」或「预演」查看待补发订单</div>
+      <div class="row" style="margin-top: 12px">
+        <span class="small muted">{{ giftBackfill.summaryText }}</span>
+        <span class="spacer"></span>
+        <button class="btn btn-primary btn-sm" :disabled="backfillLoading || !giftBackfill.mode"
+                @click="executeGiftBackfill">{{ backfillLoading ? '执行中…' : '执行补发' }}</button>
+      </div>
+      <div v-if="giftBackfill.lastResult" class="small" style="margin-top: 8px">
+        {{ giftBackfill.lastResult }}
+      </div>
+    </div>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -612,15 +733,19 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { permissionApi } from '../../api/permission'
+import { actionPermApi } from '../../api/actionPermission'
+import { useAuthStore } from '../../stores/auth'
 import { pointsApi } from '../../api/points'
 import { tvShareApi } from '../../api/tvShare'
 import { paymentAdminApi } from '../../api/paymentAdmin'
 import { contractApi } from '../../api/contract'
+import { giftBackfillApi } from '../../api/giftBackfill'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 
 const router = useRouter()
+const auth = useAuthStore()
 const form = reactive({
   claimDailyLimit: 10,
   releaseCooldownDays: 7,
@@ -638,6 +763,55 @@ const form = reactive({
 const stats = ref({})
 const saving = ref(false)
 const toast = ref('')
+// 历史赠课补发：差异清单 / 预演 / 执行共用一份结果列表
+const backfillLoading = ref(false)
+const giftBackfill = reactive({ reason: '', batchNo: '', items: [], summaryText: '', mode: '', lastResult: '' })
+const applyBackfillReport = (data, mode) => {
+  giftBackfill.items = data.items || []
+  giftBackfill.mode = mode
+  const summary = data.summary || {}
+  giftBackfill.summaryText = `共 ${summary.count || 0} 条 · 待补发 ${summary.ready || 0} 条 · 跳过 `
+    + `${summary.skipped || 0} 条 · 缺口合计 ${summary.gapTotal || 0} 课时`
+}
+const loadGiftDiff = async () => {
+  backfillLoading.value = true
+  try {
+    applyBackfillReport(await giftBackfillApi.diff({ limit: 200 }), 'DIFF')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    backfillLoading.value = false
+  }
+}
+const runGiftDryRun = async () => {
+  backfillLoading.value = true
+  try {
+    applyBackfillReport(await giftBackfillApi.dryRun({ limit: 200 }), 'DRY')
+    notify('预演完成，未写库')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    backfillLoading.value = false
+  }
+}
+const executeGiftBackfill = async () => {
+  if ((giftBackfill.reason || '').trim().length < 5) {
+    notify('请填写执行原因（不少于 5 个字）')
+    return
+  }
+  backfillLoading.value = true
+  try {
+    const result = await giftBackfillApi.execute(
+      { batchNo: giftBackfill.batchNo || null, reason: giftBackfill.reason }, giftBackfill.reason)
+    giftBackfill.lastResult = `批次 ${result.batchNo}：成功 ${result.success}、跳过 ${result.skip}、失败 ${result.fail}`
+    notify('赠课补发执行完成')
+    await loadGiftDiff()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    backfillLoading.value = false
+  }
+}
 const asr = ref(null)
 const asrLoading = ref(false)
 const campuses = ref([])
@@ -1206,6 +1380,7 @@ onMounted(async () => {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }
   await loadPermissions()
+  await loadActionPerms()
 })
 
 // ===== 角色与权限：菜单可见性、导出开关与家长手机号脱敏 =====
@@ -1237,6 +1412,17 @@ const applyRole = () => {
 
 watch(permRole, applyRole)
 
+// permission.edit 属于需原因动作：保存 / 删除角色前统一收集，取消则中止
+const askPermissionReason = (defaultText) => {
+  const value = window.prompt('请填写本次修改权限的原因（不少于 5 个字）', defaultText)
+  if (value == null) return null
+  if (value.trim().length < 5) {
+    notify('修改权限的原因不少于 5 个字')
+    return null
+  }
+  return value.trim()
+}
+
 const loadPermissions = async () => {
   try {
     const data = await permissionApi.get()
@@ -1260,11 +1446,13 @@ const addRole = async () => {
     notify('该角色已存在')
     return
   }
+  const reason = askPermissionReason('新增自建角色')
+  if (!reason) return
   permSaving.value = true
   try {
     const data = await permissionApi.save({
       role, label: role, menus: [], export: true, fields: { studentPhone: true }
-    })
+    }, reason)
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
     permRole.value = role
@@ -1283,6 +1471,8 @@ const savePermission = async () => {
     notify('校长与平台管理员始终全量，无需保存')
     return
   }
+  const reason = askPermissionReason('调整角色菜单与字段权限')
+  if (!reason) return
   permSaving.value = true
   try {
     const current = permRoles.value[permRole.value] || {}
@@ -1292,7 +1482,7 @@ const savePermission = async () => {
       menus: permForm.menus,
       export: permForm.export,
       fields: { studentPhone: permForm.studentPhone }
-    })
+    }, reason)
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
     applyRole()
@@ -1306,9 +1496,11 @@ const savePermission = async () => {
 
 const removeRole = async () => {
   if (!window.confirm(`删除角色「${permRole.value}」的权限配置？删除后该角色恢复默认权限。`)) return
+  const reason = askPermissionReason('删除自建角色权限配置')
+  if (!reason) return
   permSaving.value = true
   try {
-    const data = await permissionApi.remove(permRole.value)
+    const data = await permissionApi.remove(permRole.value, reason)
     permRoles.value = data.roles || {}
     permRole.value = 'SALES'
     applyRole()
@@ -1317,6 +1509,76 @@ const removeRole = async () => {
     notify(e.message)
   } finally {
     permSaving.value = false
+  }
+}
+// ===== 操作权限（动作级）：按模块分组的动作矩阵 + LOG/DENY 灰度 =====
+const actionMatrix = ref({ actions: [], roles: [], roleLabels: {}, enforce: 'LOG' })
+const actionRole = ref('SALES')
+const actionDraft = reactive({})
+const actionSaving = ref(false)
+const actionLogs = ref([])
+
+const actionGroups = computed(() => {
+  const groups = new Map()
+  for (const action of actionMatrix.value.actions || []) {
+    if (!groups.has(action.module)) groups.set(action.module, [])
+    groups.get(action.module).push(action)
+  }
+  return [...groups.entries()].map(([module, items]) => ({ module, items }))
+})
+
+const riskLabel = (level) => ({ LOW: '低', MID: '中', HIGH: '高', CRITICAL: '极高' }[level] || level || '中')
+const riskTone = (level) => (level === 'CRITICAL' ? 'tag-cinnabar' : (level === 'HIGH' ? 'tag-amber' : 'tag-plain'))
+
+const applyActionRole = () => {
+  for (const code of Object.keys(actionDraft)) delete actionDraft[code]
+  for (const action of actionMatrix.value.actions || []) {
+    actionDraft[action.code] = Boolean((action.roles || {})[actionRole.value])
+  }
+}
+
+const pickActionRole = (role) => {
+  actionRole.value = role
+  applyActionRole()
+}
+
+const loadActionPerms = async () => {
+  try {
+    const data = await actionPermApi.get()
+    if (!data || !data.actions) return
+    actionMatrix.value = { ...actionMatrix.value, ...data }
+    const roles = data.roles || []
+    if (!roles.includes(actionRole.value)) actionRole.value = roles[0] || 'SALES'
+    applyActionRole()
+  } catch (e) { /* 动作权限接口异常时不影响其他设置项 */ }
+}
+
+const saveActionPerms = async () => {
+  const reason = askPermissionReason('调整动作权限矩阵')
+  if (!reason) return
+  actionSaving.value = true
+  try {
+    const data = await actionPermApi.save({
+      role: actionRole.value,
+      enforce: actionMatrix.value.enforce,
+      actions: { ...actionDraft }
+    }, reason)
+    actionMatrix.value = { ...actionMatrix.value, ...data }
+    applyActionRole()
+    await auth.refresh()
+    notify(`动作权限已保存（${actionMatrix.value.enforce === 'DENY' ? 'DENY 拦截' : 'LOG 只记录'}），刷新后按钮显隐同步`)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    actionSaving.value = false
+  }
+}
+
+const loadActionLogs = async () => {
+  try {
+    actionLogs.value = await actionPermApi.logs(20)
+  } catch (e) {
+    notify(e.message)
   }
 }
 </script>

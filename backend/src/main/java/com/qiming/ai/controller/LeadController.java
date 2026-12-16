@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qiming.ai.ai.AiService;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.PageResult;
+import com.qiming.ai.common.RequireAction;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
@@ -59,6 +61,7 @@ public class LeadController {
     private final StudentMapper studentMapper;
     private final EduClassMapper classMapper;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final AiService aiService;
     private final LeadIntentLogMapper intentLogMapper;
     private final LeadClaimLogMapper claimLogMapper;
@@ -217,6 +220,81 @@ public class LeadController {
         }).toList();
 
         return Result.ok(new PageResult<>(result.getTotal(), items));
+    }
+
+    /**
+     * 线索导出（最小 CSV）：范围与线索列表同一口径，一次最多 5000 行
+     */
+    @RequireAction("lead.export")
+    @GetMapping("/leads/export")
+    public org.springframework.http.ResponseEntity<byte[]> export(@RequestParam(required = false) String stage,
+                                                                  @RequestParam(required = false) String pool,
+                                                                  @RequestParam(required = false) String keyword) {
+        scopeService.requireNotTeacher();
+        if (keyword != null && keyword.trim().length() > 50) {
+            throw new BizException(400, "搜索关键词最多 50 个字");
+        }
+        LambdaQueryWrapper<Lead> query = new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, UserContext.orgId())
+                .eq(Lead::getDeleted, 0);
+        Long campus = scopeService.campusFilter();
+        if (campus != null) {
+            query.eq(Lead::getCampusId, campus);
+        }
+        String scope = pool == null ? "ALL" : pool.trim().toUpperCase();
+        Long me = UserContext.userId();
+        if ("PUBLIC".equals(scope)) {
+            query.isNull(Lead::getOwnerId);
+        } else if ("MINE".equals(scope)) {
+            query.eq(Lead::getOwnerId, me);
+        } else if (scopeService.isSales()) {
+            query.and(w -> w.isNull(Lead::getOwnerId).or().eq(Lead::getOwnerId, me));
+        }
+        if (stage != null && !stage.isBlank() && !"ALL".equals(stage)) {
+            query.eq(Lead::getStage, stage);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            query.and(w -> w.like(Lead::getChildName, keyword)
+                    .or().like(Lead::getParentName, keyword)
+                    .or().like(Lead::getPhone, keyword));
+        }
+        List<Lead> leads = leadMapper.selectList(query
+                .orderByDesc(Lead::getCreatedAt).orderByDesc(Lead::getId).last("limit 5000"));
+        Map<Long, SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .eq(SysUser::getOrgId, UserContext.orgId())).stream()
+                .collect(Collectors.toMap(SysUser::getId, Function.identity()));
+        StringBuilder builder = new StringBuilder("\uFEFF");
+        builder.append("线索ID,孩子姓名,家长称呼,手机号,来源,阶段,意向分,负责人,下次跟进,创建时间\r\n");
+        for (Lead lead : leads) {
+            SysUser owner = users.get(lead.getOwnerId());
+            appendCsvRow(builder, String.valueOf(lead.getId()), lead.getChildName(), lead.getParentName(),
+                    lead.getPhone(), lead.getSource(), lead.getStage(),
+                    lead.getIntentScore() == null ? "" : String.valueOf(lead.getIntentScore()),
+                    owner == null ? "" : owner.getName(),
+                    lead.getNextFollowDate() == null ? "" : lead.getNextFollowDate().toString(),
+                    lead.getCreatedAt() == null ? "" : lead.getCreatedAt().toString().replace('T', ' '));
+        }
+        String fileName = "leads-" + LocalDate.now() + ".csv";
+        return org.springframework.http.ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + fileName + "\"")
+                .contentType(org.springframework.http.MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(builder.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private void appendCsvRow(StringBuilder builder, String... cells) {
+        for (int i = 0; i < cells.length; i++) {
+            if (i > 0) {
+                builder.append(',');
+            }
+            String text = cells[i] == null ? "" : cells[i];
+            if (text.contains(",") || text.contains("\"") || text.contains("\n")) {
+                builder.append('"').append(text.replace("\"", "\"\"")).append('"');
+            } else {
+                builder.append(text);
+            }
+        }
+        builder.append("\r\n");
     }
 
     @GetMapping("/leads/{id}")
@@ -456,10 +534,12 @@ public class LeadController {
     /**
      * 校长分配：把公海或他人线索转给指定顾问
      */
+    @RequireAction("lead.assign")
     @PostMapping("/leads/{id}/assign")
     public Result<Map<String, Object>> assign(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可分配线索");
+        if (!actionPermissionService.passThroughLegacy()
+                && !scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw actionPermissionService.legacyDenied("分配线索");
         }
         Lead lead = loadLead(id);
         Long ownerId = body.get("ownerId") == null ? null : Long.valueOf(String.valueOf(body.get("ownerId")));
@@ -489,6 +569,7 @@ public class LeadController {
     /**
      * 释放到公海：离职、请假或跟进不动时把客户放回公共池，其他顾问可认领
      */
+    @RequireAction("lead.release")
     @PostMapping("/leads/{id}/release")
     public Result<Map<String, Object>> release(@PathVariable Long id,
                                                @RequestBody(required = false) Map<String, Object> body) {
@@ -728,7 +809,9 @@ public class LeadController {
         if (student.getClassId() != null) {
             long count = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                     .eq(Student::getClassId, student.getClassId())
-                    .eq(Student::getOrgId, UserContext.orgId()));
+                    .eq(Student::getOrgId, UserContext.orgId())
+                    // 班级人数只计在读学员
+                    .eq(Student::getStatus, "ACTIVE"));
             EduClass clazz = classMapper.selectById(student.getClassId());
             if (clazz != null) {
                 clazz.setStudentCount((int) count);

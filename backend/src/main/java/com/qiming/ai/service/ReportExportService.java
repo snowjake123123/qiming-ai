@@ -2,6 +2,7 @@ package com.qiming.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.entity.Attendance;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.Checkin;
@@ -125,31 +126,50 @@ public class ReportExportService {
                 .eq(campusId != null, EduOrder::getCampusId, campusId)
                 .ge(EduOrder::getCreatedAt, range.start().atStartOfDay())
                 .le(EduOrder::getCreatedAt, range.end().atTime(23, 59, 59)));
-        List<Long> orderIds = orders.stream().map(EduOrder::getId).toList();
-        List<EduRefund> doneRefunds = orderIds.isEmpty() ? List.of()
-                : refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+        // 退费按归属期（entry_month）归集；调整期单单独统计，不回改历史月
+        String fromMonth = java.time.YearMonth.from(range.start()).toString();
+        String toMonth = java.time.YearMonth.from(range.end()).toString();
+        List<EduRefund> attributedRefunds = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
                 .eq(EduRefund::getOrgId, orgId)
                 .eq(EduRefund::getStatus, "DONE")
-                .in(EduRefund::getOrderId, orderIds));
+                .ge(EduRefund::getEntryMonth, fromMonth)
+                .le(EduRefund::getEntryMonth, toMonth));
+        BigDecimal adjustmentTotal = BigDecimal.ZERO;
+        List<EduRefund> doneRefunds = new ArrayList<>();
+        for (EduRefund refund : attributedRefunds) {
+            if (refund.getIsAdjustment() != null && refund.getIsAdjustment() == 1) {
+                adjustmentTotal = adjustmentTotal.add(nz(refund.getAmount()));
+            } else {
+                doneRefunds.add(refund);
+            }
+        }
         Set<Long> refundedOrderIds = doneRefunds.stream().map(EduRefund::getOrderId).collect(Collectors.toSet());
         BigDecimal refunded = doneRefunds.stream().map(item -> nz(item.getAmount()))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+        Map<Long, BigDecimal> recordedRefund = new java.util.HashMap<>();
+        for (EduRefund refund : doneRefunds) {
+            recordedRefund.merge(refund.getOrderId(), nz(refund.getAmount()), BigDecimal::add);
+        }
         BigDecimal receivable = BigDecimal.ZERO;
         BigDecimal received = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         int orderCount = 0;
         for (EduOrder order : orders) {
-            BigDecimal net = nz(order.getAmount()).subtract(nz(order.getDiscount()));
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, recordedRefund.get(order.getId()));
+            // 应收 = 原价 − 优惠 − 退费，实收为退款后净额，应收 − 实收 = 欠费
+            BigDecimal net = nz(order.getAmount()).subtract(nz(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
             if ("REFUNDED".equals(order.getStatus())) {
                 // 历史数据可能只有订单状态没有退费单，避免漏统计
                 if (!refundedOrderIds.contains(order.getId())) {
                     refunded = refunded.add(net);
                 }
             } else if (!"CANCELLED".equals(order.getStatus())) {
+                BigDecimal orderReceived = RevenueMath.receivedOf(order, recordedRefund.get(order.getId()));
                 orderCount++;
                 receivable = receivable.add(net);
-                received = received.add(nz(order.getPaid()));
-                unpaid = unpaid.add(net.subtract(nz(order.getPaid())).max(BigDecimal.ZERO));
+                received = received.add(orderReceived);
+                unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
             }
         }
 
@@ -211,7 +231,10 @@ public class ReportExportService {
         lines.add(row("实收金额(元)", money(received)));
         lines.add(row("欠费金额(元)", money(unpaid)));
         lines.add(row("退费金额(元)", money(refunded)));
+        lines.add(row("调整期净额(元)", money(adjustmentTotal.negate())));
+        lines.add(row("合计净营收(元)", money(received.subtract(adjustmentTotal))));
         lines.add(row("有效订单数", orderCount));
+        lines.add(row("全部订单数", orders.size()));
         lines.add(row("排课节次", lessons.size()));
         lines.add(row("已结束课次", finishedLessons));
         lines.add(row("消课节次", consumed));

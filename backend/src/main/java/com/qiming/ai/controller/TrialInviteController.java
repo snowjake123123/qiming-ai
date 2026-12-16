@@ -231,7 +231,7 @@ public class TrialInviteController {
         if (invite.getTeacherId() != null) {
             try {
                 UserContext.set(new LoginUser(invite.getCreatedBy(), invite.getOrgId(), "家长自助预约", "INVITE"));
-                lessonConflictService.checkTrialConflict(null, invite.getTeacherId(), null, date, start, end);
+                lessonConflictService.checkTrialConflict(null, invite.getTeacherId(), null, date, start, end, null);
             } catch (BizException e) {
                 // 公开页面不回显其它孩子的姓名，冲突统一提示换个时间
                 throw new BizException("该时段老师已有其它安排，请换个时间预约或直接联系老师");

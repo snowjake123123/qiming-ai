@@ -466,7 +466,8 @@ public class StudentController {
                 && clazz.getCapacity() != null && clazz.getCapacity() > 0) {
             long inClass = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                     .eq(Student::getOrgId, UserContext.orgId())
-                    .eq(Student::getClassId, clazz.getId()));
+                    .eq(Student::getClassId, clazz.getId())
+                    .eq(Student::getStatus, "ACTIVE"));
             if (inClass >= clazz.getCapacity()) {
                 throw new BizException("班级已满（" + inClass + "/" + clazz.getCapacity()
                         + "），请选择其他班级或先调整班级容量");

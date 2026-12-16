@@ -55,6 +55,13 @@ qiming:
     youdao-endpoint: ${TTS_YOUDAO_ENDPOINT:https://dict.youdao.com/dictvoice}
     baidu-endpoint: ${TTS_BAIDU_ENDPOINT:https://fanyi.baidu.com/gettts}
     max-chars: ${TTS_MAX_CHARS:240}
+  # 报表 PDF：内嵌思源黑体，同步阈值与文件保留天数
+  report:
+    pdf:
+      # 留空时使用系统临时目录下的 qiming-report-pdf
+      dir: ${REPORT_PDF_DIR:}
+      sync-threshold: ${REPORT_PDF_SYNC_THRESHOLD:2000}
+      retention-days: ${REPORT_PDF_RETENTION_DAYS:7}
   # 供豆包拉取录音的公网地址（不带结尾斜杠）
   public-base-url: ${PUBLIC_BASE_URL:https://www.doudouteng.com/qiming}
   # 课件在线化：页图只下发带水印的图片，短时播放凭证默认 90 分钟

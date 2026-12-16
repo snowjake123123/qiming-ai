@@ -12,6 +12,10 @@ export const payrollApi = {
   generate: (month) => http.post('/payroll/generate', null, { params: { month } }),
   update: (id, payload) => http.put(`/payroll/${id}`, payload),
   reset: (id) => http.post(`/payroll/${id}/reset`),
+  pay: (id, reason) => http.post(`/payroll/${id}/pay`, null, { params: { reason } }),
+  reverse: (id, reason) => http.post(`/payroll/${id}/reverse`, { reason }, { params: { reason } }),
+  supplement: (payload) => http.post('/payroll/supplement', payload),
+  mine: (month) => http.get('/payroll/me', { params: month ? { month } : {} }),
   detail: (id) => http.get(`/payroll/${id}`),
   remove: (id) => http.delete(`/payroll/${id}`)
 }

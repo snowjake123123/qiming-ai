@@ -9,6 +9,7 @@ import com.qiming.ai.entity.*;
 import com.qiming.ai.mapper.*;
 import com.qiming.ai.service.CampusService;
 import com.qiming.ai.service.LessonConflictService;
+import com.qiming.ai.service.ActionPermissionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
@@ -44,6 +45,7 @@ public class OneOnOneController {
     private final ScopeService scopeService;
     private final CampusService campusService;
     private final LessonConflictService conflictService;
+    private final ActionPermissionService actionPermissionService;
 
     /** 可排窗口：09:00-21:00，按 30 分钟粒度给空档 */
     private static final String WINDOW_START = "09:00";
@@ -812,8 +814,12 @@ public class OneOnOneController {
      * 排课是教务操作：招生顾问没有课表入口，直接按接口调用也要拦住
      */
     private void requireAcademicWrite() {
+        // DENY 模式下动作矩阵放行即通过；LOG 模式保持原角色判断
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (scopeService.isSales()) {
-            throw new BizException(403, "招生顾问无权维护 1对1 排课");
+            throw actionPermissionService.legacyDenied("维护 1对1 排课");
         }
     }
 }

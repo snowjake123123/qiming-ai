@@ -22,6 +22,7 @@
         <button :class="{ on: pool === 'ALL' }" @click="setPool('ALL')">全部 ({{ stats.total || 0 }})</button>
       </div>
       <span class="spacer"></span>
+      <button class="btn btn-sm" v-action="'lead.export'" @click="exportLeadsCsv">导出线索</button>
       <span v-if="stats.claimLimit" class="small muted">今日已认领 {{ stats.todayClaimed || 0 }} / {{ stats.claimLimit }}</span>
     </div>
 
@@ -603,7 +604,7 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../../api'
+import { api, downloadCsv } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
@@ -659,6 +660,16 @@ const canReleaseCurrent = computed(() => {
 })
 const keyword = ref('')
 const items = ref([])
+// 线索导出：沿用列表筛选（阶段 / 公海私海 / 关键词），动作 lead.export 控制按钮显隐
+const exportLeadsCsv = async () => {
+  try {
+    await downloadCsv('/leads/export', `leads-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.csv`,
+      { stage: stage.value, pool: pool.value, keyword: keyword.value })
+    notify('线索 CSV 已导出')
+  } catch (e) {
+    notify(e.message)
+  }
+}
 const total = ref(0)
 // 列表加载状态：刷新按钮的禁用与「刷新中…」文案共用
 const loading = ref(false)

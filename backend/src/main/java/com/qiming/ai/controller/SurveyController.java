@@ -5,11 +5,15 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.EduSurvey;
+import com.qiming.ai.entity.Lesson;
 import com.qiming.ai.entity.Org;
 import com.qiming.ai.entity.Student;
 import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.EduClassMapper;
 import com.qiming.ai.mapper.EduSurveyMapper;
+import com.qiming.ai.mapper.LessonMapper;
 import com.qiming.ai.mapper.OrgMapper;
 import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
@@ -40,6 +44,8 @@ public class SurveyController {
     private final StudentMapper studentMapper;
     private final SysUserMapper userMapper;
     private final OrgMapper orgMapper;
+    private final EduClassMapper classMapper;
+    private final LessonMapper lessonMapper;
     private final ScopeService scopeService;
     private final CampusService campusService;
     private final TodoService todoService;
@@ -81,7 +87,9 @@ public class SurveyController {
             row.put("studentId", s.getStudentId());
             row.put("studentName", student == null ? "学员" : student.getName());
             row.put("teacherId", s.getTeacherId());
-            row.put("teacherName", s.getTeacherId() == null ? "" : users.getOrDefault(s.getTeacherId(), ""));
+            // 优先用生成时的姓名快照；历史记录没有快照时按 teacherId 查姓名，
+            // 查不到统一显示「未指定」，绝不回退到当前操作人
+            row.put("teacherName", teacherNameOf(s, users));
             row.put("score", s.getScore());
             row.put("comment", s.getComment());
             row.put("status", s.getStatus());
@@ -132,16 +140,17 @@ public class SurveyController {
         if (!scopeService.canAccessStudent(student)) {
             throw new BizException(403, "该学员不在你负责的班级");
         }
-        Long teacherId = request.teacherId() == null ? UserContext.userId() : request.teacherId();
-        SysUser teacher = userMapper.selectById(teacherId);
-        if (teacher == null || !Objects.equals(teacher.getOrgId(), UserContext.orgId())) {
-            teacherId = UserContext.userId();
-        }
+        Long teacherId = resolveTeacherId(request.teacherId(), student);
+        SysUser teacher = teacherId == null ? null : userMapper.selectById(teacherId);
+        String teacherName = teacher == null || teacher.getName() == null || teacher.getName().isBlank()
+                ? "未指定" : teacher.getName();
         EduSurvey survey = new EduSurvey();
         survey.setOrgId(UserContext.orgId());
         survey.setCampusId(student.getCampusId() == null ? campusService.currentCampusId() : student.getCampusId());
         survey.setStudentId(student.getId());
-        survey.setTeacherId(teacherId);
+        survey.setTeacherId(teacher == null ? null : teacherId);
+        // 生成时快照任课老师姓名：后续老师换班 / 账号变更不影响这份问卷的归属展示
+        survey.setTeacherName(teacherName);
         survey.setTitle(request.title() == null || request.title().isBlank()
                 ? student.getName() + " 的课程满意度回访" : request.title().trim());
         survey.setToken(UUID.randomUUID().toString().replace("-", ""));
@@ -175,7 +184,7 @@ public class SurveyController {
         view.put("orgName", org == null ? "启明AI 合作机构" : org.getName());
         view.put("title", survey.getTitle());
         view.put("studentName", student == null ? "学员" : student.getName());
-        view.put("teacherName", teacher == null ? "" : teacher.getName());
+        view.put("teacherName", teacherNameOf(survey, Map.of()));
         view.put("status", survey.getStatus());
         view.put("score", survey.getScore());
         view.put("comment", survey.getComment());
@@ -215,6 +224,58 @@ public class SurveyController {
                     "SURVEY", survey.getId(), survey.getCreatedBy(), LocalDateTime.now().plusDays(1));
         }
         return Result.ok(Map.of("score", survey.getScore(), "status", survey.getStatus()));
+    }
+
+    /**
+     * 问卷任课老师解析顺序：显式指定且有效的老师 → 学员所在班级的任课老师 →
+     * 学员最近一节已排课次的任课老师；都取不到返回 null，由展示层显示「未指定」。
+     * 明确禁止回退到当前操作人，避免平台管理员被记成任课老师。
+     */
+    private Long resolveTeacherId(Long requestedTeacherId, Student student) {
+        if (requestedTeacherId != null) {
+            SysUser requested = userMapper.selectById(requestedTeacherId);
+            if (requested != null && Objects.equals(requested.getOrgId(), UserContext.orgId())) {
+                return requestedTeacherId;
+            }
+        }
+        if (student.getClassId() != null) {
+            EduClass clazz = classMapper.selectById(student.getClassId());
+            if (clazz != null && clazz.getTeacherId() != null) {
+                return clazz.getTeacherId();
+            }
+        }
+        LambdaQueryWrapper<Lesson> lessonQuery = new LambdaQueryWrapper<Lesson>()
+                .eq(Lesson::getOrgId, UserContext.orgId())
+                .isNotNull(Lesson::getTeacherId)
+                .orderByDesc(Lesson::getLessonDate)
+                .orderByDesc(Lesson::getStartTime)
+                .last("limit 1");
+        if (student.getClassId() != null) {
+            lessonQuery.and(w -> w.eq(Lesson::getClassId, student.getClassId())
+                    .or().eq(Lesson::getStudentId, student.getId()));
+        } else {
+            lessonQuery.eq(Lesson::getStudentId, student.getId());
+        }
+        Lesson lesson = lessonMapper.selectOne(lessonQuery);
+        return lesson == null ? null : lesson.getTeacherId();
+    }
+
+    /**
+     * 问卷老师展示名：优先快照，其次按 id 查；取不到统一「未指定」。
+     */
+    private String teacherNameOf(EduSurvey survey, Map<Long, String> users) {
+        if (survey.getTeacherName() != null && !survey.getTeacherName().isBlank()) {
+            return survey.getTeacherName();
+        }
+        if (survey.getTeacherId() == null) {
+            return "未指定";
+        }
+        String name = users.get(survey.getTeacherId());
+        if (name == null || name.isBlank()) {
+            SysUser user = userMapper.selectById(survey.getTeacherId());
+            name = user == null ? null : user.getName();
+        }
+        return name == null || name.isBlank() ? "未指定" : name;
     }
 
     private EduSurvey requireSurvey(Long id) {

@@ -27,10 +27,11 @@
           </button>
           <div v-show="isGroupOpen(group)" :id="'side-nav-group-' + gi" class="nav-items">
             <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
-                         :class="{ on: route.path === item.path }">
+                         :class="{ on: route.path === item.path }"
+                         :aria-label="item.label + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')">
               <Icon :name="item.icon" :size="17" />
               <span>{{ item.label }}</span>
-              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot">{{ pending }}</i>
+              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
             </router-link>
           </div>
         </template>
@@ -86,12 +87,12 @@
           </router-link>
           <router-link v-if="canSeeApprovals" to="/pc/approvals" class="top-action" title="审批中心">
             <Icon name="check" :size="16" /><span class="top-action-text">审批中心</span>
-            <i v-if="approvalPending > 0" class="top-action-badge">{{ approvalPending > 99 ? '99+' : approvalPending }}</i>
+            <i v-if="approvalPending > 0" class="top-action-badge" aria-hidden="true">{{ approvalPending > 99 ? '99+' : approvalPending }}</i>
           </router-link>
           <span class="tag tag-plain today">{{ today }}</span>
         <select v-if="campusSwitcher && campuses.length > 1" v-model="campusId" class="campus-select"
                 title="切换校区，数据按校区过滤" @change="changeCampus">
-          <option value="">全部校区</option>
+          <option v-if="canViewAllReports" value="">全部校区</option>
           <option v-for="c in campuses" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
         </select>
         <span v-if="auth.user?.platformAdmin && activeOrgName" class="tag tag-cinnabar org-tag">
@@ -135,10 +136,11 @@
               </button>
               <div v-show="isGroupOpen(group)" :id="'drawer-nav-group-' + gi" class="nav-items">
                 <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
-                             :class="{ on: route.path === item.path }" @click="menuOpen = false">
+                             :class="{ on: route.path === item.path }" @click="menuOpen = false"
+                             :aria-label="item.label + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')">
                   <Icon :name="item.icon" :size="17" />
                   <span>{{ item.label }}</span>
-                  <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot">{{ pending }}</i>
+                  <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
                 </router-link>
               </div>
             </template>
@@ -220,6 +222,8 @@ const canSeeNotices = computed(() => canSeePath('/pc/notices'))
 const canSeeApprovals = computed(() => canSeePath('/pc/approvals'))
 const campuses = ref([])
 const campusId = ref(localStorage.getItem('qm_campus_id') || '')
+// 跨校区看数：没有该动作时校区下拉不提供「全部校区」，默认锁定在本人校区（与报表数据范围同口径）
+const canViewAllReports = computed(() => (auth.user?.actions || []).includes('report.viewAll'))
 
 // 菜单搜索与分组折叠：默认只展开当前页面所在分组，减少菜单噪音
 const menuKeyword = ref('')
@@ -249,7 +253,8 @@ const navGroups = [
     title: '概览',
     items: [
       { path: '/pc/dashboard', label: '经营工作台', icon: 'dashboard' },
-      { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
+      { path: '/pc/month-close', label: '月结锁定', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] },
       { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/todos', label: '待办中心', icon: 'bell', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] }
     ]
@@ -302,7 +307,7 @@ const navGroups = [
   {
     title: '财务与经营',
     items: [
-      { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+      { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'FINANCE', 'PLATFORM_ADMIN'] },
       { path: '/pc/promotions', label: '优惠方案', icon: 'renew', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/shop', label: '报名商城', icon: 'channel', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/payroll', label: '教师课酬', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
@@ -419,7 +424,7 @@ const wecomTone = computed(() => {
   return wecom.value.autoReply === 0 ? 'pill-warn' : 'pill-on'
 })
 
-const roleName = (role) => ({ BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
+const roleName = (role) => ({ BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
 
 const loadCampuses = async () => {
   try {
@@ -428,6 +433,12 @@ const loadCampuses = async () => {
     if (campusId.value && !campuses.value.some((c) => String(c.id) === campusId.value)) {
       campusId.value = ''
       localStorage.removeItem('qm_campus_id')
+    }
+    // 没有跨校区看数时把校区下拉默认值锁到本人校区，避免下拉停在「全部校区」但后端只给本校区
+    if (!canViewAllReports.value && !campusId.value && auth.user?.campusId
+        && campuses.value.some((c) => String(c.id) === String(auth.user.campusId))) {
+      campusId.value = String(auth.user.campusId)
+      localStorage.setItem('qm_campus_id', campusId.value)
     }
   } catch (e) { /* 校区未配置时忽略 */ }
 }

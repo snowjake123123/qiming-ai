@@ -24,7 +24,6 @@ http.interceptors.request.use((config) => {
 })
 
 const loginPath = `${base}login`
-
 const isLoginPage = () => location.pathname === loginPath || location.pathname.startsWith(`${loginPath}/`)
 
 // 登录失效统一处理：清凭证 + 带 redirect 回登录页，并暂存一次性提示
@@ -66,6 +65,36 @@ http.interceptors.response.use(
     return Promise.reject(new Error(error.message || '网络异常，请检查网络后重试'))
   }
 )
+
+// 通用 CSV 下载：文件流不能被 axios 的 JSON 解包处理，改走原生 fetch
+export const downloadCsv = async (path, fileName, params = {}) => {
+  const headers = {}
+  const token = localStorage.getItem('qm_token') || ''
+  if (token) headers.Authorization = `Bearer ${token}`
+  Object.entries({ ...orgHeader(), ...campusHeader() }).forEach(([key, value]) => {
+    headers[key] = value
+  })
+  const query = new URLSearchParams(params).toString()
+  const res = await fetch(`${base}api${path}${query ? `?${query}` : ''}`, { headers })
+  if (!res.ok) {
+    let message = '导出失败，请稍后重试'
+    try {
+      const body = await res.json()
+      message = body.message || message
+    } catch (e) {
+      // 非 JSON 响应时保留默认文案
+    }
+    throw new Error(message)
+  }
+  const url = URL.createObjectURL(await res.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
 
 export const api = {
   login: (payload) => http.post('/auth/login', payload),
@@ -287,8 +316,27 @@ export const api = {
   refunds: (params) => http.get('/refunds', { params }),
   refundDetail: (id) => http.get(`/refunds/${id}`),
   reviewRefund: (id, payload) => http.put(`/refunds/${id}/review`, payload),
+  backfillRefund: (id, payload) => http.put(`/refunds/${id}/backfill`, payload),
   updateOrder: (id, payload) => http.put(`/orders/${id}`, payload),
-  cancelOrder: (id) => http.post(`/orders/${id}/cancel`),
+  applyGift: (id, payload) => http.post(`/orders/${id}/gift-apply`, payload),
+  reviewGift: (id, payload) => http.post(`/orders/${id}/gift-review`, payload),
+  // 赠课撤销：发起 / 审批 / 按订单查记录，撤销与退费链路完全独立
+  // reason 同时放 body（业务留痕）与 query（动作权限的需原因校验）
+  applyGiftRevoke: (orderId, payload) => http.post(`/orders/${orderId}/gift-revoke-apply`, payload,
+    { params: { reason: payload?.reason || '' } }),
+  giftRevokesOfOrder: (orderId) => http.get(`/orders/${orderId}/gift-revokes`),
+  reviewGiftRevoke: (id, payload) => http.post(`/gift-revokes/${id}/review`, payload),
+  giftRevokeList: (params) => http.get('/gift-revokes', { params }),
+  giftCost: (params) => http.get('/reports/gift-cost', { params }),
+  // 月结：列表 / 预检 / 锁定 / 解锁 / 日志（锁定解锁仅校长与平台管理员）
+  monthCloseList: (params) => http.get('/month-close', { params }),
+  monthClosePrecheck: (month) => http.get(`/month-close/${month}/precheck`),
+  lockMonth: (month, payload) => http.post(`/month-close/${month}/lock`, payload),
+  unlockMonth: (month, payload) => http.post(`/month-close/${month}/unlock`, payload,
+    { params: { reason: payload?.reason || '' } }),
+  monthCloseLogs: (month) => http.get(`/month-close/${month}/logs`),
+  waiveOrder: (id, payload) => http.post(`/orders/${id}/waive`, payload),
+  cancelOrder: (id, reason) => http.post(`/orders/${id}/cancel`, null, { params: { reason } }),
   leaves: (params) => http.get('/leaves', { params }),
   applyLeave: (payload) => http.post('/leaves', payload),
   reviewLeave: (id, payload) => http.put(`/leaves/${id}`, payload),
@@ -296,6 +344,7 @@ export const api = {
   leaveLessonOptions: (id) => http.get(`/leaves/${id}/lesson-options`),
   bindLeaveLesson: (id, lessonId) => http.put(`/leaves/${id}/lesson`, { lessonId }),
   makeups: (params) => http.get('/makeups', { params }),
+  makeupLessonOptions: (studentId) => http.get('/makeups/lesson-options', { params: { studentId } }),
   createMakeup: (payload) => http.post('/makeups', payload),
   scheduleMakeup: (id, payload) => http.put(`/makeups/${id}/schedule`, payload),
   doneMakeup: (id) => http.post(`/makeups/${id}/done`),
@@ -346,6 +395,7 @@ export const api = {
   createHourPackage: (payload) => http.post('/hour-packages', payload),
   expireHourPackage: (id) => http.put(`/hour-packages/${id}/expire`),
   trials: (params) => http.get('/trials', { params }),
+  trialConflictCheck: (params) => http.get('/trials/conflict-check', { params }),
   trial: (id) => http.get(`/trials/${id}`),
   createTrial: (payload) => http.post('/trials', payload),
   updateTrial: (id, payload) => http.put(`/trials/${id}`, payload),

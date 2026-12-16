@@ -2,6 +2,7 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.config.OperationLogInterceptor;
@@ -46,6 +47,7 @@ public class PermissionController {
     /**
      * 保存单个角色的权限：菜单、动作、导出开关与敏感字段
      */
+    @RequireAction("permission.edit")
     @PutMapping("/permissions")
     public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body, HttpServletRequest request) {
         requireManager();
@@ -70,6 +72,7 @@ public class PermissionController {
     /**
      * 删除自建角色配置（内置角色不可删）
      */
+    @RequireAction("permission.edit")
     @DeleteMapping("/permissions/roles/{role}")
     public Result<Map<String, Object>> remove(@PathVariable String role, HttpServletRequest request) {
         requireManager();

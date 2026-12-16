@@ -68,6 +68,8 @@ public class ApprovalCenterService {
             "RESUME", "复学");
 
     private static final int DONE_LIMIT = 200;
+    /** 部分退费按课时比例校验时允许的金额容差（手续费 / 抹零），超出即判为金额与课时不匹配 */
+    private static final BigDecimal REFUND_TOLERANCE = new BigDecimal("400");
 
     private final LeaveRequestMapper leaveMapper;
     private final EduRefundMapper refundMapper;
@@ -86,6 +88,8 @@ public class ApprovalCenterService {
     private final PromotionService promotionService;
     private final InvoiceService invoiceService;
     private final ContractService contractService;
+    private final ShopSeatService shopSeatService;
+    private final MonthCloseService monthCloseService;
 
     // ==================== 列表 ====================
 
@@ -288,60 +292,131 @@ public class ApprovalCenterService {
         if (!List.of("DONE", "REJECTED").contains(nextStatus)) {
             throw new BizException("审批结果不合法");
         }
-        refund.setStatus(nextStatus);
-        refund.setReviewerId(UserContext.userId());
-        refund.setReviewedAt(LocalDateTime.now());
-        refund.setReviewRemark(reviewRemark);
         if ("REJECTED".equals(nextStatus)) {
-            refundMapper.updateById(refund);
-            Map<String, Object> rejected = new LinkedHashMap<>();
-            rejected.put("id", refund.getId());
-            rejected.put("status", refund.getStatus());
-            return rejected;
+            // 条件更新：并发重复提交时只有仍处于 PENDING 的那一次能生效
+            int rejected = refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
+                    .eq(EduRefund::getId, refund.getId())
+                    .eq(EduRefund::getOrgId, UserContext.orgId())
+                    .eq(EduRefund::getStatus, "PENDING")
+                    .set(EduRefund::getStatus, nextStatus)
+                    .set(EduRefund::getReviewerId, UserContext.userId())
+                    .set(EduRefund::getReviewedAt, LocalDateTime.now())
+                    .set(EduRefund::getReviewRemark, reviewRemark));
+            if (rejected == 0) {
+                throw new BizException("该退费申请已处理");
+            }
+            Map<String, Object> rejectedView = new LinkedHashMap<>();
+            rejectedView.put("id", refund.getId());
+            rejectedView.put("status", nextStatus);
+            return rejectedView;
         }
 
-        EduOrder order = requireOrder(refund.getOrderId());
+        // 订单行锁：同一订单的并发退费在这里串行，「累计已退」读取不会被两个请求同时读到旧值
+        EduOrder order = orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
+                .eq(EduOrder::getId, refund.getOrderId())
+                .eq(EduOrder::getOrgId, UserContext.orgId())
+                .last("for update"));
+        if (order == null) {
+            throw new BizException("退费申请对应的订单不存在");
+        }
         if ("REFUNDED".equals(order.getStatus())) {
             throw new BizException("该订单已退费");
         }
+        // 剩余实收 = 实收 − 累计已退：并发下第二次审批读到的是第一次已累加后的值，重复审批必然超退被拦
+        BigDecimal refundedBefore = nzMoney(order.getRefunded());
+        BigDecimal remainingPaid = nzMoney(order.getPaid()).subtract(refundedBefore);
         BigDecimal finalAmount = amount == null ? nzMoney(refund.getAmount()) : nzMoney(amount);
-        if (finalAmount.compareTo(nzMoney(order.getPaid())) > 0) {
-            throw new BizException("退款金额不能超过实收金额");
+        // 退款金额必须是正数：负数会反向冲减 refunded，0 元退款没有业务含义，一律在审批入口拦截
+        if (finalAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException(400, "退款金额必须大于 0");
         }
-        int finalLessons = refundLessons == null ? nz(refund.getLessons()) : Math.max(0, refundLessons);
-        // 退费课时上限：订单课时减去已完成的退费课时，避免退超把课包退成负数
-        int refundedLessons = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
-                        .eq(EduRefund::getOrgId, UserContext.orgId())
-                        .eq(EduRefund::getOrderId, order.getId())
-                        .eq(EduRefund::getStatus, "DONE"))
-                .stream().mapToInt(r -> nz(r.getLessons())).sum();
-        int refundableLessons = Math.max(0, nz(order.getLessons()) - refundedLessons);
+        if (remainingPaid.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException("该订单已无剩余实收可退（累计已退 " + refundedBefore + " 元）");
+        }
+        if (finalAmount.compareTo(remainingPaid) > 0) {
+            throw new BizException("退款金额不能超过剩余实收金额 " + remainingPaid + " 元");
+        }
+        // 退款方式与凭证号按方式条件必填：电子渠道必须有凭证号，现金至少要有方式；
+        // 未回填的旧退费单在台账里单列「待回填」，补齐前不允许进入日结
+        String finalMethod = normalizeRefundMethod(refundMethod, refund.getRefundMethod());
+        String finalNo = safe(refundNo).isBlank() ? safe(refund.getRefundNo()).trim() : safe(refundNo).trim();
+        if ("-".equals(finalNo)) {
+            finalNo = "";
+        }
+        if (finalAmount.compareTo(BigDecimal.ZERO) > 0) {
+            if (finalMethod.isBlank()) {
+                throw new BizException("请登记退款方式后再完成退费");
+            }
+            if (!"CASH".equals(finalMethod) && finalNo.isBlank()) {
+                throw new BizException("退款方式为 " + finalMethod + " 时，必须填写退款凭证号 / 流水号");
+            }
+        }
+        int finalLessons = refundLessons == null ? nz(refund.getLessons()) : refundLessons;
+        // 课时入参同样不能为负：负数会让课包反向加课时
+        if (finalLessons < 0) {
+            throw new BizException(400, "退费课时不能为负");
+        }
+        // 可退课时上限 = 课包剩余（total − used），已消课时不能重复退；没有课包才回落到订单课时
+        int refundableLessons = enrollmentService.refundableLessons(order);
         if (finalLessons > refundableLessons) {
             throw new BizException("退费课时不能超过剩余可退课时（最多 " + refundableLessons + " 节）");
         }
-        if (refundMethod != null && !refundMethod.isBlank()) {
-            refund.setRefundMethod(refundMethod);
+        if (finalLessons == 0) {
+            // 纯金额退费：不受 400 元容差封顶，但必须填写退款原因并走审批留痕
+            String reasonText = safe(refund.getReason()).isBlank() ? safe(reviewRemark) : safe(refund.getReason());
+            if (reasonText.isBlank()) {
+                throw new BizException(400, "纯金额退费必须填写退款原因");
+            }
+            // 纯金额退满实收会被判定整单退并回收全部剩余课时，必须走显式的「整单退费（退课时）」路径
+            if (finalAmount.compareTo(remainingPaid) == 0) {
+                throw new BizException(400, "退款金额已等于剩余实收，请改走整单退费（将回收剩余课时）");
+            }
         }
-        if (refundNo != null && !refundNo.isBlank()) {
-            refund.setRefundNo(refundNo);
+        validateRefundAmountWithLessons(refundableLessons, finalLessons, remainingPaid, finalAmount);
+        // 归属期在审批时最终确认：申请后该月可能已月结，审批时改走调整期入账
+        MonthCloseService.RefundAttribution attribution = monthCloseService.resolveRefundAttribution(order);
+        // 条件更新退费单：状态必须仍是 PENDING，影响行数 0 说明已被其他请求处理，直接返回不再执行退款
+        int updated = refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
+                .eq(EduRefund::getId, refund.getId())
+                .eq(EduRefund::getOrgId, UserContext.orgId())
+                .eq(EduRefund::getStatus, "PENDING")
+                .set(EduRefund::getStatus, nextStatus)
+                .set(EduRefund::getReviewerId, UserContext.userId())
+                .set(EduRefund::getReviewedAt, LocalDateTime.now())
+                .set(EduRefund::getReviewRemark, reviewRemark)
+                .set(EduRefund::getSourceMonth, attribution.sourceMonth())
+                .set(EduRefund::getEntryMonth, attribution.entryMonth())
+                .set(EduRefund::getIsAdjustment, attribution.adjustment() ? 1 : 0)
+                .set(EduRefund::getRefundMethod, finalMethod.isBlank() ? refund.getRefundMethod() : finalMethod)
+                .set(EduRefund::getRefundNo, finalNo.isBlank() ? refund.getRefundNo() : finalNo)
+                .set(EduRefund::getAppliedAmount,
+                        refund.getAppliedAmount() == null ? nzMoney(refund.getAmount()) : refund.getAppliedAmount())
+                .set(EduRefund::getAmount, finalAmount)
+                .set(EduRefund::getApprovedAmount, finalAmount)
+                .set(EduRefund::getLessons, finalLessons));
+        if (updated == 0) {
+            throw new BizException("该退费申请已处理");
         }
-        if (refund.getAppliedAmount() == null) {
-            refund.setAppliedAmount(nzMoney(refund.getAmount()));
-        }
-        refund.setAmount(finalAmount);
-        refund.setApprovedAmount(finalAmount);
-        refund.setLessons(finalLessons);
-        refundMapper.updateById(refund);
-        enrollmentService.executeRefund(order, finalLessons, finalAmount, refund.getReason());
+        // 原子累加：refunded = refunded + 本次退款，避免并发下后写覆盖先写
+        orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
+                .eq(EduOrder::getId, order.getId())
+                .eq(EduOrder::getOrgId, UserContext.orgId())
+                .setSql("refunded = COALESCE(refunded, 0) + " + finalAmount.toPlainString()));
+        BigDecimal cumulativeRefunded = refundedBefore.add(finalAmount);
+        order.setRefunded(cumulativeRefunded);
+        enrollmentService.executeRefund(order, finalLessons, finalAmount,
+                cumulativeRefunded, refund.getReason());
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", refund.getId());
-        result.put("status", refund.getStatus());
+        result.put("status", nextStatus);
         result.put("amount", finalAmount);
         result.put("lessons", finalLessons);
+        result.put("refundedTotal", cumulativeRefunded);
         // 返回订单真实状态：部分退费仍是 PAID，整单退才是 REFUNDED
         EduOrder latest = orderMapper.selectById(order.getId());
         result.put("orderStatus", latest == null ? order.getStatus() : latest.getStatus());
+        result.put("orderLessons", latest == null ? null : latest.getLessons());
         // 整单退费后做完整级联：支付单退款、优惠回滚、发票红冲、合同作废
         if (latest != null && "REFUNDED".equals(latest.getStatus())) {
             paymentMapper.update(null, new LambdaUpdateWrapper<EduPayment>()
@@ -352,8 +427,60 @@ public class ApprovalCenterService {
             promotionService.revokeApply(latest.getOrgId(), latest.getId());
             invoiceService.voidByOrder(latest.getOrgId(), latest.getId(), "订单整单退费，发票红冲");
             contractService.voidByOrder(latest.getOrgId(), latest.getId());
+            // 整单退费释放座位：释放后该座位可以立即被其他家长购买（机构可关闭）
+            if (shopSeatService.config(latest.getOrgId()).releaseSeatOnRefund()) {
+                int released = shopSeatService.releaseByOrder(latest.getId(), "整单退费释放座位");
+                result.put("releasedSeats", released);
+            }
+        } else if (latest != null) {
+            // 部分退费：主合同保持 SIGNED，生成补充协议并自动提交家长签署；
+            // 生成失败直接抛出，让整笔退费回滚，避免出现「钱退了、协议没留痕」
+            Map<String, Object> supplement = contractService.createSupplement(latest.getId(),
+                    "部分退费 " + finalAmount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+                            + " 元、退 " + finalLessons + " 课时", "REFUND");
+            result.put("supplement", supplement);
+            result.put("supplementId", supplement.get("id"));
+            result.put("supplementStatus", supplement.get("status"));
         }
         return result;
+    }
+
+    /**
+     * 退费金额与课时互校：
+     * 1) 退满剩余课时 ⇔ 金额必须退满剩余实收，避免「退满课时只退一点钱」；
+     * 2) 退部分课时按比例校验，允许 400 元容差覆盖手续费 / 抹零；
+     * 3) 无课时的零售单只校验金额上限。
+     */
+    private void validateRefundAmountWithLessons(int refundableLessons, int refundLessons,
+                                                 BigDecimal remainingPaid, BigDecimal amount) {
+        if (remainingPaid.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        if (refundableLessons <= 0) {
+            // 没有可退课时（纯金额退费 / 零售单）：只校验金额上限，不看课时比例
+            return;
+        }
+        if (refundLessons <= 0) {
+            // 纯金额退费：金额上限只需不超过剩余实收，不再用 400 元容差封顶
+            return;
+        }
+        if (refundLessons >= refundableLessons) {
+            if (amount.compareTo(remainingPaid) != 0) {
+                throw new BizException(400, "退满剩余 " + refundableLessons + " 课时必须退满剩余实收 "
+                        + remainingPaid.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+                        + " 元，当前申请 " + amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " 元");
+            }
+            return;
+        }
+        BigDecimal proportional = remainingPaid
+                .multiply(BigDecimal.valueOf(Math.max(refundLessons, 0)))
+                .divide(BigDecimal.valueOf(refundableLessons), 2, java.math.RoundingMode.HALF_UP);
+        BigDecimal allowedMax = proportional.add(REFUND_TOLERANCE).min(remainingPaid);
+        if (amount.compareTo(allowedMax) > 0) {
+            throw new BizException(400, "退费金额与课时不匹配：退 " + refundLessons + " / " + refundableLessons
+                    + " 课时最多可退 " + allowedMax.toPlainString() + " 元（含 " + REFUND_TOLERANCE.toPlainString()
+                    + " 元容差），当前 " + amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " 元");
+        }
     }
 
     /**
@@ -798,6 +925,43 @@ public class ApprovalCenterService {
 
     private static BigDecimal nzMoney(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value;
+    }
+
+    /**
+     * 已完成的退费单补填退款方式 / 凭证号：财务回填后即可进入日结，
+     * 回填同样校验「电子渠道必须有凭证号」。
+     */
+    @Transactional
+    public Map<String, Object> backfillRefund(Long id, String refundMethod, String refundNo) {
+        EduRefund refund = id == null ? null : refundMapper.selectById(id);
+        if (refund == null || !Objects.equals(refund.getOrgId(), UserContext.orgId())) {
+            throw new BizException("退费申请不存在");
+        }
+        if (!"DONE".equals(refund.getStatus())) {
+            throw new BizException("只有已完成的退费单可以回填退款信息");
+        }
+        String method = normalizeRefundMethod(refundMethod, null);
+        String no = safe(refundNo).trim();
+        if (method.isBlank()) {
+            throw new BizException("请选择退款方式");
+        }
+        if (!"CASH".equals(method) && no.isBlank()) {
+            throw new BizException("退款方式为 " + method + " 时，必须填写退款凭证号 / 流水号");
+        }
+        refund.setRefundMethod(method);
+        refund.setRefundNo(no.isBlank() ? null : no);
+        refundMapper.updateById(refund);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", refund.getId());
+        result.put("refundMethod", refund.getRefundMethod());
+        result.put("refundNo", refund.getRefundNo());
+        result.put("backfilled", true);
+        return result;
+    }
+
+    private static String normalizeRefundMethod(String primary, String fallback) {
+        String value = safe(primary).isBlank() ? safe(fallback) : safe(primary);
+        return value.toUpperCase();
     }
 
     private static String appendRemark(String origin, String extra) {

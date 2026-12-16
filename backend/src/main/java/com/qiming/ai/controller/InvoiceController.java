@@ -2,6 +2,7 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.EduInvoice;
@@ -73,6 +74,7 @@ public class InvoiceController {
     /**
      * 开具发票：填发票号与 PDF 地址
      */
+    @RequireAction("invoice.issue")
     @PutMapping("/{id}/issue")
     public Result<Map<String, Object>> issue(@PathVariable Long id, @RequestBody IssueRequest request) {
         requireStaff("开具发票");

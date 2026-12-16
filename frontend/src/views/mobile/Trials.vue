@@ -146,6 +146,7 @@
             <button v-if="current.status === 'BOOKED'" class="btn btn-sm" @click="setStatus('DONE')">
               {{ isToday(current) ? '今日到店' : '标记已试听' }}
             </button>
+            <button v-if="current.status === 'BOOKED'" class="btn btn-sm" @click="setStatus('NO_SHOW')">标记爽约</button>
             <button v-if="current.status === 'BOOKED'" class="btn btn-sm" @click="setStatus('CANCELED')">取消预约</button>
             <button class="btn btn-sm" @click="copyInvite">复制邀约链接</button>
           </div>
@@ -272,8 +273,8 @@ const createForm = reactive({
   childName: '', phone: '', courseId: null, trialDate: '', startTime: '18:00', endTime: '19:00', remark: ''
 })
 
-const label = (s) => ({ BOOKED: '待试听', DONE: '已试听', CONVERTED: '已转化', CANCELED: '已取消' }[s] || s)
-const tone = (s) => ({ BOOKED: 'tag-jade', DONE: 'tag-amber', CONVERTED: 'tag-plain', CANCELED: 'tag-plain' }[s] || 'tag-plain')
+const label = (s) => ({ BOOKED: '待试听', DONE: '已试听', CONVERTED: '已转化', CANCELED: '已取消', NO_SHOW: '已爽约' }[s] || s)
+const tone = (s) => ({ BOOKED: 'tag-jade', DONE: 'tag-amber', CONVERTED: 'tag-plain', CANCELED: 'tag-plain', NO_SHOW: 'tag-cinnabar' }[s] || 'tag-plain')
 
 const notify = (text) => {
   toast.value = text

@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.*;
 import com.qiming.ai.mapper.*;
 import com.qiming.ai.service.CampusService;
@@ -40,6 +42,7 @@ public class LessonController {
     private final ClassroomMapper classroomMapper;
     private final HourPackageMapper packageMapper;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final CampusService campusService;
     private final LessonConflictService conflictService;
     private final LessonCourseService lessonCourseService;
@@ -270,6 +273,7 @@ public class LessonController {
         return Result.ok(view(lesson));
     }
 
+    @RequireAction("lesson.cancel")
     @DeleteMapping("/lessons/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireAcademicWrite();
@@ -304,8 +308,11 @@ public class LessonController {
      * 排课、点名、结课是教务操作：招生顾问没有课表与考勤入口，直接按 id 调用也要拦住
      */
     private void requireAcademicWrite() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (scopeService.isSales()) {
-            throw new BizException(403, "招生顾问无权维护课表与考勤");
+            throw actionPermissionService.legacyDenied("维护课表与考勤");
         }
     }
 
@@ -368,6 +375,11 @@ public class LessonController {
     public Result<Map<String, Object>> attendance(@PathVariable Long id, @RequestBody AttendanceRequest request) {
         requireAcademicWrite();
         Lesson lesson = requireLesson(id);
+        // 已结课课次再点名 = 改考勤/补点名，按高风险动作单独校验
+        if ("FINISHED".equals(lesson.getStatus())) {
+            actionPermissionService.check(UserContext.orgId(), UserContext.userId(), UserContext.get().role(),
+                    "lesson.rollcallOverride", null, "LESSON", id, "已结课课次补点名", null);
+        }
         if (request.items() == null || request.items().isEmpty()) {
             throw new BizException("请提交点名结果");
         }
@@ -540,6 +552,11 @@ public class LessonController {
                                               @RequestParam(defaultValue = "false") boolean force) {
         requireAcademicWrite();
         Lesson lesson = requireLesson(id);
+        // force=true 属于强制结课，按高风险动作单独校验（普通结课不受影响）
+        if (force) {
+            actionPermissionService.check(UserContext.orgId(), UserContext.userId(), UserContext.get().role(),
+                    "lesson.finishOverride", null, "LESSON", id, "强制结课", null);
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         if ("FINISHED".equals(lesson.getStatus())) {
             result.put("deducted", 0);
@@ -574,6 +591,11 @@ public class LessonController {
         }
         lesson.setStatus("FINISHED");
         lessonMapper.updateById(lesson);
+        // 结课后关闭「未点名 / 已点名待结课」提醒，避免红标与待办残留
+        todoService.closePendingByRef(lesson.getOrgId(), com.qiming.ai.job.LessonStatusJob.TODO_TYPE,
+                "LESSON", lesson.getId(), UserContext.userId());
+        todoService.closePendingByRef(lesson.getOrgId(), com.qiming.ai.job.LessonStatusJob.TODO_FINISH_TYPE,
+                "LESSON", lesson.getId(), UserContext.userId());
 
         int deducted = 0;
         int lateCount = 0;

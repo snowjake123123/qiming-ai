@@ -62,6 +62,7 @@
           </button>
         </div>
         <span class="spacer"></span>
+        <button class="btn btn-sm" v-action="'order.export'" @click="exportOrdersCsv">导出 CSV</button>
         <span class="small muted">共 {{ displayOrders.length }} 单</span>
       </div>
 
@@ -99,14 +100,26 @@
                 </div>
               </td>
               <td v-if="canCreateOrder" class="mono" :style="{ color: Number(o.unpaid) > 0 ? 'var(--cinnabar)' : 'inherit' }">￥{{ money(o.unpaid) }}</td>
-              <td><span class="tag" :class="statusTone(o.status)">{{ statusLabel(o.status) }}</span></td>
+              <td>
+                <span class="tag" :class="statusTone(o.status)">{{ statusLabel(o.status) }}</span>
+                <span v-if="revokeMap[o.id]" class="tag"
+                      :class="revokeMap[o.id].status === 'PENDING' ? 'tag-amber' : (revokeMap[o.id].status === 'APPROVED' ? 'tag-cinnabar' : 'tag-plain')">
+                  {{ revokeBadge(revokeMap[o.id]) }}
+                </span>
+              </td>
               <td class="small muted" style="max-width: 190px">{{ o.remark || '-' }}</td>
               <td class="small muted">{{ (o.createdAt || '').slice(0, 10) }}</td>
               <td>
                 <div class="row" style="gap: 4px">
                   <button class="btn btn-sm btn-ghost" @click="openDetail(o)">详情</button>
-                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || Number(o.netAmount) === 0)"
+                  <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || o.status === 'PENDING_PRICING')"
                           class="btn btn-sm btn-ghost" @click="openEdit(o)">补录</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_PRICING'"
+                          class="btn btn-sm btn-ghost" @click="applyGift(o)">转赠课</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_PRICING'"
+                          class="btn btn-sm btn-ghost" @click="waiveOrder(o)">减免</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm btn-primary" @click="reviewGift(o, true)">通过赠课</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm btn-ghost" @click="reviewGift(o, false)">驳回</button>
                   <button v-if="canCreateOrder && ['UNPAID', 'PARTIAL'].includes(o.status)" class="btn btn-sm" @click="openPay(o)">收款</button>
                   <button v-if="canCreateOrder && o.status === 'UNPAID' && Number(o.paid) === 0"
                           class="btn btn-sm btn-ghost" @click="cancelEnroll(o)">取消报名</button>
@@ -129,6 +142,9 @@
           <div class="m-label">已退金额</div>
           <div class="m-value">￥{{ money(refundSummary.doneAmount) }}</div>
           <div class="m-hint muted">{{ refundSummary.doneCount || 0 }} 笔已退款</div>
+          <div v-if="refundSummary.pendingBackfillCount" class="m-hint" style="color: var(--cinnabar)">
+            待回填 ￥{{ money(refundSummary.pendingBackfillAmount) }}（{{ refundSummary.pendingBackfillCount }} 笔），回填前不可日结
+          </div>
         </div>
         <div class="metric">
           <div class="m-label">待审批</div>
@@ -181,11 +197,15 @@
                 <td class="mono">{{ r.status === 'DONE' ? '￥' + money(r.approvedAmount) : '-' }}</td>
                 <td class="mono">{{ r.lessons || '-' }}</td>
                 <td><span class="tag" :class="refundTone(r.status)">{{ refundLabel(r.status) }}</span></td>
-                <td class="small">{{ r.refundMethod ? methodLabel(r.refundMethod) : '-' }}</td>
+                <td class="small">
+                  {{ r.refundMethod ? methodLabel(r.refundMethod) : '-' }}
+                  <span v-if="r.backfillPending" class="tag tag-cinnabar" style="margin-left: 4px">待回填</span>
+                </td>
                 <td class="small muted">{{ r.refundNo || '-' }}</td>
                 <td class="small muted">{{ r.applicantName || '-' }} / {{ r.reviewerName || '-' }}</td>
                 <td>
                   <button class="btn btn-sm btn-ghost" @click="openRefundDetail(r)">详情</button>
+                  <button v-if="canCreateOrder && r.backfillPending" class="btn btn-sm" @click="backfillRefundRow(r)">回填</button>
                   <button v-if="canCreateOrder && r.status === 'PENDING'" class="btn btn-sm btn-primary" @click="openReview(r)">审批</button>
                 </td>
               </tr>
@@ -363,6 +383,10 @@
                    :disabled="!!orderForm.promotionId" />
           </div>
         </div>
+        <div v-if="!orderForm.promotionId && Number(orderForm.discount) > 0" class="field">
+          <label>手工优惠原因（不少于 5 个字）</label>
+          <input v-model.trim="orderForm.reason" class="input" placeholder="如 老生续报，校长特批减免 200 元" />
+        </div>
         <div class="field">
           <label>可选优惠（一张订单只用一条，不与手工优惠叠加）</label>
           <select v-model="orderForm.promotionId" class="select">
@@ -385,6 +409,12 @@
           <div class="small muted" style="margin-top: 4px">
             待定价单不会把课时加到学员账户，确认价格或家长取消时再处理。
           </div>
+        </div>
+        <div v-if="orderForm.type !== 'RETAIL' && orderForm.lessons > 0 && orderNet === 0 && orderForm.pricingMode === 'GIFT'" class="field">
+          <label>赠课标准课时单价（元/课时）</label>
+          <input v-model.number="orderForm.standardUnitPrice" type="number" min="0" class="input"
+                 placeholder="留空取课程标准价；课程未配置标准价时必填，否则成本为 0 无法开单" />
+          <div class="small muted" style="margin-top: 4px">赠课成本 = 标准单价 × 课时，审批通过后写入赠送台账。</div>
         </div>
         <div class="field-row">
           <div class="field"><label>本次实收</label><input v-model.number="orderForm.paid" type="number" min="0" class="input" /></div>
@@ -440,6 +470,11 @@
         <div class="field-row">
           <div class="field"><label>应收金额</label><input v-model.number="editForm.amount" type="number" min="0" class="input" /></div>
           <div class="field"><label>优惠</label><input v-model.number="editForm.discount" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="field">
+          <label>修改原因（不少于 5 个字）</label>
+          <textarea v-model.trim="editForm.reason" class="input" rows="2"
+                    placeholder="如 试听转报名，补录课程与金额"></textarea>
         </div>
         <div class="row">
           <button class="btn" @click="editOpen = false">取消</button>
@@ -540,6 +575,11 @@
           <div class="field"><label>退款流水号</label><input v-model="reviewForm.refundNo" class="input" placeholder="财务凭证号" /></div>
         </div>
         <div class="field"><label>审批备注</label><input v-model="reviewForm.reviewRemark" class="input" placeholder="选填" /></div>
+        <div class="field">
+          <label>审批原因（不少于 5 个字）</label>
+          <textarea v-model.trim="reviewForm.reason" class="input" rows="2"
+                    placeholder="如 已核对课时与收款记录，同意整单退费"></textarea>
+        </div>
         <div class="row">
           <button class="btn" @click="reviewOpen = false">关闭</button>
           <span class="spacer"></span>
@@ -547,6 +587,69 @@
           <button class="btn btn-primary" :disabled="saving" @click="submitReview('DONE')">
             {{ saving ? '处理中…' : '通过并扣课时' }}
           </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="resignOpen" :title="'重签合同 · ' + (resignTarget?.title || '')" @close="resignOpen = false">
+      <div class="stack" v-if="resignTarget">
+        <div class="info-line">
+          当前版本 v{{ resignTarget.version || 1 }} · {{ resignTarget.statusLabel || resignTarget.status }}<br />
+          重签会作废当前版本并生成新版本草稿，原因会写入合同作废留痕。
+        </div>
+        <div class="field">
+          <label>重签原因（必填）</label>
+          <textarea v-model.trim="resignForm.reason" class="input" rows="3" maxlength="200"
+                    required aria-required="true" placeholder="如 课时 / 金额调整、家长要求变更"></textarea>
+        </div>
+        <div class="row">
+          <button class="btn" @click="resignOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving" @click="submitResign">
+            {{ saving ? '提交中…' : '确认重签' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="voidOpen" :title="'作废合同 · ' + (voidTarget?.title || '')" @close="voidOpen = false">
+      <div class="stack" v-if="voidTarget">
+        <div class="info-line">
+          作废后合同与审计字段保留，可重新生成合同给家长签署；原因会写入操作日志并参与动作权限校验。
+        </div>
+        <div class="field">
+          <label>作废原因（必填，不少于 5 个字）</label>
+          <textarea v-model.trim="voidReason" class="input" rows="3" maxlength="200"
+                    required aria-required="true" placeholder="如 家长退费、合同信息录入错误"></textarea>
+        </div>
+        <div class="row">
+          <button class="btn" @click="voidOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="saving || (voidReason || '').trim().length < 5"
+                  @click="submitVoid">
+            {{ saving ? '提交中…' : '确认作废' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="formOpen" :title="formTitle" @close="cancelForm">
+      <div class="stack">
+        <div v-for="f in formFields" :key="f.key" class="field">
+          <label>{{ f.label }}<span v-if="f.required" style="color: var(--cinnabar)"> *</span></label>
+          <select v-if="f.type === 'select'" v-model="formValues[f.key]" class="select">
+            <option v-for="opt in f.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          </select>
+          <textarea v-else-if="f.type === 'textarea'" v-model="formValues[f.key]" class="input" rows="3"
+                    :maxlength="f.maxlength || 200" :placeholder="f.placeholder || ''"></textarea>
+          <input v-else v-model="formValues[f.key]" :type="f.type === 'number' ? 'number' : 'text'"
+                 class="input" :placeholder="f.placeholder || ''" />
+          <div v-if="f.hint" class="small muted" style="margin-top: 4px">{{ f.hint }}</div>
+        </div>
+        <div class="row">
+          <button class="btn" @click="cancelForm">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="formInvalid" @click="submitForm">确认</button>
         </div>
       </div>
     </Drawer>
@@ -669,15 +772,55 @@
               <div class="small" style="flex: 1">
                 <b>{{ c.title }}</b>
                 <div class="small muted">
-                  {{ c.statusLabel }}<template v-if="c.signedBy"> · 签署人 {{ c.signedBy }}</template>
+                  <span class="mono">{{ c.contractNo || '--' }}</span>
+                  <template v-if="c.familyNo && c.familyNo !== c.contractNo"> · 族号 {{ c.familyNo }}</template>
+                  · {{ c.statusLabel }}<template v-if="c.signedBy"> · 签署人 {{ c.signedBy }}</template>
                 </div>
               </div>
               <button class="btn btn-sm btn-ghost" @click="viewContract(c)">查看 / 打印</button>
+              <button class="btn btn-sm btn-ghost" @click="openTimeline(c)">时间线</button>
+              <button v-if="canCreateOrder && c.status === 'DRAFT'" class="btn btn-sm btn-primary"
+                      :disabled="saving" @click="submitContract(c)">提交签署</button>
+              <button v-if="canCreateOrder && c.status === 'PENDING_SIGN'" class="btn btn-sm"
+                      :disabled="saving" v-action="'contract.sign'" @click="counterSign(c)">代签登记</button>
+              <button v-if="canCreateOrder && c.status !== 'VOID' && c.status !== 'DRAFT'" class="btn btn-sm"
+                      :disabled="saving" v-action="'contract.resign'" @click="openResign(c)">重签</button>
               <button v-if="canCreateOrder && c.status !== 'VOID'" class="btn btn-sm"
-                      :disabled="saving" @click="voidContract(c)">作废</button>
+                      :disabled="saving" v-action="'contract.void'" @click="voidContract(c)">作废</button>
             </div>
           </div>
           <div v-else class="empty">合同由校方生成后家长在线签署</div>
+        </div>
+
+        <div v-if="detailOrder.pricingMode === 'GIFT'" class="card pad-sm">
+          <div class="row">
+            <b class="card-title">赠课撤销</b>
+            <span class="spacer"></span>
+            <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
+            <button v-if="canRevokeGift && detailOrder.status === 'PAID' && !pendingRevoke"
+                    class="btn btn-sm" v-action="'gift.revoke'" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
+            <button v-if="canCreateOrder && detailOrder.status === 'PAID'" class="btn btn-sm"
+                    :disabled="saving" @click="backfillGift">补发课时</button>
+            <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
+          </div>
+          <div v-if="orderRevokes.length" style="margin-top: 8px">
+            <div v-for="r in orderRevokes" :key="r.id" class="row" style="padding: 4px 0">
+              <div class="small" style="flex: 1">
+                <b>{{ revokeStatusLabel(r.status) }}</b> · {{ r.lessons }} 课时 · 成本 ￥{{ money(r.costAmount) }}
+                <div class="small muted">
+                  {{ (r.appliedAt || '').replace('T', ' ').slice(0, 16) }} 发起 · {{ r.reason }}
+                  <template v-if="r.reviewedAt">
+                    · 审批 {{ (r.reviewedAt || '').replace('T', ' ').slice(0, 16) }}（{{ r.reviewedBy }}）
+                  </template>
+                </div>
+              </div>
+              <template v-if="canApproveRevoke && r.status === 'PENDING'">
+                <button class="btn btn-sm btn-primary" v-action="'gift.revokeApprove'" :disabled="saving" @click="reviewRevoke(r, true)">通过</button>
+                <button class="btn btn-sm btn-ghost" v-action="'gift.revokeApprove'" :disabled="saving" @click="reviewRevoke(r, false)">驳回</button>
+              </template>
+            </div>
+          </div>
+          <div v-else class="empty">撤销后回收课时并冲减台账成本，不影响订单实收与退款额</div>
         </div>
 
         <div class="card pad-sm">
@@ -724,16 +867,69 @@
       </div>
     </Drawer>
 
+    <Drawer :open="giftRevokeOpen" :title="'撤销赠课 · ' + (detailOrder?.studentName || '')" width="520px"
+            @close="giftRevokeOpen = false">
+      <div class="stack">
+        <div class="info-line">
+          剩余可撤销 {{ detailOrder?.lessons || 0 }} 课时 ·
+          标准价 ￥{{ money(detailOrder?.standardUnitPrice) }}
+          <template v-if="detailOrder?.lessons">
+            · 预计冲减成本 ￥{{ money(Number(detailOrder.standardUnitPrice || 0) * Number(giftRevokeForm.lessons || 0)) }}
+          </template>
+        </div>
+        <div class="field">
+          <label>撤销课时</label>
+          <input v-model.number="giftRevokeForm.lessons" type="number" min="1" :max="detailOrder?.lessons || 0"
+                 class="input" />
+        </div>
+        <div class="field">
+          <label>撤销原因（必填）</label>
+          <textarea v-model.trim="giftRevokeForm.reason" class="input" rows="3"
+                    placeholder="如：家长放弃赠课 / 重复赠送 / 录入错误"></textarea>
+        </div>
+        <div class="row">
+          <span class="small muted">提交后进入审批，通过才回收课时并冲减成本</span>
+          <span class="spacer"></span>
+          <button class="btn" @click="giftRevokeOpen = false">取消</button>
+          <button class="btn btn-primary"
+                  :disabled="saving || !giftRevokeForm.reason || !giftRevokeForm.lessons"
+                  @click="submitGiftRevoke">提交审批</button>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="timelineOpen" :title="'合同操作时间线 · ' + (timelineContract?.contractNo || '')"
+            width="520px" @close="timelineOpen = false">
+      <div v-if="timelineEvents.length" class="stack">
+        <div v-for="e in timelineEvents" :key="e.id" class="small"
+             style="padding: 8px 0; border-bottom: 1px dashed var(--line)">
+          <div class="row">
+            <b>{{ e.eventLabel }}</b>
+            <span v-if="e.fromStatus || e.toStatus" class="small muted">
+              · {{ e.fromStatus || '—' }} → {{ e.toStatus || '—' }}
+            </span>
+          </div>
+          <div class="small muted">
+            {{ (e.createdAt || '').replace('T', ' ').slice(0, 16) }} ·
+            {{ e.operatorName || '系统' }}<template v-if="e.operatorRole">（{{ e.operatorRole }}）</template>
+          </div>
+          <div v-if="e.reason" style="margin-top: 2px">原因：{{ e.reason }}</div>
+        </div>
+      </div>
+      <div v-else class="empty">暂无操作记录</div>
+    </Drawer>
+
     <Toast :text="toast" />
   </div>
 </template>
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../../api'
+import { api, downloadCsv } from '../../api'
 import { promotionApi } from '../../api/promotion'
 import { paymentApi } from '../../api/payment'
 import { contractApi, invoiceApi, printHtmlDocument } from '../../api/contract'
+import { giftBackfillApi } from '../../api/giftBackfill'
 import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
@@ -751,6 +947,8 @@ import { promotionRuleText } from '../../utils/promotion'
 const auth = useAuthStore()
 // 开单、收款、退费只有校长与平台管理员可用，老师 / 招生顾问只读自己范围内的数据
 const canCreateOrder = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+// 赠课撤销与后端白名单一致：发起与审批都开放给财务，不跟随开单权限
+const canRevokeGift = computed(() => ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'].includes(auth.user?.role))
 
 const today = () => {
   const d = new Date()
@@ -781,7 +979,7 @@ const orderOpen = ref(false)
 const orderForm = reactive({
   studentId: null, courseId: null, type: 'ENROLL', lessons: 96,
   amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
-  pricingMode: ''
+  pricingMode: '', standardUnitPrice: null, reason: ''
 })
 // 建议价 = 课时 × 课程单价；手改金额后标记 MANUAL，不再被自动重算覆盖，可一键恢复
 const orderPriceSource = ref('AUTO')
@@ -847,7 +1045,7 @@ const refundStatusOptions = [
 const reviewOpen = ref(false)
 const reviewTarget = ref(null)
 const reviewForm = reactive({
-  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: ''
+  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
 })
 
 // 退费详情只读：申请金额与审批金额分开看，审批后金额被改过也能追溯原始申请
@@ -856,7 +1054,7 @@ const refundDetail = ref(null)
 
 const editOpen = ref(false)
 const editTarget = ref(null)
-const editForm = reactive({ courseId: null, lessons: 0, amount: 0, discount: 0 })
+const editForm = reactive({ courseId: null, lessons: 0, amount: 0, discount: 0, reason: '' })
 
 const adjustOpen = ref(false)
 const adjustForm = reactive({ type: 'GRANT', hours: 4, remark: '' })
@@ -873,14 +1071,106 @@ const orderInvoices = ref([])
 const issueTarget = ref(null)
 const issueForm = reactive({ invoiceNo: '', pdfUrl: '' })
 
+// 赠课撤销：列表角标只看最新一条；详情里展示全部记录并支持校长审批
+const revokeMap = ref({})
+const orderRevokes = ref([])
+const giftRevokeOpen = ref(false)
+const giftRevokeForm = reactive({ lessons: 0, reason: '' })
+const pendingRevoke = computed(() => orderRevokes.value.find((r) => r.status === 'PENDING'))
+const canApproveRevoke = computed(() => ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'].includes(auth.user?.role))
+const revokeStatusLabel = (status) => ({ PENDING: '审批中', APPROVED: '已撤销', REJECTED: '已驳回' }[status] || status)
+const revokeBadge = (revoke) => (revoke.status === 'PENDING' ? '撤销审批中'
+  : (revoke.status === 'APPROVED' ? '已撤销赠课' : '撤销已驳回'))
+
+const loadRevokeMap = async () => {
+  if (!canRevokeGift.value) {
+    revokeMap.value = {}
+    return
+  }
+  try {
+    const list = await api.giftRevokeList({})
+    const map = {}
+    // 后端按 id 倒序返回，同一订单保留最新一条
+    for (const row of list || []) {
+      if (!map[row.orderId]) map[row.orderId] = row
+    }
+    revokeMap.value = map
+  } catch (e) {
+    revokeMap.value = {}
+  }
+}
+
+const loadOrderRevokes = async (orderId) => {
+  try {
+    orderRevokes.value = await api.giftRevokesOfOrder(orderId)
+  } catch (e) {
+    orderRevokes.value = []
+  }
+}
+
+const openGiftRevoke = () => {
+  giftRevokeForm.lessons = detailOrder.value?.lessons || 0
+  giftRevokeForm.reason = ''
+  giftRevokeOpen.value = true
+}
+
+const submitGiftRevoke = async () => {
+  if (!detailOrder.value || !giftRevokeForm.reason) {
+    notify('请填写撤销原因')
+    return
+  }
+  saving.value = true
+  try {
+    await api.applyGiftRevoke(detailOrder.value.id, {
+      lessons: Number(giftRevokeForm.lessons) || null,
+      reason: giftRevokeForm.reason
+    })
+    giftRevokeOpen.value = false
+    notify('撤销申请已提交，等待审批')
+    await loadOrderRevokes(detailOrder.value.id)
+    await Promise.all([loadOrders(), loadRevokeMap()])
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const reviewRevoke = async (revoke, approved) => {
+  if (!window.confirm(approved
+    ? `确认通过撤销 ${revoke.lessons} 课时？通过后会回收课时并冲减台账成本。`
+    : '确认驳回该赠课撤销申请？')) return
+  saving.value = true
+  try {
+    await api.reviewGiftRevoke(revoke.id, { approved, remark: approved ? '订单页审批通过' : '订单页驳回' })
+    notify(approved ? '已通过撤销，课时与成本已冲减' : '已驳回撤销申请')
+    if (detailOrder.value) {
+      await loadOrderRevokes(detailOrder.value.id)
+      await loadContracts(detailOrder.value.id)
+      const refreshed = await loadOrders()
+      if (refreshed) {
+        const current = orders.value.find((o) => o.id === detailOrder.value.id)
+        if (current) detailOrder.value = current
+      }
+      await loadRevokeMap()
+    }
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
 const openDetail = async (order) => {
   detailOrder.value = order
   detailOpen.value = true
   payments.value = []
   orderContracts.value = []
   orderInvoices.value = []
+  orderRevokes.value = []
   issueTarget.value = null
-  await Promise.all([loadPayments(order.id), loadContracts(order.id), loadInvoices(order.id)])
+  await Promise.all([loadPayments(order.id), loadContracts(order.id), loadInvoices(order.id),
+    loadOrderRevokes(order.id)])
 }
 
 const loadPayments = async (orderId) => {
@@ -911,19 +1201,168 @@ const generateContract = async () => {
 
 const viewContract = async (contract) => {
   try {
-    const detail = await contractApi.detail(contract.id)
+    // 先记 EXPORT 事件再打印；动作权限没开放时降级为普通查看，不阻断打印
+    let detail
+    try {
+      detail = await contractApi.exportRecord(contract.id)
+    } catch (e) {
+      detail = await contractApi.detail(contract.id)
+    }
     printHtmlDocument(detail.contentHtml, detail.title)
   } catch (e) {
     notify(e.message)
   }
 }
 
-// 作废合同：退费或重签时使用；作废后可重新生成一份新的待签合同
-const voidContract = async (contract) => {
-  if (!window.confirm(`确定作废「${contract.title}」？作废后可重新生成合同给家长签署`)) return
+// 合同时间线：生成 / 提交 / 签署 / 作废 / 重签 / 补充协议 / 删除 / 导出
+const timelineOpen = ref(false)
+const timelineContract = ref(null)
+const timelineEvents = ref([])
+const openTimeline = async (contract) => {
+  try {
+    timelineContract.value = contract
+    timelineEvents.value = await contractApi.events(contract.id)
+    timelineOpen.value = true
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 历史赠课补发（单笔）：仅校长 / 平台管理员，原因必填
+const backfillGift = async () => {
+  const values = await askForm('历史赠课补发', [
+    { key: 'reason', label: '补发原因', type: 'textarea', required: true,
+      hint: '不少于 5 个字；补发只加课时，不新增台账、不改赠课成本' }
+  ])
+  if (!values) return
   saving.value = true
   try {
-    await contractApi.voidContract(contract.id)
+    const result = await giftBackfillApi.single(detailOrder.value.id, values.reason)
+    notify(`已补发 ${result.lessons} 课时`)
+    await loadOrders()
+    const fresh = orders.value.find((o) => o.id === detailOrder.value.id)
+    if (fresh) await openDetail(fresh)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 草稿提交后家长才能签：DRAFT → PENDING_SIGN
+const submitContract = async (contract) => {
+  saving.value = true
+  try {
+    await contractApi.submit(contract.id)
+    await loadContracts(detailOrder.value.id)
+    notify('已提交签署，家长端可以签了')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 家长签署只给家长账号；校方线下签署 / 代签登记走 contract.sign 动作并必填原因
+const counterSign = async (contract) => {
+  const values = await askForm('校方代签登记', [
+    { key: 'signerName', label: '签署人姓名', type: 'text', required: true, value: '' },
+    { key: 'reason', label: '代签原因（不少于 5 个字）', type: 'textarea', required: true,
+      value: '家长线下已签署纸质合同，校方代为登记' }
+  ])
+  if (!values) return
+  saving.value = true
+  try {
+    await contractApi.counterSign(contract.id, { signerName: values.signerName }, values.reason)
+    await loadContracts(detailOrder.value.id)
+    notify('代签已登记，合同状态已更新')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 重签：旧版自动 VOID，生成新版 v+1，版本链保留；原因走页面内表单，便于留痕与自动化
+const resignOpen = ref(false)
+const voidOpen = ref(false)
+const voidTarget = ref(null)
+const voidReason = ref('')
+const resignTarget = ref(null)
+const resignForm = reactive({ reason: '合同内容变更' })
+
+// 通用页面内表单：替换 window.prompt，字段声明式配置，必填项未填时禁用提交
+const formOpen = ref(false)
+const formTitle = ref('')
+const formFields = ref([])
+const formValues = reactive({})
+let formResolver = null
+const formInvalid = computed(() => formFields.value.some((f) => f.required
+  && (formValues[f.key] === '' || formValues[f.key] === null || formValues[f.key] === undefined)))
+const askForm = (title, fields) => new Promise((resolve) => {
+  formTitle.value = title
+  formFields.value = fields
+  Object.keys(formValues).forEach((key) => delete formValues[key])
+  fields.forEach((f) => { formValues[f.key] = f.value == null ? '' : f.value })
+  formResolver = resolve
+  formOpen.value = true
+})
+const submitForm = () => {
+  formOpen.value = false
+  const resolver = formResolver
+  formResolver = null
+  if (resolver) resolver({ ...formValues })
+}
+const cancelForm = () => {
+  formOpen.value = false
+  const resolver = formResolver
+  formResolver = null
+  if (resolver) resolver(null)
+}
+
+const openResign = (contract) => {
+  resignTarget.value = contract
+  resignForm.reason = '合同内容变更'
+  resignOpen.value = true
+}
+
+const submitResign = async () => {
+  if (!resignTarget.value || (resignForm.reason || '').trim().length < 5) {
+    notify('请填写重签原因（不少于 5 个字）')
+    return
+  }
+  saving.value = true
+  try {
+    await contractApi.resign(resignTarget.value.id, resignForm.reason)
+    await loadContracts(detailOrder.value.id)
+    resignOpen.value = false
+    notify('已生成新版本合同，旧版已作废留痕')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 作废合同：退费或重签时使用；作废后可重新生成一份新的待签合同
+// 作废：先用抽屉收集原因（必填 ≥5 字），再走动作权限的 reason 校验
+const voidContract = (contract) => {
+  voidTarget.value = contract
+  voidReason.value = ''
+  voidOpen.value = true
+}
+
+const submitVoid = async () => {
+  if (!voidTarget.value) return
+  const reason = (voidReason.value || '').trim()
+  if (reason.length < 5) {
+    notify('请填写作废原因（不少于 5 个字）')
+    return
+  }
+  saving.value = true
+  try {
+    await contractApi.voidContract(voidTarget.value.id, reason)
+    voidOpen.value = false
     await loadContracts(detailOrder.value.id)
     notify('合同已作废，可重新生成')
   } catch (e) {
@@ -993,11 +1432,14 @@ const submitIssue = async () => {
 }
 
 const rejectInvoice = async (invoice) => {
-  const remark = window.prompt('请填写驳回原因（家长端可见）', '开票信息有误，请联系校区核对后再申请')
-  if (remark === null) return
+  const values = await askForm('驳回开票申请', [
+    { key: 'remark', label: '驳回原因（家长端可见）', type: 'textarea', required: true,
+      value: '开票信息有误，请联系校区核对后再申请' }
+  ])
+  if (!values) return
   saving.value = true
   try {
-    await invoiceApi.reject(invoice.id, remark)
+    await invoiceApi.reject(invoice.id, values.remark)
     await loadInvoices(detailOrder.value.id)
     notify('已驳回该开票申请')
   } catch (e) {
@@ -1055,13 +1497,14 @@ const filteredStudents = computed(() => {
   return students.value.filter((s) => `${s.name} ${s.parentName || ''}`.toLowerCase().includes(kw))
 })
 
-// 报名单待补录：未收清的正价单 + 0 元报名单（0 元也要能补录正式金额）；
-// 已取消 / 已退费的单不再要求补录，也不计入角标
-const enrollPending = computed(() => orders.value.filter((o) => {
-  if (o.type !== 'ENROLL') return false
-  if (['CANCELLED', 'REFUNDED'].includes(o.status)) return false
-  return Number(o.unpaid) > 0 || Number(o.netAmount) === 0
-}))
+// 报名单待补录：只含「未定价且状态待补录」的 0 元报名单。
+// 已收清 / 已退费 / 已取消 / 已正常定价但欠费的订单都不属于待补录，避免把
+// 3600 元转化单和已收清 0 元单混进来
+const enrollPending = computed(() => orders.value.filter((o) => (
+  o.type === 'ENROLL'
+  && o.pricingMode === 'PENDING_PRICING'
+  && o.status === 'PENDING_PRICING'
+)))
 const displayOrders = computed(() => (enrollOnly.value ? enrollPending.value : orders.value))
 
 const notify = (text) => {
@@ -1072,10 +1515,12 @@ const notify = (text) => {
 const money = (value) => Number(value || 0).toFixed(2)
 const typeLabel = (t) => ({ ENROLL: '报名', RENEW: '续费', RETAIL: '零售' }[t] || t)
 const statusLabel = (s) => ({
-  UNPAID: '未收款', PARTIAL: '部分收款', PAID: '已收清', REFUNDED: '已退费', CANCELLED: '已取消'
+  UNPAID: '未收款', PARTIAL: '部分收款', PAID: '已收清', REFUNDED: '已退费', CANCELLED: '已取消',
+  PENDING_PRICING: '待补录', PENDING_GIFT: '赠课待审批'
 }[s] || s)
 const statusTone = (s) => ({
-  UNPAID: 'tag-cinnabar', PARTIAL: 'tag-amber', PAID: 'tag-jade', REFUNDED: 'tag-plain', CANCELLED: 'tag-plain'
+  UNPAID: 'tag-cinnabar', PARTIAL: 'tag-amber', PAID: 'tag-jade', REFUNDED: 'tag-plain', CANCELLED: 'tag-plain',
+  PENDING_PRICING: 'tag-amber', PENDING_GIFT: 'tag-amber'
 }[s] || 'tag-plain')
 
 // 返回是否加载成功，供查询按钮判断是否提示「已刷新」
@@ -1085,6 +1530,7 @@ const loadOrders = async () => {
     const data = await api.orders({ status: status.value, from: range.from, to: range.to })
     orders.value = data.items || []
     summary.value = data.summary || {}
+    await loadRevokeMap()
     return true
   } catch (e) {
     notify(e.message)
@@ -1095,11 +1541,26 @@ const loadOrders = async () => {
 }
 
 const cancelEnroll = async (order) => {
-  if (!window.confirm(`确认取消报名单 ${order.orderNo}？取消后会关闭待补录待办，且不可恢复。`)) return
+  const values = await askForm('取消报名单', [
+    { key: 'reason', label: '取消原因（不少于 5 个字）', type: 'textarea', required: true,
+      value: '家长申请取消，未收款订单作废' }
+  ])
+  if (!values) return
   try {
-    await api.cancelOrder(order.id)
+    await api.cancelOrder(order.id, values.reason)
     notify('报名单已取消')
     await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 订单导出：与列表同筛选条件，CSV 由后端生成（order.export 动作控制显隐）
+const exportOrdersCsv = async () => {
+  try {
+    await downloadCsv('/orders/export', `orders-${today().replace(/-/g, '')}.csv`,
+      { status: status.value, from: range.from, to: range.to })
+    notify('订单 CSV 已导出')
   } catch (e) {
     notify(e.message)
   }
@@ -1146,7 +1607,7 @@ const openCreateOrder = async () => {
   Object.assign(orderForm, {
     studentId: activeStudentId.value, courseId: null, type: 'ENROLL', lessons: 96,
     amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
-    pricingMode: ''
+    pricingMode: '', standardUnitPrice: null
   })
   orderPriceSource.value = 'AUTO'
   orderPreview.value = []
@@ -1188,6 +1649,11 @@ const submitOrder = async () => {
     notify('0 元订单请先选择赠课、全额减免或待定价')
     return
   }
+  const manualDiscount = orderForm.promotionId ? 0 : (Number(orderForm.discount) || 0)
+  if (manualDiscount > 0 && (orderForm.reason || '').trim().length < 5) {
+    notify('手工优惠需填写操作原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
     const payload = {
@@ -1203,7 +1669,10 @@ const submitOrder = async () => {
       remark: orderForm.remark,
       addLessons: orderForm.type !== 'RETAIL' && orderForm.addLessons,
       promotionId: orderForm.promotionId || null,
-      pricingMode: orderNet.value === 0 && lessons > 0 ? orderForm.pricingMode : 'NORMAL'
+      pricingMode: orderNet.value === 0 && lessons > 0 ? orderForm.pricingMode : 'NORMAL',
+      standardUnitPrice: orderNet.value === 0 && orderForm.pricingMode === 'GIFT'
+        ? (Number(orderForm.standardUnitPrice) || null) : null,
+      reason: orderForm.reason || ''
     }
     const result = await api.createOrder(payload)
     notify(`已开单 ${result.orderNo}`)
@@ -1223,12 +1692,73 @@ const openEdit = (order) => {
     courseId: order.courseId || null,
     lessons: order.lessons || 0,
     amount: Number(order.amount) || 0,
-    discount: Number(order.discount) || 0
+    discount: Number(order.discount) || 0,
+    reason: ''
   })
   editOpen.value = true
 }
 
+// 0 元单三分类：补录 / 转赠课审批 / 全额减免，禁止直接改金额为 0
+const applyGift = async (order) => {
+  const values = await askForm('转赠课审批', [
+    { key: 'price', label: '标准课时单价（元/课时）', type: 'number', value: order.standardUnitPrice || '',
+      hint: '留空取课程标准价；课程未配置标准价时必填，赠课成本 = 标准价 × 课时' },
+    { key: 'remark', label: '申请说明', type: 'text', value: '转为赠课' }
+  ])
+  if (!values) return
+  try {
+    await api.applyGift(order.id, {
+      standardUnitPrice: values.price === '' ? null : Number(values.price),
+      remark: values.remark || '转为赠课'
+    })
+    notify('已提交赠课审批')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const reviewGift = async (order, approved) => {
+  const values = await askForm(approved ? '通过赠课审批' : '驳回赠课申请', [
+    { key: 'reason', label: '审批原因（不少于 5 个字）', type: 'textarea', required: true,
+      value: approved ? '符合赠课条件，审批通过' : '不符合赠课条件，予以驳回' },
+    { key: 'remark', label: approved ? '审批备注' : '驳回原因', type: 'textarea', required: !approved,
+      value: approved ? '' : '不符合赠课条件' }
+  ])
+  if (!values) return
+  try {
+    await api.reviewGift(order.id, { approved, remark: values.remark, reason: values.reason })
+    notify(approved ? '赠课已通过，课时已发放' : '已驳回赠课申请')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const waiveOrder = async (order) => {
+  const values = await askForm('转为全额减免', [
+    { key: 'amount', label: '减免前原价（元）', type: 'number', required: true, value: order.amount || '',
+      hint: '减免额 = 原价，家长实付 0 元，课时正常发放' }
+  ])
+  if (!values) return
+  if (!Number(values.amount)) {
+    notify('请填写大于 0 的原价')
+    return
+  }
+  try {
+    await api.waiveOrder(order.id, { amount: Number(values.amount), remark: '转为全额减免' })
+    notify('已转为全额减免，课时已发放')
+    await loadOrders()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
 const submitEdit = async () => {
+  if ((editForm.reason || '').trim().length < 5) {
+    notify('请填写修改原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
     await api.updateOrder(editTarget.value.id, { ...editForm })
@@ -1346,6 +1876,38 @@ const submitRefund = async () => {
 }
 
 const methodLabel = (m) => (payMethods.find((x) => x.value === m) || {}).label || m
+
+// 历史退费单缺退款方式 / 凭证号：财务在这里回填后才允许日结
+const REFUND_METHODS = [
+  { value: 'WECHAT', label: '微信' }, { value: 'ALIPAY', label: '支付宝' },
+  { value: 'CASH', label: '现金' }, { value: 'CARD', label: '刷卡' }, { value: 'TRANSFER', label: '转账' }
+]
+const backfillRefundRow = async (row) => {
+  const values = await askForm('回填退款信息', [
+    { key: 'refundMethod', label: '退款方式', type: 'select', required: true,
+      value: row.refundMethod || 'WECHAT', options: REFUND_METHODS },
+    { key: 'refundNo', label: '退款凭证号 / 流水号', type: 'text', value: row.refundNo || '',
+      hint: '现金可不填，电子渠道必须填写' }
+  ])
+  if (!values) return
+  const normalized = String(values.refundMethod || '').trim().toUpperCase()
+  if (!['WECHAT', 'ALIPAY', 'CASH', 'CARD', 'TRANSFER'].includes(normalized)) {
+    notify('退款方式不合法')
+    return
+  }
+  const refundNo = normalized === 'CASH' ? '' : String(values.refundNo || '').trim()
+  if (normalized !== 'CASH' && !refundNo) {
+    notify('电子渠道必须填写退款凭证号')
+    return
+  }
+  try {
+    await api.backfillRefund(row.id, { refundMethod: normalized, refundNo })
+    notify('退款信息已回填')
+    await loadRefunds()
+  } catch (e) {
+    notify(e.message)
+  }
+}
 const refundLabel = (s) => ({ PENDING: '待审批', DONE: '已退款', REJECTED: '已驳回' }[s] || s)
 const refundTone = (s) => ({ PENDING: 'tag-amber', DONE: 'tag-jade', REJECTED: 'tag-plain' }[s] || 'tag-plain')
 
@@ -1384,10 +1946,15 @@ const openReview = (record) => {
   reviewForm.refundMethod = record.refundMethod || 'WECHAT'
   reviewForm.refundNo = record.refundNo || ''
   reviewForm.reviewRemark = ''
+  reviewForm.reason = ''
   reviewOpen.value = true
 }
 
 const submitReview = async (status) => {
+  if ((reviewForm.reason || '').trim().length < 5) {
+    notify('请填写审批原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
     await api.reviewRefund(reviewTarget.value.id, {
@@ -1396,7 +1963,8 @@ const submitReview = async (status) => {
       refundLessons: Number(reviewForm.refundLessons) || 0,
       refundMethod: reviewForm.refundMethod,
       refundNo: reviewForm.refundNo,
-      reviewRemark: reviewForm.reviewRemark
+      reviewRemark: reviewForm.reviewRemark,
+      reason: reviewForm.reason
     })
     notify(status === 'DONE' ? '退费已通过，课时已扣回' : '已驳回该退费申请')
     reviewOpen.value = false

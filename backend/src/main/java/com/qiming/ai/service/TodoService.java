@@ -185,10 +185,24 @@ public class TodoService {
     }
 
     public long pendingCount() {
+        return countByStatus("PENDING");
+    }
+
+    /**
+     * 同一过滤口径下的待办总数（待处理 + 已完成），移动端用来说明
+     * 「待处理 10 / 共 11」，不再只给一个容易被误解的待处理数
+     */
+    public long totalCount() {
+        return countByStatus(null);
+    }
+
+    private long countByStatus(String status) {
         LambdaQueryWrapper<SysTodo> query = new LambdaQueryWrapper<SysTodo>()
                 .eq(SysTodo::getOrgId, UserContext.orgId())
-                .eq(SysTodo::getStatus, "PENDING")
                 .notIn(SysTodo::getType, NON_ACTIONABLE_TYPES);
+        if (status != null) {
+            query.eq(SysTodo::getStatus, status);
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
             query.eq(SysTodo::getAssigneeId, UserContext.userId());
         }

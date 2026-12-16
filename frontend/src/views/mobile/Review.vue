@@ -18,7 +18,7 @@
           <div class="avatar" :style="{ background: c.avatarColor || 'var(--pine)' }">{{ c.studentName.slice(0, 1) }}</div>
           <div class="meta">
             <b>{{ c.studentName }}</b>
-            <span>{{ c.className || '未分班' }} · {{ c.checkinDate || '今天' }} · {{ c.mode === 'QUIZ' ? (c.quizTitle || '互动测验') : durationText(c.durationSec) }}</span>
+            <span>{{ c.className || '未分班' }} · {{ dateText(c) }} · {{ c.mode === 'QUIZ' ? (c.quizTitle || '互动测验') : durationText(c.durationSec) }}</span>
           </div>
           <span class="tag" :class="scoreTone(c)">{{ scoreText(c) }}</span>
         </div>
@@ -112,6 +112,19 @@ const durationText = (sec) => {
   const total = Number(sec || 0)
   if (total < 60) return `${total} 秒`
   return `${Math.floor(total / 60)} 分 ${total % 60} 秒`
+}
+
+// 待点评列表跨日期：按 createdAt / checkinDate 显示真实日期，
+// 只有记录确实落在今天时才显示「今天」，不再把历史打卡一律写成今天
+const dateText = (c) => {
+  const raw = c.createdAt || c.checkinDate
+  if (!raw) return '日期未知'
+  const text = String(raw).replace('T', ' ')
+  const day = text.slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return text.slice(0, 16)
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return day === today ? '今天' : `${Number(day.slice(5, 7))}-${day.slice(8, 10)}`
 }
 
 // 低于 60 分用警示色（cinnabar），及格才用绿色，未评分保持琥珀色

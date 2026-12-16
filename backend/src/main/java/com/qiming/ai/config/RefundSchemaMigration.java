@@ -43,14 +43,34 @@ public class RefundSchemaMigration implements ApplicationRunner {
         // 申请金额与审批金额分开留痕：审批时可改金额，不能覆盖顾问最初提交的数字
         addColumn("applied_amount DECIMAL(12,2)");
         addColumn("approved_amount DECIMAL(12,2)");
+        // 订单累计已退金额：退费审批用它做剩余实收校验与原子累加，避免只靠退费单求和产生并发双花
+        addOrderRefundedColumn();
         try {
             jdbcTemplate.update("UPDATE edu_refund SET applied_amount = amount WHERE applied_amount IS NULL");
             jdbcTemplate.update("UPDATE edu_refund SET approved_amount = amount "
                     + "WHERE approved_amount IS NULL AND status = 'DONE'");
+            // 历史退费单回填到订单上，保证「剩余实收 = 实收 − 累计已退」从第一天就对得上
+            jdbcTemplate.update("UPDATE edu_order o SET refunded = COALESCE(("
+                    + "SELECT SUM(r.amount) FROM edu_refund r "
+                    + "WHERE r.order_id = o.id AND r.status = 'DONE'), 0) "
+                    + "WHERE COALESCE(o.refunded, 0) = 0");
         } catch (Exception e) {
             log.warn("refund amount backfill skipped: {}", e.getMessage());
         }
         log.info("refund schema ready");
+    }
+
+    private void addOrderRefundedColumn() {
+        try {
+            jdbcTemplate.execute("ALTER TABLE edu_order ADD COLUMN refunded DECIMAL(12,2) DEFAULT 0");
+        } catch (Exception e) {
+            log.debug("edu_order.refunded exists");
+        }
+        try {
+            jdbcTemplate.update("UPDATE edu_order SET refunded = 0 WHERE refunded IS NULL");
+        } catch (Exception e) {
+            log.debug("edu_order.refunded backfill default skipped: {}", e.getMessage());
+        }
     }
 
     private void addColumn(String definition) {

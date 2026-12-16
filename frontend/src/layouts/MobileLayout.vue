@@ -19,10 +19,11 @@
     <router-view />
 
     <nav class="m-tabs" :style="{ gridTemplateColumns: 'repeat(' + tabs.length + ', 1fr)' }">
-      <router-link v-for="tab in tabs" :key="tab.path" :to="tab.path" class="m-tab" :class="{ on: isActive(tab) }">
+      <router-link v-for="tab in tabs" :key="tab.path" :to="tab.path" class="m-tab" :class="{ on: isActive(tab) }"
+                   :aria-label="tab.label + (badgeCount(tab) > 0 ? '，' + badgeCount(tab) + ' 条待处理' : '')">
         <Icon :name="tab.icon" :size="19" />
         <span>{{ tab.label }}</span>
-        <i v-if="badgeCount(tab) > 0" class="tab-badge" :class="{ amber: badgeTone(tab) }">
+        <i v-if="badgeCount(tab) > 0" class="tab-badge" :class="{ amber: badgeTone(tab) }" aria-hidden="true">
           {{ badgeCount(tab) > 99 ? '99+' : badgeCount(tab) }}
         </i>
       </router-link>
@@ -174,7 +175,7 @@ const tabs = computed(() => roleTabs[auth.user?.role] || roleTabs.TEACHER)
 const isActive = (tab) => !!tab.path && route.path === tab.path
 
 const roleName = (role) => ({
-  BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
+  BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
 }[role] || role)
 
 const notify = (text) => {

@@ -36,8 +36,24 @@ public class EduTeacherPayroll {
     /** 该月到课人次（到课 + 迟到） */
     private Integer attendanceCount;
     private BigDecimal amount;
-    /** DRAFT 待复核 / CONFIRMED 已确认 */
+    /** DRAFT 待提交 / PENDING_REVIEW 待复核 / CONFIRMED 已确认 / PAID 已发放 / VOID 作废 / SUPERSEDED 已被新版本替代 */
     private String status;
+    /** 班级课 CLASS / 1对1 ONE_ON_ONE，分行计价 */
+    private String lessonType;
+    /** 同一老师同一月的版本号，重算生成新版本 */
+    private Integer version;
+    /** 版本链根 id；首版为自身 id */
+    private Long parentId;
+    /** 被哪个新版本替代 */
+    private Long supersededById;
+    /** 冲正单：被冲正的原始课酬 id */
+    private Long reversalOfId;
+    /** 补发单引用的原结算月份 yyyy-MM */
+    private String sourceMonth;
+    /** 是否补发单 */
+    private Integer supplement;
+    private LocalDateTime confirmedAt;
+    private LocalDateTime paidAt;
     private String remark;
     /** 最后一次改金额 / 备注 / 状态的操作人 */
     private Long updatedBy;

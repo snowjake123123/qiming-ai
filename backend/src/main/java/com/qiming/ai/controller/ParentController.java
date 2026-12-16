@@ -52,6 +52,7 @@ public class ParentController {
     private final com.qiming.ai.service.ParentBindService parentBindService;
     private final com.qiming.ai.service.AssessmentService assessmentService;
     private final com.qiming.ai.service.EnrollmentService enrollmentService;
+    private final com.qiming.ai.service.ShopSeatService shopSeatService;
     private final WrongbookService wrongbookService;
     private final ObjectMapper objectMapper;
 
@@ -470,7 +471,10 @@ public class ParentController {
         if (!Objects.equals(order.getStudentId(), student.getId())) {
             throw new BizException(403, "只能取消自己孩子的报名");
         }
-        return Result.ok(enrollmentService.cancelUnpaidOrder(order, UserContext.userId()));
+        Map<String, Object> result = enrollmentService.cancelUnpaidOrder(order, UserContext.userId());
+        // 商城班期订单：家长取消后立刻释放锁定的座位
+        result.put("releasedSeats", shopSeatService.releaseByOrder(order.getId(), "家长取消未支付订单"));
+        return Result.ok(result);
     }
 
     // ---------------- 图文课程 ----------------

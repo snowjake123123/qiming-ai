@@ -298,22 +298,119 @@ public class MakeupService {
 
     @Transactional
     public Map<String, Object> createManual(Long orgId, Long studentId, String title, LocalDate makeupDate,
-                                            String startTime, String endTime, Long teacherId) {
+                                            String startTime, String endTime, Long teacherId, Long lessonId) {
         Student student = requireStudent(orgId, studentId);
+        Lesson source = null;
+        if (lessonId != null) {
+            source = lessonMapper.selectById(lessonId);
+            if (source == null || !Objects.equals(source.getOrgId(), orgId)) {
+                throw new BizException("原课次不存在");
+            }
+            if (source.getClassId() != null && student.getClassId() != null
+                    && !Objects.equals(source.getClassId(), student.getClassId())) {
+                throw new BizException("原课次不属于该学员所在班级");
+            }
+        }
         EduMakeupLesson makeup = new EduMakeupLesson();
         makeup.setOrgId(orgId);
         makeup.setStudentId(student.getId());
-        makeup.setClassId(student.getClassId());
-        makeup.setTitle(title == null || title.isBlank() ? "补课：" + student.getName() : title.trim());
-        makeup.setMakeupDate(makeupDate == null ? LocalDate.now() : makeupDate);
-        makeup.setStartTime(startTime);
-        makeup.setEndTime(endTime);
-        makeup.setTeacherId(teacherId);
+        makeup.setClassId(source != null && source.getClassId() != null ? source.getClassId() : student.getClassId());
+        if (source != null) {
+            // 手工建单选择原课次：来源课次、课程与默认时间都对齐，便于后续对账
+            makeup.setLessonId(source.getId());
+            makeup.setCourseId(source.getCourseId());
+            makeup.setMakeupDate(makeupDate == null ? source.getLessonDate() : makeupDate);
+            makeup.setStartTime(startTime == null || startTime.isBlank() ? source.getStartTime() : startTime);
+            makeup.setEndTime(endTime == null || endTime.isBlank() ? source.getEndTime() : endTime);
+            if (teacherId == null) {
+                makeup.setTeacherId(source.getTeacherId());
+            }
+            // 已通过的请假单自动关联，保证「请假 → 原课次 → 补课」链路完整
+            LeaveRequest leave = matchingApprovedLeave(orgId, student.getId(), source);
+            if (leave != null) {
+                makeup.setLeaveId(leave.getId());
+            }
+        } else {
+            makeup.setMakeupDate(makeupDate == null ? LocalDate.now() : makeupDate);
+            makeup.setStartTime(startTime);
+            makeup.setEndTime(endTime);
+        }
+        if (teacherId != null) {
+            makeup.setTeacherId(teacherId);
+        }
+        makeup.setTitle(title == null || title.isBlank()
+                ? (source == null ? "补课：" + student.getName() : makeupTitle(student, source))
+                : title.trim());
         makeup.setStatus("PENDING");
         makeup.setCreatedBy(UserContext.userId());
         makeup.setCreatedAt(LocalDateTime.now());
         makeupMapper.insert(makeup);
         return view(makeup);
+    }
+
+    /**
+     * 手工建单选择原课次时，找该学员对这节课的已通过请假：优先按 lesson_id 绑定，其次按日期匹配
+     */
+    private LeaveRequest matchingApprovedLeave(Long orgId, Long studentId, Lesson lesson) {
+        if (lesson == null) {
+            return null;
+        }
+        return leaveMapper.selectOne(new LambdaQueryWrapper<LeaveRequest>()
+                .eq(LeaveRequest::getOrgId, orgId)
+                .eq(LeaveRequest::getStudentId, studentId)
+                .eq(LeaveRequest::getStatus, "APPROVED")
+                .and(w -> w.eq(LeaveRequest::getLessonId, lesson.getId())
+                        .or(q -> q.isNull(LeaveRequest::getLessonId)
+                                .eq(LeaveRequest::getLeaveDate, lesson.getLessonDate())))
+                .orderByDesc(LeaveRequest::getId)
+                .last("limit 1"));
+    }
+
+    /**
+     * 手工建单的原课次候选：学员所在班近 30 天到未来 7 天的课次
+     */
+    public List<Map<String, Object>> lessonOptionsForStudent(Long studentId) {
+        Long orgId = UserContext.orgId();
+        Student student = requireStudent(orgId, studentId);
+        if (student.getClassId() == null) {
+            return List.of();
+        }
+        LocalDate today = LocalDate.now();
+        List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
+                .eq(Lesson::getOrgId, orgId)
+                .eq(Lesson::getClassId, student.getClassId())
+                .between(Lesson::getLessonDate, today.minusDays(30), today.plusDays(7))
+                .ne(Lesson::getStatus, "CANCELED")
+                .orderByDesc(Lesson::getLessonDate)
+                .orderByDesc(Lesson::getStartTime));
+        if (lessons.isEmpty()) {
+            return List.of();
+        }
+        EduClass clazz = classMapper.selectById(student.getClassId());
+        Map<Long, SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .eq(SysUser::getOrgId, orgId)).stream()
+                .collect(Collectors.toMap(SysUser::getId, Function.identity(), (a, b) -> a));
+        List<Map<String, Object>> options = new ArrayList<>();
+        for (Lesson lesson : lessons) {
+            SysUser teacher = lesson.getTeacherId() == null ? null : users.get(lesson.getTeacherId());
+            Map<String, Object> option = new LinkedHashMap<>();
+            option.put("id", lesson.getId());
+            option.put("lessonDate", lesson.getLessonDate());
+            option.put("startTime", lesson.getStartTime());
+            option.put("endTime", lesson.getEndTime());
+            option.put("className", clazz == null ? "" : clazz.getName());
+            option.put("courseName", lesson.getCourseName());
+            option.put("unitName", lesson.getUnitName());
+            option.put("teacherName", teacher == null ? "" : teacher.getName());
+            option.put("label", (lesson.getLessonDate() == null ? "" : lesson.getLessonDate().toString())
+                    + " " + (lesson.getStartTime() == null ? "" : lesson.getStartTime())
+                    + "-" + (lesson.getEndTime() == null ? "" : lesson.getEndTime())
+                    + (lesson.getCourseName() == null || lesson.getCourseName().isBlank()
+                    ? "" : " · " + lesson.getCourseName())
+                    + (clazz == null ? "" : " · " + clazz.getName()));
+            options.add(option);
+        }
+        return options;
     }
 
     public List<Map<String, Object>> list(String status, Long studentId) {
@@ -351,7 +448,12 @@ public class MakeupService {
         Map<Long, Classroom> rooms = classroomMapper.selectList(new LambdaQueryWrapper<Classroom>()
                         .eq(Classroom::getOrgId, orgId)).stream()
                 .collect(Collectors.toMap(Classroom::getId, Function.identity(), (a, b) -> a));
-        return records.stream().map(record -> view(record, students, classes, users, rooms)).toList();
+        List<Long> lessonIds = records.stream().map(EduMakeupLesson::getLessonId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, Lesson> lessons = lessonIds.isEmpty() ? Map.of()
+                : lessonMapper.selectBatchIds(lessonIds).stream()
+                .collect(Collectors.toMap(Lesson::getId, Function.identity(), (a, b) -> a));
+        return records.stream().map(record -> view(record, students, classes, users, rooms, lessons)).toList();
     }
 
     /**
@@ -638,11 +740,25 @@ public class MakeupService {
         if (room != null) {
             rooms.put(room.getId(), room);
         }
-        return view(makeup, students, classes, users, rooms);
+        Map<Long, Lesson> lessons = new HashMap<>();
+        Lesson source = makeup.getLessonId() == null ? null : lessonMapper.selectById(makeup.getLessonId());
+        if (source != null) {
+            lessons.put(source.getId(), source);
+            EduClass sourceClass = source.getClassId() == null ? null : classMapper.selectById(source.getClassId());
+            if (sourceClass != null) {
+                classes.put(sourceClass.getId(), sourceClass);
+            }
+            SysUser sourceTeacher = source.getTeacherId() == null ? null : userMapper.selectById(source.getTeacherId());
+            if (sourceTeacher != null) {
+                users.put(sourceTeacher.getId(), sourceTeacher);
+            }
+        }
+        return view(makeup, students, classes, users, rooms, lessons);
     }
 
     private Map<String, Object> view(EduMakeupLesson makeup, Map<Long, Student> students, Map<Long, EduClass> classes,
-                                     Map<Long, SysUser> users, Map<Long, Classroom> rooms) {
+                                     Map<Long, SysUser> users, Map<Long, Classroom> rooms,
+                                     Map<Long, Lesson> lessons) {
         Student student = students.get(makeup.getStudentId());
         EduClass clazz = makeup.getClassId() == null ? null : classes.get(makeup.getClassId());
         SysUser teacher = makeup.getTeacherId() == null ? null : users.get(makeup.getTeacherId());
@@ -656,6 +772,19 @@ public class MakeupService {
         view.put("className", clazz == null ? "" : clazz.getName());
         view.put("leaveId", makeup.getLeaveId());
         view.put("lessonId", makeup.getLessonId());
+        // 原课次信息：补课从哪一节请假转来，列表与详情都能直接看到日期 / 班级 / 任课老师
+        Lesson source = makeup.getLessonId() == null ? null : lessons.get(makeup.getLessonId());
+        EduClass sourceClass = source == null || source.getClassId() == null ? null : classes.get(source.getClassId());
+        SysUser sourceTeacher = source == null || source.getTeacherId() == null ? null : users.get(source.getTeacherId());
+        view.put("sourceLessonDate", source == null ? null : source.getLessonDate());
+        view.put("sourceLessonStartTime", source == null ? null : source.getStartTime());
+        view.put("sourceLessonEndTime", source == null ? null : source.getEndTime());
+        view.put("sourceLessonCourseName", source == null ? "" : source.getCourseName());
+        view.put("sourceLessonUnitName", source == null ? "" : source.getUnitName());
+        view.put("sourceLessonClassName", sourceClass == null ? "" : sourceClass.getName());
+        view.put("sourceLessonTeacherName", sourceTeacher == null ? "" : sourceTeacher.getName());
+        view.put("deductText", "DONE".equals(makeup.getStatus())
+                ? "已扣 1 课时" : "结单扣 1 课时（可用课时不足记欠课时）");
         view.put("courseId", makeup.getCourseId());
         view.put("title", makeup.getTitle());
         view.put("makeupDate", makeup.getMakeupDate());

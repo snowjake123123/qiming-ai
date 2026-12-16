@@ -7,7 +7,7 @@
       </div>
       <div class="page-actions">
         <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
-        <button class="btn btn-sm btn-primary" @click="openCreate"><Icon name="plus" :size="14" /> 新增员工</button>
+        <button class="btn btn-sm btn-primary" v-action="'staff.create'" @click="openCreate"><Icon name="plus" :size="14" /> 新增员工</button>
       </div>
     </div>
 
@@ -15,7 +15,7 @@
       <div class="metric accent">
         <div class="m-label">员工总数</div>
         <div class="m-value">{{ summary.total || 0 }}<small>人</small></div>
-        <div class="m-hint">校长 {{ summary.BOSS || 0 }} · 老师 {{ summary.TEACHER || 0 }}</div>
+        <div class="m-hint">校长 {{ summary.BOSS || 0 }} · 老师 {{ summary.TEACHER || 0 }} · 财务 {{ summary.FINANCE || 0 }}</div>
       </div>
       <div class="metric">
         <div class="m-label">校长</div>
@@ -99,14 +99,14 @@
             </td>
             <td style="text-align: right">
               <div class="row" style="gap: 5px; justify-content: flex-end; flex-wrap: wrap">
-                <button class="btn btn-sm" @click="openEdit(item)">编辑</button>
+                <button class="btn btn-sm" v-action="'staff.role'" @click="openEdit(item)">编辑</button>
                 <button class="btn btn-sm" @click="openHandover(item)">
                   {{ item.handoverToId ? '剩余交接' : '离职交接' }}
                 </button>
-                <button v-if="!item.handoverToId" class="btn btn-sm" @click="toggleStatus(item)">
+                <button v-if="!item.handoverToId" class="btn btn-sm" v-action="'staff.role'" @click="toggleStatus(item)">
                   {{ item.status === 'ACTIVE' ? '停用' : '启用' }}
                 </button>
-                <button class="btn btn-sm btn-ghost danger" @click="remove(item)">删除</button>
+                <button class="btn btn-sm btn-ghost danger" v-action="'staff.role'" @click="remove(item)">删除</button>
               </div>
             </td>
           </tr>
@@ -114,7 +114,7 @@
             <td colspan="9">
               <div class="empty">
                 <b>还没有员工</b>
-                点右上角「新增员工」，给校长、招生顾问和老师开通账号并选择所属校区
+                点右上角「新增员工」，给校长、招生顾问、老师和财务开通账号并选择所属校区
               </div>
             </td>
           </tr>

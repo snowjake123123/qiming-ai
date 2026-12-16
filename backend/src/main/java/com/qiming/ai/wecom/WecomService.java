@@ -1138,6 +1138,9 @@ public class WecomService {
                     part.append("- ").append(campus.getName());
                     if (notBlank(campus.getAddress())) {
                         part.append("，地址：").append(campus.getAddress());
+                    } else {
+                        // 通知兜底：校区地址未维护时不省略地址字段，提示家长联系校区确认
+                        part.append("，地址：校区地址待完善，请联系校区确认");
                     }
                     if (notBlank(campus.getPhone())) {
                         part.append("，电话：").append(campus.getPhone());

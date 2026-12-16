@@ -12,8 +12,8 @@
         </button>
       </div>
       <div class="stat-row">
-        <div><b class="mono">{{ lessons.length }}</b><span>当天课次</span></div>
-        <div><b class="mono">{{ finishedCount }}</b><span>已完成</span></div>
+        <div><b class="mono">{{ headerTotal }}</b><span>当天课次</span></div>
+        <div><b class="mono">{{ headerFinished }}</b><span>已完成</span></div>
         <div><b class="mono">{{ pendingCount }}</b><span>待点名</span></div>
       </div>
     </div>
@@ -63,6 +63,9 @@ import Toast from '../../components/Toast.vue'
 const auth = useAuthStore()
 const router = useRouter()
 const lessons = ref([])
+// 接口汇总值：老师课表接口已按课次 + 补课 + 试听去重统计，页头优先用它，
+// 避免前端把 1对1 课次合并两遍后页头数字被放大
+const summary = ref(null)
 const loading = ref(false)
 const toast = ref('')
 const selected = ref(todayText())
@@ -101,17 +104,28 @@ const isDone = (lesson) => lesson.status === 'FINISHED'
   || (lesson.isTrial && (lesson.status === 'DONE' || lesson.status === 'CONVERTED'))
   || (lesson.isMakeup && lesson.status === 'DONE')
 const finishedCount = computed(() => lessons.value.filter(isDone).length)
-const pendingCount = computed(() => lessons.value.filter((l) => !isDone(l)).length)
+const headerTotal = computed(() => summary.value?.total ?? lessons.value.length)
+const headerFinished = computed(() => summary.value?.finished ?? finishedCount.value)
+const pendingCount = computed(() => Math.max(0, headerTotal.value - headerFinished.value))
 
 const statusLabel = (lesson) => {
   if (lesson.isTrial) {
-    return { BOOKED: '试听待上', DONE: '已到店', CONVERTED: '已转化' }[lesson.status] || '试听'
+    return { BOOKED: '试听待上', DONE: '已到店', CONVERTED: '已转化', CANCELED: '已取消' }[lesson.status] || '试听'
   }
   if (lesson.isMakeup) return lesson.status === 'DONE' ? '补课已完成' : '待补课'
-  return lesson.status === 'FINISHED' ? '已结束' : '待上课'
+  return {
+    FINISHED: '已结束',
+    ONGOING: '进行中',
+    PENDING_ROLLCALL: '待点名',
+    MISSED: '已结束未点名',
+    PENDING_FINISH: '已点名待结课',
+    CANCELED: '已取消'
+  }[lesson.status] || '待上课'
 }
 const statusTone = (lesson) => {
   if (lesson.isTrial) return 'tag-cinnabar'
+  if (lesson.status === 'MISSED') return 'tag-cinnabar'
+  if (lesson.status === 'ONGOING' || lesson.status === 'PENDING_ROLLCALL' || lesson.status === 'PENDING_FINISH') return 'tag-amber'
   return isDone(lesson) ? 'tag-plain' : 'tag-jade'
 }
 
@@ -125,7 +139,7 @@ const load = async () => {
   let ok = true
   try {
     const list = await loadDayLessons()
-    lessons.value = list.sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')))
+    lessons.value = dedupeById(list).sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')))
   } catch (e) {
     ok = false
     notify(e.message)
@@ -135,35 +149,41 @@ const load = async () => {
   return ok
 }
 
+// 同一课次 id 只保留一张卡片：老师课表接口与班级课次接口都会带出 1对1 课次，
+// 合并后必须按 id 去重，否则 5 个时段会渲染成 10 张卡片
+const dedupeById = (list) => {
+  const seen = new Set()
+  return (list || []).filter((lesson) => {
+    const key = String(lesson.id)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 // 后端课表接口已把课次、补课、试听合并成课表项，这里按角色取用
 const fetchScheduleItems = async () => {
   const schedule = await api.teacherSchedule({ from: selected.value, to: selected.value })
+  summary.value = {
+    total: Number(schedule?.total ?? 0),
+    finished: Number(schedule?.finished ?? 0)
+  }
   return (schedule?.days || []).flatMap((day) => day.lessons || [])
 }
 
-// 校长 / 平台管理员改用同一份接口取全机构课次 + 补课 + 试听，不再拼 /lessons，避免重复或丢项
+// 校长 / 平台管理员 / 老师统一用课表接口取当天的课次 + 补课 + 试听，
+// 不再和 /lessons 拼接，从数据源上避免 1对1 重复；页头直接用接口汇总值
 const loadDayLessons = async () => {
-  if (isManager.value) {
+  summary.value = null
+  if (isManager.value || auth.user?.role === 'TEACHER') {
     try {
       return await fetchScheduleItems()
     } catch (e) {
       // 后端未放开该角色时接口会报错，回退 /lessons，保证页面照常可用
-      return (await api.lessons({ date: selected.value })) || []
+      summary.value = null
     }
   }
-  const list = (await api.lessons({ date: selected.value })) || []
-  if (auth.user?.role !== 'TEACHER') return list
-  // 试听与 1对1 课次不在班级课次口径里：从教师课表接口补齐，避免老师漏课
-  return [...list, ...(await loadExtras())]
-}
-
-// 老师课表只额外挑试听与 1对1 课次补充，班级课次仍以 /lessons 为准，避免重复
-const loadExtras = async () => {
-  try {
-    return (await fetchScheduleItems()).filter((lesson) => lesson.isTrial || lesson.isOneOnOne)
-  } catch (e) {
-    return []
-  }
+  return (await api.lessons({ date: selected.value })) || []
 }
 
 // 手动刷新才提示结果，切换日期等自动加载保持安静

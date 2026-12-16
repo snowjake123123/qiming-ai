@@ -10,10 +10,28 @@ export const contractApi = {
   detail: (id) => http.get(`/contracts/${id}`),
   // 家长签署：记录签署人、时间与 IP，已签署不可重复签
   sign: (id, payload) => http.post(`/contracts/${id}/sign`, payload || {}),
-  // 作废合同：退费 / 重签时使用，作废后可重新生成；仅校长与平台管理员
-  voidContract: (id) => http.delete(`/contracts/${id}`),
+  // 校方代签：动作权限 contract.sign + 必填原因（query 供拦截器校验）
+  counterSign: (id, payload, reason) => http.post(`/contracts/${id}/counter-sign`, payload || {},
+    { params: { reason } }),
+  // 提交签署：草稿 → 待签署
+  submit: (id) => http.post(`/contracts/${id}/submit`),
+  // 重签：旧版作废 + 新版 v+1，parentContractId 串版本链；reason 同步放 query 供动作权限校验
+  resign: (id, reason) => http.post(`/contracts/${id}/resign`, { reason }, { params: { reason } }),
+  // 作废：保留合同与审计字段，不物理删除；作废原因必填（动作权限 reason 校验）
+  voidContract: (id, reason) => http.post(`/contracts/${id}/void`, null, { params: { reason } }),
+  // 生成补充协议：部分退费 / 转班 / 改课包时主合同不动
+  supplement: (orderId, reason) => http.post('/contracts/supplement', { reason },
+    { params: { orderId, reason } }),
+  // 物理删除仅草稿可用，其它状态后端返回 403
+  deleteDraft: (id) => http.delete(`/contracts/${id}`),
   // 家长端：自己孩子的合同
   parentContracts: () => http.get('/parent/contracts'),
+  // 合同操作时间线：生成 / 提交 / 签署 / 作废 / 重签 / 补充协议 / 删除 / 导出
+  events: (id) => http.get(`/contracts/${id}/events`),
+  // 导出留痕：打印或存 PDF 前记一条 EXPORT 事件
+  exportRecord: (id) => http.post(`/contracts/${id}/export`),
+  // 历史合同编号回填：dryRun=true 只出报告，false 真正写库
+  backfill: (dryRun) => http.post('/contracts/backfill', null, { params: { dryRun } }),
   // 机构合同模板：仅 BOSS / PLATFORM_ADMIN，读写 org_setting.contract_template
   template: () => http.get('/contracts/template'),
   saveTemplate: (content) => http.put('/contracts/template', { content })

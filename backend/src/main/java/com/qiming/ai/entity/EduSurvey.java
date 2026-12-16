@@ -19,6 +19,8 @@ public class EduSurvey {
     private Long campusId;
     private Long studentId;
     private Long teacherId;
+    /** 生成时的任课老师姓名快照，取不到显示「未指定」 */
+    private String teacherName;
     private String title;
     private String token;
     /** 1-5 星 */

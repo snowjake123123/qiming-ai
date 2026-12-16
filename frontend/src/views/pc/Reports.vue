@@ -6,6 +6,9 @@
         <div class="page-sub">营收、课耗、出勤率、教师课时与续费率，一屏看清教务经营</div>
       </div>
       <div class="page-actions">
+        <span v-if="!canViewAll" class="tag tag-amber" title="没有「跨校区看数」，报表与导出都只含本校区数据">
+          仅本校区 · 手机号脱敏
+        </span>
         <input v-model="range.from" type="date" class="input" style="width: 148px" />
         <span class="small muted">至</span>
         <input v-model="range.to" type="date" class="input" style="width: 148px" />
@@ -24,7 +27,7 @@
     <template v-if="permissionDenied">
       <div class="card pad-sm">
         <div class="empty">
-          <b>当前角色无权限查看该数据</b>教务报表仅校长与平台管理员可查看
+          <b>当前角色无权限查看该数据</b>教务报表面向校长、财务与平台管理员，销售与老师请在自己的业务页查看
         </div>
       </div>
     </template>
@@ -37,13 +40,14 @@
       <button :class="{ on: tab === 'touch' }" @click="switchTab('touch')">渠道触点</button>
       <button :class="{ on: tab === 'teacher' }" @click="switchTab('teacher')">教师绩效</button>
       <button :class="{ on: tab === 'fill' }" @click="switchTab('fill')">满班率</button>
+      <button v-action="'report.export'" :class="{ on: tab === 'pdf' }" @click="switchTab('pdf')">PDF 报表</button>
     </div>
 
     <template v-if="tab === 'overview'">
     <div class="row report-toolbar">
       <span class="small muted">{{ range.from }} 至 {{ range.to }} · 营收 / 课耗 / 出勤 / 续费</span>
       <span class="spacer"></span>
-      <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('overview')">
+      <button class="btn btn-sm" :disabled="exporting" v-action="'report.export'" @click="exportCsv('overview')">
         {{ exporting ? '导出中…' : '导出' }}
       </button>
     </div>
@@ -53,7 +57,7 @@
         <div class="m-value">￥{{ money(revenue.receivable) }}</div>
         <div class="m-hint muted">
           原价 ￥{{ money(revenue.grossAmount) }} · 优惠 ￥{{ money(revenue.discount) }} ·
-          {{ revenue.orderCount || 0 }} 张订单
+          有效订单 {{ revenue.orderCount || 0 }}（全部 {{ revenue.totalOrderCount || 0 }}）
         </div>
       </div>
       <div class="metric">
@@ -70,6 +74,69 @@
         <div class="m-label">退费</div>
         <div class="m-value">￥{{ money(revenue.refunded) }}</div>
         <div class="m-hint">区间内退费金额</div>
+      </div>
+    </div>
+
+    <div class="split" style="margin-bottom: 14px">
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">营收归属口径</b>
+          <span class="spacer"></span>
+          <span class="small muted">锁定月读快照，锁定后的退费进调整期</span>
+        </div>
+        <div class="table-wrap" style="margin-top: 8px">
+          <table class="table">
+            <thead><tr><th>口径</th><th>实收（净额）</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>本期业务</td>
+                <td class="mono">￥{{ money(revenue.businessReceived) }}</td>
+                <td class="small muted">按业务归属月入账，不回改历史月</td>
+              </tr>
+              <tr v-for="adj in revenue.adjustments || []" :key="adj.sourceMonth">
+                <td>调整<span class="small muted">（原 {{ adj.sourceMonth || '未标记' }} 月）</span></td>
+                <td class="mono" style="color: var(--cinnabar)">￥{{ money(adj.amount) }}</td>
+                <td class="small muted">锁定月之后产生的退费</td>
+              </tr>
+              <tr v-if="!(revenue.adjustments || []).length">
+                <td>调整</td>
+                <td class="mono muted">—</td>
+                <td class="small muted">本期没有跨月退费调整</td>
+              </tr>
+              <tr>
+                <td><b>合计</b></td>
+                <td class="mono"><b>￥{{ money(revenue.received) }}</b></td>
+                <td class="small muted">本期业务 + 调整</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">赠课成本</b>
+          <span class="spacer"></span>
+          <span class="small muted">标准价 × 课时</span>
+        </div>
+        <div class="stack" style="margin-top: 8px; gap: 8px">
+          <div class="row" style="justify-content: space-between">
+            <span class="small">原赠成本</span>
+            <b class="mono">￥{{ money(giftCost.originalCost) }}</b>
+          </div>
+          <div class="row" style="justify-content: space-between">
+            <span class="small">已撤销</span>
+            <b class="mono" style="color: var(--cinnabar)">-￥{{ money(giftCost.revokedCost) }}</b>
+          </div>
+          <div class="row" style="justify-content: space-between; border-top: 1px dashed var(--line); padding-top: 8px">
+            <span class="small">净赠成本</span>
+            <b class="mono" style="color: var(--pine-deep)">￥{{ money(giftCost.netCost) }}</b>
+          </div>
+          <div class="small muted">
+            赠课 {{ giftCost.originalLessons || 0 }} 课时 · 已撤销 {{ giftCost.revokedLessons || 0 }} 课时 ·
+            净 {{ giftCost.netLessons || 0 }} 课时
+          </div>
+        </div>
       </div>
     </div>
 
@@ -175,12 +242,73 @@
           <div class="m-value">￥{{ money(campusSummary.avgRevenuePerStudent) }}</div>
         </div>
       </div>
+      <div v-if="campusSummary.footerNote" class="small muted" style="margin: -4px 0 14px">
+        {{ campusSummary.footerNote }}
+      </div>
+      <div class="split" style="margin-bottom: 14px">
+        <div class="card pad-sm">
+          <div class="row">
+            <b class="card-title">营收归属口径</b>
+            <span class="spacer"></span>
+            <span class="small muted">调整已从本期合计中扣减</span>
+          </div>
+          <div class="table-wrap" style="margin-top: 8px">
+            <table class="table">
+              <thead><tr><th>口径</th><th>实收（净额）</th><th>说明</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>本期业务</td>
+                  <td class="mono">￥{{ money(campusBusinessReceived) }}</td>
+                  <td class="small muted">区间内订单按业务归属月入账</td>
+                </tr>
+                <tr>
+                  <td>调整</td>
+                  <td class="mono" :style="{ color: Number(campusSummary.adjustmentTotal) < 0 ? 'var(--cinnabar)' : 'inherit' }">
+                    ￥{{ money(campusSummary.adjustmentTotal) }}
+                  </td>
+                  <td class="small muted">锁定月之后的退费，不摊回原月</td>
+                </tr>
+                <tr>
+                  <td><b>合计</b></td>
+                  <td class="mono"><b>￥{{ money(campusSummary.received) }}</b></td>
+                  <td class="small muted">本期业务 + 调整</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card pad-sm">
+          <div class="row">
+            <b class="card-title">赠课成本</b>
+            <span class="spacer"></span>
+            <span class="small muted">标准价 × 课时</span>
+          </div>
+          <div class="stack" style="margin-top: 8px; gap: 8px">
+            <div class="row" style="justify-content: space-between">
+              <span class="small">原赠成本</span>
+              <b class="mono">￥{{ money(giftCost.originalCost) }}</b>
+            </div>
+            <div class="row" style="justify-content: space-between">
+              <span class="small">已撤销</span>
+              <b class="mono" style="color: var(--cinnabar)">-￥{{ money(giftCost.revokedCost) }}</b>
+            </div>
+            <div class="row" style="justify-content: space-between; border-top: 1px dashed var(--line); padding-top: 8px">
+              <span class="small">净赠成本</span>
+              <b class="mono" style="color: var(--pine-deep)">￥{{ money(giftCost.netCost) }}</b>
+            </div>
+            <div class="small muted">
+              赠课 {{ giftCost.originalLessons || 0 }} 课时 · 已撤销 {{ giftCost.revokedLessons || 0 }} 课时 ·
+              净 {{ giftCost.netLessons || 0 }} 课时
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="card pad-sm">
         <div class="row">
           <b class="card-title">校区对比</b>
           <span class="spacer"></span>
           <span class="small muted">{{ range.from }} 至 {{ range.to }}</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('campus')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('campus')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -233,7 +361,7 @@
           <b class="card-title">渠道投入产出</b>
           <span class="spacer"></span>
           <span class="small muted">成本为空时 ROI 显示 —，到渠道活码里补成本即可</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -291,7 +419,7 @@
           <b class="card-title">渠道触点漏斗</b>
           <span class="spacer"></span>
           <span class="small muted">扫码 → 去重触达 → 新线索 → 成交</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel-touch')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel-touch')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -339,7 +467,7 @@
           <b class="card-title">教师绩效</b>
           <span class="spacer"></span>
           <span class="small muted">{{ range.from }} 至 {{ range.to }}</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('teacher')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('teacher')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -392,7 +520,7 @@
           <b class="card-title">班级满班率</b>
           <span class="spacer"></span>
           <span class="small muted">满班人数在班级编辑里维护，默认 12 人</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('class-progress')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('class-progress')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -419,6 +547,84 @@
       </div>
     </template>
 
+    <template v-if="tab === 'pdf'">
+      <div class="row report-toolbar">
+        <span class="small muted">
+          {{ range.from }} 至 {{ range.to }} · 统一版式：指标卡 + 表格 + 口径说明，内嵌思源黑体
+          <template v-if="!canViewAll"> · 仅本校区，手机号脱敏</template>
+        </span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" :disabled="pdfLoading" @click="loadPdfTasks">刷新下载中心</button>
+      </div>
+      <div class="grid grid-3" style="margin-bottom: 14px">
+        <div v-for="item in pdfReports" :key="item.code" class="card pad-sm">
+          <div class="row">
+            <b class="card-title">{{ item.name }}</b>
+            <span class="spacer"></span>
+            <span class="tag tag-plain">{{ item.landscape ? 'A4 横向' : 'A4 纵向' }}</span>
+          </div>
+          <div class="small muted" style="margin: 6px 0 10px; min-height: 34px">{{ item.desc }}</div>
+          <div class="row" style="gap: 8px">
+            <button
+              v-action="'report.export'"
+              class="btn btn-sm btn-primary"
+              :disabled="!!pdfBusy[item.code]"
+              @click="exportPdf(item)"
+            >
+              {{ pdfBusy[item.code] ? '生成中…' : '导出 PDF' }}
+            </button>
+            <select v-if="item.code === 'revenue'" v-model="pdfGranularity" class="input" style="width: 96px">
+              <option value="day">按日</option>
+              <option value="week">按周</option>
+              <option value="month">按月</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">下载中心</b>
+          <span class="spacer"></span>
+          <span class="small muted">超过 2000 行走后台生成；文件保留 7 天，过期自动清理</span>
+        </div>
+        <div v-if="pdfTasks.length" class="table-wrap" style="margin-top: 8px">
+          <table class="table">
+            <thead>
+              <tr><th>报表</th><th>区间</th><th>校区</th><th>状态</th><th>行数</th><th>大小</th><th>生成时间</th><th>过期时间</th><th></th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="task in pdfTasks" :key="task.taskId">
+                <td class="name">{{ task.reportName }}</td>
+                <td class="mono small">{{ task.from }} ~ {{ task.to }}</td>
+                <td class="small">{{ task.campusName || '全部校区' }}</td>
+                <td>
+                  <span class="tag" :class="task.status === 'SUCCESS' ? 'tag-jade' : task.status === 'FAILED' ? 'tag-cinnabar' : 'tag-amber'">
+                    {{ task.statusLabel }}
+                  </span>
+                </td>
+                <td class="mono">{{ task.rowCount }}</td>
+                <td class="mono">{{ sizeText(task.fileSize) }}</td>
+                <td class="small muted">{{ task.createdAt }}</td>
+                <td class="small muted">{{ task.expireAt || '—' }}</td>
+                <td>
+                  <button
+                    v-if="task.status === 'SUCCESS'"
+                    class="btn btn-sm btn-ghost"
+                    @click="downloadPdf(task)"
+                  >下载</button>
+                  <span v-else-if="task.status === 'FAILED'" class="small" style="color: var(--cinnabar)">
+                    {{ task.errorMessage || '生成失败' }}
+                  </span>
+                  <span v-else class="small muted">生成中 {{ task.progress }}%</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty">还没有导出记录，选一张报表点「导出 PDF」</div>
+      </div>
+    </template>
+
     </template>
 
     <Drawer :open="teacherOpen" :title="(schedule?.teacherName || '') + ' · 课表'" width="560px" @close="teacherOpen = false">
@@ -437,8 +643,8 @@
             <span class="small">{{ l.className }}</span>
             <span class="small muted">{{ l.unitName || l.courseName || '' }}</span>
             <span class="spacer"></span>
-            <span class="tag" :class="l.status === 'FINISHED' ? 'tag-plain' : 'tag-jade'">
-              {{ l.status === 'FINISHED' ? '已结束' : '待上课' }}
+            <span class="tag" :class="lessonTone(l.status)">
+              {{ lessonStatusLabel(l.status) }}
             </span>
           </div>
         </div>
@@ -450,13 +656,25 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+const lessonStatusLabel = (s) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', PENDING_FINISH: '已点名待结课', FINISHED: '已结束', CANCELED: '已取消'
+}[s] || '待上课')
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 import { api } from '../../api'
-import { exportReportCsv } from '../../api/reportExport'
+import { useAuthStore } from '../../stores/auth'
+import { exportReportCsv, exportReportPdf, listReportExportTasks, downloadReportExportFile } from '../../api/reportExport'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 
 const toast = ref('')
+// 数据范围三档：没有「跨校区看数」时页面、PDF、CSV 都只含本校区，手机号脱敏
+const auth = useAuthStore()
+const canViewAll = computed(() => (auth.user?.actions || []).includes('report.viewAll'))
 const loading = ref(false)
 const range = reactive({
   from: new Date().toISOString().slice(0, 8) + '01',
@@ -480,6 +698,8 @@ const teacherSummary = ref({})
 const teacherRows = ref([])
 const fillSummary = ref({})
 const fillRows = ref([])
+// 赠课成本：原赠成本 / 已撤销 / 净赠成本，按台账标准价 × 课时统计
+const giftCost = ref({})
 
 const teacherOpen = ref(false)
 const schedule = ref(null)
@@ -492,13 +712,14 @@ const notify = (text) => {
 
 // 接口 403 时区分为「无权限」，不能显示成「没有数据」
 const permissionDenied = ref(false)
-const isDeniedMessage = (message) => /无权限|无权|仅校长|没有权限/.test(message || '')
+const isDeniedMessage = (message) => /无权限|无权|没有「|操作权限|仅校长/.test(message || '')
 
 const loadOverview = async () => {
   // 测评完成率单独取：机构没开通课后测评时接口会 403，不能影响教务报表其他指标
-  const [data, assessmentData] = await Promise.all([
+  const [data, assessmentData, giftData] = await Promise.all([
     api.academicReport({ from: range.from, to: range.to }),
-    api.assessmentStats().catch(() => null)
+    api.assessmentStats().catch(() => null),
+    api.giftCost({ from: range.from, to: range.to })
   ])
   revenue.value = data.revenue || {}
   teaching.value = data.teaching || {}
@@ -506,13 +727,26 @@ const loadOverview = async () => {
   teacherRank.value = data.teacherRank || []
   warnings.value = data.warnings || []
   assessment.value = assessmentData ? assessmentData : { unavailable: true }
+  giftCost.value = giftData || {}
 }
 
 const loadCampus = async () => {
-  const data = await api.campusCompare({ from: range.from, to: range.to })
+  // 校区对比与教务概览同口径：调整期退费单列，赠课成本同样按区间统计
+  const [data, giftData] = await Promise.all([
+    api.campusCompare({ from: range.from, to: range.to }),
+    api.giftCost({ from: range.from, to: range.to })
+  ])
   campusSummary.value = data.summary || {}
   campuses.value = data.items || []
+  giftCost.value = giftData || {}
 }
+
+// 校区汇总里的 received 已扣过调整，本期业务 = 合计 − 调整（调整是负数）
+const campusBusinessReceived = computed(() => {
+  const total = Number(campusSummary.value.received || 0)
+  const adjustment = Number(campusSummary.value.adjustmentTotal || 0)
+  return (total - adjustment).toFixed(2)
+})
 
 const loadChannel = async () => {
   const data = await api.channelRoi({ from: range.from, to: range.to })
@@ -544,7 +778,8 @@ const loaders = {
   channel: loadChannel,
   touch: loadTouch,
   teacher: loadTeacherPerf,
-  fill: loadFill
+  fill: loadFill,
+  pdf: loadPdfTasks
 }
 
 const switchTab = (next) => {
@@ -598,7 +833,92 @@ const exportCsv = async (type) => {
   }
 }
 
-// ===== 投屏模式：全屏 + 放大字号 + 隐藏侧边导航 + 30 秒自动刷新 =====
+// ===== 报表 PDF（规格第五节）：7 张报表统一版式，下载中心保留 7 天 =====
+const pdfReports = [
+  { code: 'dashboard', name: '经营看板', landscape: false, desc: '毛实收 / 退费 / 净营收 / 订单数 / 课消率 / 在读人数' },
+  { code: 'revenue', name: '营收报表', landscape: false, desc: '按日 / 周 / 月汇总，调整期退费单列' },
+  { code: 'consumption', name: '课消报表', landscape: true, desc: '按班级 / 老师 / 学员统计课次、出勤与消课课时' },
+  { code: 'funnel', name: '招生漏斗', landscape: false, desc: '线索 → 试听 → 到店 → 成交，按渠道拆分' },
+  { code: 'payroll', name: '教师课酬', landscape: true, desc: '按老师 / 课型 / 月份，含 VOID 与补发冲正' },
+  { code: 'refunds', name: '退费台账', landscape: true, desc: '含调整期标记、审批人；手机号默认脱敏' },
+  { code: 'gifts', name: '赠课台账', landscape: true, desc: '原赠 / 已撤销 / 净成本，含历史补发口径说明' }
+]
+const pdfGranularity = ref('day')
+const pdfBusy = reactive({})
+const pdfTasks = ref([])
+const pdfLoading = ref(false)
+let pdfTimer = null
+
+const sizeText = (bytes) => {
+  const value = Number(bytes || 0)
+  if (!value) return '—'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / 1024 / 1024).toFixed(1)} MB`
+}
+
+// 有任务在排队/生成时每 3 秒刷新一次，完成后自动停表
+const schedulePdfPolling = () => {
+  if (pdfTimer) return
+  pdfTimer = setInterval(async () => {
+    const active = pdfTasks.value.some((t) => t.status === 'PENDING' || t.status === 'RUNNING')
+    if (!active) {
+      clearInterval(pdfTimer)
+      pdfTimer = null
+      return
+    }
+    await loadPdfTasks().catch(() => {})
+  }, 3000)
+}
+
+async function loadPdfTasks() {
+  pdfLoading.value = true
+  try {
+    pdfTasks.value = await listReportExportTasks('1')
+    if (pdfTasks.value.some((t) => t.status === 'PENDING' || t.status === 'RUNNING')) {
+      schedulePdfPolling()
+    }
+  } finally {
+    pdfLoading.value = false
+  }
+}
+
+const exportPdf = async (item) => {
+  if (pdfBusy[item.code]) return
+  pdfBusy[item.code] = true
+  try {
+    const result = await exportReportPdf({
+      code: item.code,
+      from: range.from,
+      to: range.to,
+      campusId: localStorage.getItem('qm_campus_id') || '',
+      filters: item.code === 'revenue' ? { granularity: pdfGranularity.value } : {}
+    })
+    if (result.async) {
+      notify(`数据量较大（${result.rowCount} 行），已加入下载中心`)
+      await loadPdfTasks()
+      schedulePdfPolling()
+    } else {
+      notify('PDF 已生成并开始下载')
+      await loadPdfTasks()
+    }
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    pdfBusy[item.code] = false
+  }
+}
+
+const downloadPdf = async (task) => {
+  try {
+    await downloadReportExportFile(task.taskId, task.fileName)
+  } catch (e) {
+    notify(e.message)
+    await loadPdfTasks()
+  }
+}
+
+
 const tvMode = ref(false)
 let tvTimer = null
 let tvScrollY = 0
@@ -647,6 +967,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   exitTv()
+  if (pdfTimer) {
+    clearInterval(pdfTimer)
+    pdfTimer = null
+  }
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('keydown', onKeydown)
 })

@@ -8,8 +8,8 @@
           <div class="small muted">{{ lesson.unitName || lesson.courseName || '未填写教学内容' }} · {{ lesson.roomName || '教室待定' }}</div>
         </div>
         <span class="spacer"></span>
-        <span class="tag" :class="lesson.status === 'FINISHED' ? 'tag-plain' : 'tag-jade'">
-          {{ lesson.status === 'FINISHED' ? '已结束' : '待上课' }}
+        <span class="tag" :class="lessonTone(lesson.status)">
+          {{ lessonStatusLabel(lesson.status) }}
         </span>
       </div>
     </div>
@@ -91,6 +91,14 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../../api'
+
+const lessonStatusLabel = (s) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', PENDING_FINISH: '已点名待结课', FINISHED: '已结束', CANCELED: '已取消'
+}[s] || '待上课')
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 import Toast from '../../components/Toast.vue'
 
 const route = useRoute()

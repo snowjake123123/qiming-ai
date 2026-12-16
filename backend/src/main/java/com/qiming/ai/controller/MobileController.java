@@ -186,6 +186,9 @@ public class MobileController {
         result.put("todosByType", todosByType);
 
         result.put("todos", todoService.pendingCount());
+        // 待办总数（待处理 + 已完成）：移动端标注「待处理 10 / 共 11」，
+        // 与 PC 待办中心「待处理 10 + 已完成 1」同口径
+        result.put("todosTotal", todoService.totalCount());
         return Result.ok(result);
     }
 

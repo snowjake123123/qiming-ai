@@ -2,8 +2,10 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.service.PayrollService;
 import com.qiming.ai.service.PermissionService;
 import lombok.RequiredArgsConstructor;
@@ -32,6 +34,7 @@ public class PayrollController {
 
     private final PayrollService payrollService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final PermissionService permissionService;
 
     /**
@@ -52,6 +55,7 @@ public class PayrollController {
         return Result.ok(payrollService.rules(UserContext.orgId(), teacherId));
     }
 
+    @RequireAction("payroll.rule")
     @PutMapping("/rules")
     public Result<Map<String, Object>> saveRules(@RequestParam(required = false) Long teacherId,
                                                  @RequestBody Map<String, Object> body) {
@@ -62,6 +66,7 @@ public class PayrollController {
     /**
      * 按月生成课酬表：重复生成覆盖待复核，已确认的跳过
      */
+    @RequireAction("payroll.generate")
     @PostMapping("/generate")
     public Result<Map<String, Object>> generate(@RequestParam(required = false) String month) {
         requireManager();
@@ -80,6 +85,7 @@ public class PayrollController {
     /**
      * 撤回已确认课酬为待复核：独立接口，避免 PUT 同时承担确认与撤回两种状态迁移
      */
+    @RequireAction("payroll.void")
     @PostMapping("/{id}/reset")
     public Result<Map<String, Object>> reset(@PathVariable Long id) {
         requireManager();
@@ -89,6 +95,7 @@ public class PayrollController {
     /**
      * 删除待复核的课酬记录（误生成 / 测试数据清理）
      */
+    @RequireAction("payroll.void")
     @DeleteMapping("/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireManager();
@@ -98,10 +105,62 @@ public class PayrollController {
     /**
      * 复核：改金额 / 备注 / 确认状态
      */
+    @RequireAction("payroll.confirm")
     @PutMapping("/{id}")
     public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         requireManager();
         return Result.ok(payrollService.update(UserContext.orgId(), UserContext.userId(), id, body));
+    }
+
+    /**
+     * 教师本人工资条：只返回本人 CONFIRMED / PAID，家长调用直接拒绝
+     */
+    @GetMapping("/me")
+    public Result<Map<String, Object>> me(@RequestParam(required = false) String month) {
+        String role = UserContext.get().role();
+        if ("PARENT".equals(role)) {
+            throw new BizException(403, "家长不可查看工资条");
+        }
+        return Result.ok(payrollService.myPayslips(UserContext.orgId(), UserContext.userId(), month));
+    }
+
+    /**
+     * 确认发放：CONFIRMED → PAID
+     */
+    @RequireAction("payroll.pay")
+    @PostMapping("/{id}/pay")
+    public Result<Map<String, Object>> pay(@PathVariable Long id) {
+        requireManager();
+        return Result.ok(payrollService.pay(UserContext.orgId(), UserContext.userId(), id));
+    }
+
+    /**
+     * 已发放课酬冲正 + 补发：生成负数冲正单和一张待确认补发单
+     */
+    @RequireAction("payroll.reverse")
+    @PostMapping("/{id}/reverse")
+    public Result<Map<String, Object>> reverse(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+        requireManager();
+        String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        return Result.ok(payrollService.reverse(UserContext.orgId(), UserContext.userId(), id, reason));
+    }
+
+    /**
+     * 跨月补发：在发现月生成补发单，sourceMonth 引用原结算月份
+     */
+    @RequireAction("payroll.supplement")
+    @PostMapping("/supplement")
+    public Result<Map<String, Object>> supplement(@RequestBody Map<String, Object> body) {
+        requireManager();
+        Long teacherId = body.get("teacherId") == null ? null : Long.valueOf(String.valueOf(body.get("teacherId")));
+        java.math.BigDecimal amount = body.get("amount") == null ? null
+                : new java.math.BigDecimal(String.valueOf(body.get("amount")));
+        String lessonType = body.get("lessonType") == null ? null : String.valueOf(body.get("lessonType"));
+        String remark = body.get("remark") == null ? null : String.valueOf(body.get("remark"));
+        return Result.ok(payrollService.supplement(UserContext.orgId(), UserContext.userId(), teacherId,
+                body.get("month") == null ? null : String.valueOf(body.get("month")),
+                body.get("sourceMonth") == null ? null : String.valueOf(body.get("sourceMonth")),
+                lessonType, amount, remark));
     }
 
     /**
@@ -121,8 +180,11 @@ public class PayrollController {
     }
 
     private void requireManager() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可查看教师课酬");
+            throw actionPermissionService.legacyDenied("查看教师课酬");
         }
     }
 }

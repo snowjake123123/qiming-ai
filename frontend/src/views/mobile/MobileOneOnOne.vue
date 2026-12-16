@@ -26,8 +26,8 @@
         <div class="row">
           <b class="mono small">{{ row.startTime }}-{{ row.endTime }}</b>
           <span class="spacer"></span>
-          <span class="tag" :class="row.status === 'FINISHED' ? 'tag-plain' : 'tag-jade'">
-            {{ row.status === 'FINISHED' ? '已结课' : '待上课' }}
+          <span class="tag" :class="lessonTone(row.status)">
+            {{ lessonStatusLabel(row.status) }}
           </span>
         </div>
         <div class="small" style="margin-top: 6px">
@@ -47,6 +47,14 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { oneOnOneApi } from '../../api/oneOnOne'
+
+const lessonStatusLabel = (s) => ({
+  PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
+  MISSED: '已结束未点名', PENDING_FINISH: '已点名待结课', FINISHED: '已结课', CANCELED: '已取消'
+}[s] || '待上课')
+const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
+  : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
+    : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 
 const date = ref(todayText())
 const loading = ref(false)

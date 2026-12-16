@@ -5,7 +5,9 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.Lead;
@@ -43,6 +45,7 @@ public class CampusController {
     private final LeadMapper leadMapper;
     private final SysUserMapper userMapper;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
 
     public record SaveRequest(String name, String address, String phone, Long principalId, String status, Integer sortNo) {
     }
@@ -84,11 +87,16 @@ public class CampusController {
         return Result.ok(result);
     }
 
+    @RequireAction("campus.edit")
     @PostMapping("/campuses")
     public Result<Map<String, Object>> create(@RequestBody SaveRequest request) {
         requireManager();
         if (request.name() == null || request.name().isBlank()) {
             throw new BizException("请填写校区名称");
+        }
+        // 建档地址必填：合同、上课提醒、家长导航都依赖校区地址，缺失会导致对外文书不完整
+        if (request.address() == null || request.address().isBlank()) {
+            throw new BizException("请填写校区地址");
         }
         Long orgId = UserContext.orgId();
         String name = request.name().trim();
@@ -110,6 +118,7 @@ public class CampusController {
         return Result.ok(Map.of("id", campus.getId()));
     }
 
+    @RequireAction("campus.edit")
     @PutMapping("/campuses/{id}")
     public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody SaveRequest request) {
         requireManager();
@@ -125,7 +134,12 @@ public class CampusController {
             }
             campus.setName(name);
         }
-        if (request.address() != null) campus.setAddress(request.address());
+        if (request.address() != null) {
+            if (request.address().isBlank()) {
+                throw new BizException("请填写校区地址");
+            }
+            campus.setAddress(request.address().trim());
+        }
         if (request.phone() != null) campus.setPhone(request.phone());
         if (request.principalId() != null) campus.setPrincipalId(checkPrincipal(request.principalId()));
         if (request.status() != null && !request.status().isBlank()) {
@@ -143,6 +157,7 @@ public class CampusController {
     /**
      * 删除校区：已经有学员 / 班级 / 线索的校区只能停用，避免业务数据失去归属
      */
+    @RequireAction("campus.edit")
     @DeleteMapping("/campuses/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireManager();
@@ -186,8 +201,11 @@ public class CampusController {
     }
 
     private void requireManager() {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可维护校区");
+            throw actionPermissionService.legacyDenied("维护校区");
         }
     }
 }

@@ -3,8 +3,11 @@ package com.qiming.ai.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
+import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.entity.*;
 import com.qiming.ai.mapper.*;
 import com.qiming.ai.service.ApprovalCenterService;
@@ -49,14 +52,21 @@ public class AcademicController {
     private final RenewalMapper renewalMapper;
     private final HourPackageMapper packageMapper;
     private final EduRefundMapper refundMapper;
+    private final EduGiftLedgerMapper giftLedgerMapper;
     private final TrialMapper trialMapper;
     private final EnrollmentService enrollmentService;
+    private final com.qiming.ai.service.ZeroOrderService zeroOrderService;
+    private final com.qiming.ai.service.ContractService contractService;
     private final PromotionService promotionService;
     private final ApprovalCenterService approvalCenterService;
     private final com.qiming.ai.service.MakeupService makeupService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
     private final PermissionService permissionService;
     private final TodoService todoService;
+    private final com.qiming.ai.mapper.EduGiftRevokeMapper giftRevokeMapper;
+    private final com.qiming.ai.service.MonthCloseService monthCloseService;
+    private final com.qiming.ai.service.ShopSeatService shopSeatService;
 
     private static final Map<String, String> HOUR_LABELS = Map.of(
             "ENROLL", "报名",
@@ -202,17 +212,23 @@ public class AcademicController {
         BigDecimal received = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         BigDecimal discountTotal = BigDecimal.ZERO;
-        BigDecimal refunded = refundedByOrder.values().stream()
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal refunded = BigDecimal.ZERO;
         List<Map<String, Object>> items = new ArrayList<>();
         for (EduOrder order : orders) {
-            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
             BigDecimal paid = nzMoney(order.getPaid());
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, refundedByOrder.get(order.getId()));
+            BigDecimal orderReceived = RevenueMath.receivedOf(order, refundedByOrder.get(order.getId()));
+            // 应收口径：应收 = 原价 − 优惠 − 退费，保证「应收 − 实收 = 欠费」恒等
+            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
+            if (!"CANCELLED".equals(order.getStatus())) {
+                refunded = refunded.add(orderRefunded);
+                received = received.add(orderReceived);
+            }
             if (!"REFUNDED".equals(order.getStatus()) && !"CANCELLED".equals(order.getStatus())) {
                 receivable = receivable.add(net);
-                received = received.add(paid);
                 discountTotal = discountTotal.add(nzMoney(order.getDiscount()));
-                unpaid = unpaid.add(net.subtract(paid).max(BigDecimal.ZERO));
+                unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
             }
             Student student = students.get(order.getStudentId());
             Map<String, Object> item = new LinkedHashMap<>();
@@ -233,14 +249,18 @@ public class AcademicController {
             item.put("promotionName", apply == null ? null : apply.getPromotionName());
             item.put("giftDesc", apply == null ? null : apply.getGiftDesc());
             item.put("paid", paid);
-            BigDecimal orderRefunded = refundedByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
             item.put("refunded", orderRefunded);
-            // 实收口径统一为「收款 − 退款」：整单退费的订单详情显示 0，不再残留历史 1.00
-            item.put("received", paid.subtract(orderRefunded).max(BigDecimal.ZERO));
-            item.put("unpaid", net.subtract(paid).max(BigDecimal.ZERO));
+            // 实收口径统一为「收款 − 退款」：整单退费的订单详情显示 0，部分退费显示剩余实收
+            item.put("received", orderReceived);
+            item.put("unpaid", net.subtract(orderReceived).max(BigDecimal.ZERO));
             item.put("payMethod", order.getPayMethod());
             item.put("status", order.getStatus());
             item.put("pricingMode", order.getPricingMode());
+            item.put("giftApprovedBy", order.getGiftApprovedBy());
+            item.put("giftApprovedAt", order.getGiftApprovedAt());
+            item.put("standardUnitPrice", order.getStandardUnitPrice());
+            item.put("giftCost", order.getGiftCost());
+            item.put("pricingNote", order.getPricingNote());
             item.put("remark", order.getRemark());
             item.put("paidAt", order.getPaidAt());
             item.put("createdAt", order.getCreatedAt());
@@ -269,8 +289,119 @@ public class AcademicController {
         return Result.ok(result);
     }
 
-    private Map<String, Object> emptyOrderView() {
-        Map<String, Object> summary = new LinkedHashMap<>();
+    /**
+     * 订单导出（最小 CSV）：字段与订单列表一致，金额列对招生顾问脱敏。
+     * 一次最多 5000 行，避免把整库订单拉进内存。
+     */
+    @RequireAction("order.export")
+    @GetMapping("/orders/export")
+    public org.springframework.http.ResponseEntity<byte[]> exportOrders(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long studentId,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        requireFeeViewRight();
+        permissionService.requireExport(UserContext.orgId(), UserContext.get().role(), "订单");
+        // 越数据范围统一 4032：顾问导出别人的订单不返回空文件，直接明确拒绝
+        if (studentId != null && !scopeService.canAccessBusinessStudent(studentId)) {
+            throw new BizException(4032, "该学员不在你的负责范围内");
+        }
+        LambdaQueryWrapper<EduOrder> query = new LambdaQueryWrapper<EduOrder>()
+                .eq(EduOrder::getOrgId, UserContext.orgId());
+        Long campus = scopeService.campusFilter();
+        if (campus != null) {
+            query.eq(EduOrder::getCampusId, campus);
+        }
+        if (status != null && !status.isBlank() && !"ALL".equals(status)) {
+            query.eq(EduOrder::getStatus, status);
+        }
+        if (studentId != null) {
+            query.eq(EduOrder::getStudentId, studentId);
+        }
+        LocalDate start = parseDate(from, LocalDate.now().withDayOfMonth(1));
+        LocalDate end = parseDate(to, LocalDate.now());
+        query.ge(EduOrder::getCreatedAt, start.atStartOfDay())
+                .le(EduOrder::getCreatedAt, end.atTime(23, 59, 59));
+        List<Long> visible = scopeService.businessVisibleStudentIds();
+        if (visible != null) {
+            if (visible.isEmpty()) {
+                return csv("orders", List.of(List.of("订单号"), List.of("无数据")));
+            }
+            query.in(EduOrder::getStudentId, visible);
+        }
+        List<EduOrder> orders = orderMapper.selectList(query
+                .orderByDesc(EduOrder::getCreatedAt).orderByDesc(EduOrder::getId).last("limit 5000"));
+        Map<Long, Student> students = studentMapper.selectList(new LambdaQueryWrapper<Student>()
+                        .eq(Student::getOrgId, UserContext.orgId())).stream()
+                .collect(Collectors.toMap(Student::getId, Function.identity()));
+        Map<Long, BigDecimal> refundedByOrder = new HashMap<>();
+        if (!orders.isEmpty()) {
+            for (EduRefund refund : refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+                    .eq(EduRefund::getOrgId, UserContext.orgId())
+                    .eq(EduRefund::getStatus, "DONE")
+                    .in(EduRefund::getOrderId, orders.stream().map(EduOrder::getId).toList()))) {
+                refundedByOrder.merge(refund.getOrderId(), nzMoney(refund.getAmount()), BigDecimal::add);
+            }
+        }
+        boolean hideMoney = scopeService.isSales();
+        List<List<String>> rows = new ArrayList<>();
+        rows.add(List.of("订单号", "学员", "课程", "类型", "课时", "原价", "优惠", "应收", "实收", "已退", "状态", "收款方式", "下单时间"));
+        for (EduOrder order : orders) {
+            Student student = students.get(order.getStudentId());
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, refundedByOrder.get(order.getId()));
+            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
+            rows.add(List.of(
+                    nvl(order.getOrderNo()), student == null ? "学员" : student.getName(),
+                    nvl(order.getCourseName()), nvl(order.getType()), String.valueOf(nz(order.getLessons())),
+                    hideMoney ? "" : moneyText(order.getAmount()),
+                    hideMoney ? "" : moneyText(order.getDiscount()),
+                    hideMoney ? "" : moneyText(net),
+                    hideMoney ? "" : moneyText(RevenueMath.receivedOf(order, refundedByOrder.get(order.getId()))),
+                    hideMoney ? "" : moneyText(orderRefunded),
+                    nvl(order.getStatus()), hideMoney ? "" : nvl(order.getPayMethod()),
+                    order.getCreatedAt() == null ? "" : order.getCreatedAt().toString().replace('T', ' ')));
+        }
+        return csv("orders", rows);
+    }
+
+    /** 最小 CSV 输出：UTF-8 BOM + 逗号转义，Excel 可直接打开 */
+    private org.springframework.http.ResponseEntity<byte[]> csv(String name, List<List<String>> rows) {
+        StringBuilder builder = new StringBuilder("\uFEFF");
+        for (List<String> row : rows) {
+            for (int i = 0; i < row.size(); i++) {
+                if (i > 0) {
+                    builder.append(',');
+                }
+                builder.append(csvCell(row.get(i)));
+            }
+            builder.append("\r\n");
+        }
+        String fileName = name + "-" + LocalDate.now() + ".csv";
+        return org.springframework.http.ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + fileName + "\"")
+                .contentType(org.springframework.http.MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(builder.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private String csvCell(String value) {
+        String text = value == null ? "" : value;
+        if (text.contains(",") || text.contains("\"") || text.contains("\n")) {
+            return "\"" + text.replace("\"", "\"\"") + "\"";
+        }
+        return text;
+    }
+
+    private String moneyText(BigDecimal value) {
+        return nzMoney(value).setScale(2, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private String nvl(String value) {
+        return value == null ? "" : value;
+    }
+
+    private Map<String, Object> emptyOrderView() {        Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("count", 0);
         summary.put("grossAmount", BigDecimal.ZERO);
         summary.put("discount", BigDecimal.ZERO);
@@ -299,18 +430,23 @@ public class AcademicController {
      * 老师与招生顾问只能查看自己范围内的收费数据
      */
     private void requireFinanceRight(String action) {
+        // DENY 模式下动作矩阵放行即通过（矩阵是唯一事实源）；LOG 模式保持旧角色判断
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (scopeService.isTeacher() || scopeService.isSales() || scopeService.isParent()) {
-            throw new BizException(403, "仅校长或平台管理员可" + action);
+            throw actionPermissionService.legacyDenied(action);
         }
     }
 
     public record OrderRequest(Long studentId, Long courseId, String type, Integer lessons,
                                BigDecimal amount, BigDecimal discount, BigDecimal paid,
                                String payMethod, String remark, Boolean addLessons, Long promotionId,
-                               String pricingMode) {
+                               String pricingMode, BigDecimal standardUnitPrice, String reason) {
     }
 
     @Transactional
+    @RequireAction("order.create")
     @PostMapping("/orders")
     public Result<Map<String, Object>> createOrder(@RequestBody OrderRequest request) {
         requireFinanceRight("开收费单");
@@ -323,6 +459,11 @@ public class AcademicController {
             throw new BizException("应收金额不能为负");
         }
         BigDecimal discount = nzMoney(request.discount());
+        // 手工优惠属于高风险动作：需单独的动作权限与原因，避免开单接口成为绕过口子
+        if (discount.compareTo(BigDecimal.ZERO) > 0) {
+            actionPermissionService.enforce("order.discount", request.reason(), "ORDER", null,
+                    "开单手工优惠 " + discount + " 元");
+        }
         BigDecimal net = amount.subtract(discount);
         BigDecimal paid = nzMoney(request.paid());
         String type = request.type() == null || request.type().isBlank() ? "ENROLL" : request.type();
@@ -338,30 +479,81 @@ public class AcademicController {
         }
         // 0 元单必须明确是赠课、全额减免还是待定价；待定价冻结课时、不计应收
         String pricingMode = request.pricingMode() == null ? "" : request.pricingMode().trim().toUpperCase();
+        if ("DISCOUNT".equals(pricingMode)) {
+            // 兼容前端「全额减免」历史取值，统一落 WAIVER
+            pricingMode = "WAIVER";
+        }
         if (pricingMode.isEmpty()) {
             pricingMode = net.compareTo(BigDecimal.ZERO) <= 0 && lessons > 0 ? "" : "NORMAL";
         }
         if (net.compareTo(BigDecimal.ZERO) <= 0 && lessons > 0
-                && !List.of("GIFT", "DISCOUNT", "PENDING_PRICING").contains(pricingMode)) {
-            throw new BizException(400, "0 元订单请选择赠课（GIFT）、全额减免（DISCOUNT）或待定价（PENDING_PRICING）");
+                && !List.of("GIFT", "WAIVER", "PENDING_PRICING").contains(pricingMode)) {
+            throw new BizException(400, "0 元订单请选择赠课（GIFT）、全额减免（WAIVER）或待定价（PENDING_PRICING）");
         }
         boolean pendingPricing = "PENDING_PRICING".equals(pricingMode);
+        boolean giftOrder = "GIFT".equals(pricingMode);
+        boolean waiverOrder = "WAIVER".equals(pricingMode);
 
         EduOrder order = enrollmentService.createOrder(new EnrollmentService.OrderDraft(
                 student.getId(), request.courseId(), null, type,
                 // 待定价单先按 0 课时开单，课时不进入学员账户，确认价格或取消时再处理
                 pendingPricing ? 0 : lessons, amount, discount, paid,
                 request.payMethod(), request.remark(), UserContext.userId(), request.promotionId()),
-                pendingPricing ? false : addLessons);
+                !pendingPricing && !giftOrder && addLessons);
         if (pendingPricing) {
             order.setLessons(lessons);
-            // 待定价不等于已结清：保持待收款状态，家长端才允许自助取消
-            order.setStatus("UNPAID");
+            // 待定价不等于已结清：状态必须是 PENDING_PRICING，补录后才移出待补录列表
+            order.setStatus("PENDING_PRICING");
+            order.setPricingMode("PENDING_PRICING");
+        } else if (giftOrder) {
+            // 赠课先挂待审批，审批通过后才发课时；开单时就要把标准价落库，台账成本不能为 0
+            order.setStatus("PENDING_GIFT");
+            order.setPricingMode("GIFT");
+            order.setStandardUnitPrice(resolveGiftUnitPrice(request.standardUnitPrice(), order.getCourseId()));
+        } else if (waiverOrder) {
+            // 全额减免：保留原价与减免额，直接结清并发课时
+            order.setStatus("PAID");
+            order.setPricingMode("WAIVER");
+        } else {
+            order.setPricingMode(pricingMode.isEmpty() ? "NORMAL" : pricingMode);
         }
-        order.setPricingMode(pricingMode.isEmpty() ? "NORMAL" : pricingMode);
         orderMapper.updateById(order);
+        if (pendingPricing && lessons > 0) {
+            enrollmentService.createPackageForOrder(order, student, lessons, "PENDING");
+        } else if (giftOrder && lessons > 0) {
+            // createOrder 在净额 0 时已建冻结占位包，这里只需保证存在
+            Long pendingPackages = packageMapper.selectCount(new LambdaQueryWrapper<HourPackage>()
+                    .eq(HourPackage::getOrderId, order.getId())
+                    .eq(HourPackage::getStatus, "PENDING"));
+            if (pendingPackages == null || pendingPackages == 0) {
+                enrollmentService.createPackageForOrder(order, student, lessons, "PENDING");
+            }
+            zeroOrderService.ensureGiftTodo(order);
+        } else if (waiverOrder && lessons > 0) {
+            // 减免单需要立即发课时：先移除冻结占位包，再按正常发课时
+            packageMapper.delete(new LambdaQueryWrapper<HourPackage>()
+                    .eq(HourPackage::getOrderId, order.getId())
+                    .eq(HourPackage::getStatus, "PENDING"));
+            enrollmentService.grantHours(order, student, lessons);
+        }
         return Result.ok(Map.of("id", order.getId(), "orderNo", order.getOrderNo(),
-                "discount", nzMoney(order.getDiscount()), "pricingMode", order.getPricingMode()));
+                "discount", nzMoney(order.getDiscount()), "pricingMode", order.getPricingMode(),
+                "status", order.getStatus()));
+    }
+
+    /**
+     * 赠课标准价：优先人工填写，其次取课程标准价；都取不到直接拒绝开单，避免成本为 0
+     */
+    private BigDecimal resolveGiftUnitPrice(BigDecimal explicit, Long courseId) {
+        if (explicit != null && explicit.compareTo(BigDecimal.ZERO) > 0) {
+            return explicit.setScale(2, RoundingMode.HALF_UP);
+        }
+        Course course = courseId == null ? null : courseMapper.selectById(courseId);
+        if (course != null && course.getUnitPrice() != null
+                && course.getUnitPrice().compareTo(BigDecimal.ZERO) > 0) {
+            return course.getUnitPrice().setScale(2, RoundingMode.HALF_UP);
+        }
+        throw new BizException(400, "赠课需填写标准课时单价（课程标准价未配置时必填）");
     }
 
     /**
@@ -450,6 +642,8 @@ public class AcademicController {
         paymentMapper.insert(payment);
         if ("PAID".equals(order.getStatus())) {
             activateOrderIfPaid(order);
+            // 商城班期订单：线下收款确认同样触发 座位 SOLD + 自动生成合同
+            shopSeatService.onOrderPaid(order);
         }
         return Result.ok(Map.of("id", order.getId(), "paid", order.getPaid(), "status", order.getStatus()));
     }
@@ -459,7 +653,8 @@ public class AcademicController {
     }
 
     public record RefundReviewRequest(String status, String refundMethod, String refundNo,
-                                      BigDecimal amount, Integer refundLessons, String reviewRemark) {
+                                      BigDecimal amount, Integer refundLessons, String reviewRemark,
+                                      String reason) {
     }
 
     /**
@@ -476,6 +671,7 @@ public class AcademicController {
      * 提交退费申请：不再一步退费，必须经审批后由财务登记退款流水
      */
     @Transactional
+    @RequireAction("refund.apply")
     @PostMapping("/orders/{id}/refund")
     public Result<Map<String, Object>> applyRefund(@PathVariable Long id, @RequestBody RefundApplyRequest request) {
         requireFinanceRight("提交退费申请");
@@ -490,19 +686,32 @@ public class AcademicController {
         if (exists > 0) {
             throw new BizException("该订单已有待审批的退费申请");
         }
+        long pendingRevoke = giftRevokeMapper.selectCount(new LambdaQueryWrapper<com.qiming.ai.entity.EduGiftRevoke>()
+                .eq(com.qiming.ai.entity.EduGiftRevoke::getOrgId, UserContext.orgId())
+                .eq(com.qiming.ai.entity.EduGiftRevoke::getOrderId, order.getId())
+                .eq(com.qiming.ai.entity.EduGiftRevoke::getStatus, "PENDING"));
+        if (pendingRevoke > 0) {
+            throw new BizException(409, "该订单已有待审批的退费/撤销");
+        }
         Map<String, Object> quote = enrollmentService.refundQuote(order);
         BigDecimal paid = nzMoney(order.getPaid());
         BigDecimal amount = request.amount() == null
                 ? (BigDecimal) quote.get("suggestedAmount") : nzMoney(request.amount());
-        if (amount.compareTo(BigDecimal.ZERO) < 0) {
-            throw new BizException("退款金额不能为负");
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException(400, "退款金额必须大于 0");
         }
         if (amount.compareTo(paid) > 0) {
             throw new BizException("退款金额不能超过实收金额 " + paid + " 元");
         }
         int lessons = request.refundLessons() == null
                 ? ((Number) quote.get("remainingLessons")).intValue()
-                : Math.max(0, request.refundLessons());
+                : request.refundLessons();
+        if (lessons < 0) {
+            throw new BizException(400, "退费课时不能为负");
+        }
+        if (lessons == 0 && (request.reason() == null || request.reason().isBlank())) {
+            throw new BizException(400, "纯金额退费必须填写退款原因");
+        }
 
         EduRefund refund = new EduRefund();
         refund.setOrgId(UserContext.orgId());
@@ -519,6 +728,12 @@ public class AcademicController {
         refund.setRefundNo(request.refundNo());
         refund.setApplicantId(UserContext.userId());
         refund.setCreatedAt(LocalDateTime.now());
+        // 归属期：业务归属月 = 订单创建月；该月已月结则申请单先按调整期标记，审批时再最终确认
+        com.qiming.ai.service.MonthCloseService.RefundAttribution attribution =
+                monthCloseService.resolveRefundAttribution(order);
+        refund.setSourceMonth(attribution.sourceMonth());
+        refund.setEntryMonth(attribution.entryMonth());
+        refund.setIsAdjustment(attribution.adjustment() ? 1 : 0);
         refundMapper.insert(refund);
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -535,19 +750,27 @@ public class AcademicController {
      * 与家长端自助取消共用同一套逻辑（EnrollmentService.cancelUnpaidOrder）。
      */
     @Transactional
+    @RequireAction("order.cancel")
     @PostMapping("/orders/{id}/cancel")
-    public Result<Map<String, Object>> cancelOrder(@PathVariable Long id) {
+    public Result<Map<String, Object>> cancelOrder(@PathVariable Long id,
+                                                   @RequestParam(required = false) String reason) {
         requireManager("取消订单");
         EduOrder order = requireOrderForUpdate(id);
-        return Result.ok(enrollmentService.cancelUnpaidOrder(order, UserContext.userId()));
+        Map<String, Object> result = enrollmentService.cancelUnpaidOrder(order, UserContext.userId());
+        // 商城班期订单：取消后立即释放锁定的座位，余位马上回到商城
+        int released = shopSeatService.releaseByOrder(order.getId(), "后台取消未支付订单");
+        result.put("releasedSeats", released);
+        return Result.ok(result);
     }
 
     /**
      * 退费审批：通过时登记退款方式与流水号，并扣回课时；驳回则订单保持原状
      */
     @Transactional
+    @RequireAction("refund.approve")
     @PutMapping("/refunds/{id}/review")
     public Result<Map<String, Object>> reviewRefund(@PathVariable Long id, @RequestBody RefundReviewRequest request) {
+        actionPermissionService.requireBodyReason("refund.approve", request.reason());
         requireManager("退费审批");
         String status = request.status() == null ? "" : request.status();
         if (!List.of("DONE", "REJECTED").contains(status)) {
@@ -555,6 +778,21 @@ public class AcademicController {
         }
         return Result.ok(approvalCenterService.reviewRefund(id, status, request.refundMethod(),
                 request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark()));
+    }
+
+    public record RefundBackfillRequest(String refundMethod, String refundNo) {
+    }
+
+    /**
+     * 退费台账回填：历史已完成但退款方式 / 凭证号缺失的退费单，
+     * 补齐后才能参与日结，回填动作走审批中心服务统一校验。
+     */
+    @RequireAction("refund.backfill")
+    @PutMapping("/refunds/{id}/backfill")
+    public Result<Map<String, Object>> backfillRefund(@PathVariable Long id,
+                                                      @RequestBody RefundBackfillRequest request) {
+        requireManager("回填退费信息");
+        return Result.ok(approvalCenterService.backfillRefund(id, request.refundMethod(), request.refundNo()));
     }
 
     /**
@@ -602,13 +840,26 @@ public class AcademicController {
 
         BigDecimal doneAmount = BigDecimal.ZERO;
         BigDecimal pendingAmount = BigDecimal.ZERO;
+        // 已退款但缺退款方式 / 凭证号的金额单列「待回填」，未回填前不允许进入日结
+        BigDecimal pendingBackfillAmount = BigDecimal.ZERO;
+        int pendingBackfillCount = 0;
         Map<String, BigDecimal> byMethod = new LinkedHashMap<>();
         int doneCount = 0;
         List<Map<String, Object>> items = new ArrayList<>();
         for (EduRefund r : records) {
+            boolean backfillPending = "DONE".equals(r.getStatus()) && (
+                    r.getRefundMethod() == null || r.getRefundMethod().isBlank()
+                            || "-".equals(r.getRefundMethod().trim())
+                            || (!"CASH".equalsIgnoreCase(r.getRefundMethod())
+                            && (r.getRefundNo() == null || r.getRefundNo().isBlank()
+                            || "-".equals(r.getRefundNo().trim()))));
             if ("DONE".equals(r.getStatus())) {
                 doneCount++;
                 doneAmount = doneAmount.add(nzMoney(r.getAmount()));
+                if (backfillPending) {
+                    pendingBackfillCount++;
+                    pendingBackfillAmount = pendingBackfillAmount.add(nzMoney(r.getAmount()));
+                }
                 String method = r.getRefundMethod() == null || r.getRefundMethod().isBlank()
                         ? "未登记" : r.getRefundMethod();
                 byMethod.merge(method, nzMoney(r.getAmount()), BigDecimal::add);
@@ -629,6 +880,7 @@ public class AcademicController {
             item.put("status", r.getStatus());
             item.put("refundMethod", r.getRefundMethod());
             item.put("refundNo", r.getRefundNo());
+            item.put("backfillPending", backfillPending);
             item.put("applicantName", users.getOrDefault(r.getApplicantId(), ""));
             item.put("reviewerName", r.getReviewerId() == null ? "" : users.getOrDefault(r.getReviewerId(), ""));
             item.put("reviewRemark", r.getReviewRemark());
@@ -641,6 +893,10 @@ public class AcademicController {
         summary.put("doneCount", doneCount);
         summary.put("doneAmount", doneAmount.setScale(2, RoundingMode.HALF_UP));
         summary.put("pendingAmount", pendingAmount.setScale(2, RoundingMode.HALF_UP));
+        summary.put("pendingBackfillCount", pendingBackfillCount);
+        summary.put("pendingBackfillAmount", pendingBackfillAmount.setScale(2, RoundingMode.HALF_UP));
+        // 有待回填的退费流水时禁止日结，前端据此禁用日结 / 导出按钮
+        summary.put("settleable", pendingBackfillCount == 0);
         summary.put("byMethod", byMethod);
         int fromIndex = (int) Math.min((long) (page - 1) * size, items.size());
         int toIndex = (int) Math.min(fromIndex + size, items.size());
@@ -804,7 +1060,7 @@ public class AcademicController {
 
     // ==================== 收费单补录 ====================
 
-    public record OrderEditRequest(Long courseId, Integer lessons, BigDecimal amount, BigDecimal discount) {
+    public record OrderEditRequest(Long courseId, Integer lessons, BigDecimal amount, BigDecimal discount, String reason) {
     }
 
     /**
@@ -813,8 +1069,14 @@ public class AcademicController {
     @Transactional
     @PutMapping("/orders/{id}")
     public Result<Map<String, Object>> editOrder(@PathVariable Long id, @RequestBody OrderEditRequest request) {
-        requireFinanceRight("补录或修改收费单");
         EduOrder order = requireOrder(id);
+        // 同一个接口承担「待定价补录」与「改金额 / 改课时」两种动作：按订单当前状态分派，权限与原因各自独立
+        boolean backfill = "PENDING_PRICING".equals(order.getStatus());
+        actionPermissionService.enforce(backfill ? "order.backfill" : "order.editAmount",
+                request.reason(), "ORDER", id, backfill ? "待定价补录" : "修改订单金额 / 课时");
+        requireFinanceRight("补录或修改收费单");
+        // 月结后锁定月的订单禁止补录 / 改金额 / 改课时，避免历史月报表被回改
+        monthCloseService.assertOrderEditable(order);
         if (List.of("REFUNDED", "CANCELLED").contains(order.getStatus())) {
             throw new BizException("已退费或已取消的订单不能修改");
         }
@@ -833,18 +1095,28 @@ public class AcademicController {
         }
         BigDecimal amount = request.amount() == null ? nzMoney(order.getAmount()) : nzMoney(request.amount());
         BigDecimal discount = request.discount() == null ? nzMoney(order.getDiscount()) : nzMoney(request.discount());
+        // 优惠金额改动单独走「超阈值优惠」动作，避免只靠改金额动作绕过优惠审批
+        if (discount.compareTo(nzMoney(order.getDiscount())) != 0) {
+            actionPermissionService.enforce("order.discount", request.reason(), "ORDER", id,
+                    "优惠调整 " + nzMoney(order.getDiscount()) + " → " + discount);
+        }
         // 用过优惠方案的订单不允许手工改优惠金额，否则订单与优惠使用记录的口径会对不上
         if (discount.compareTo(nzMoney(order.getDiscount())) != 0
                 && promotionService.hasApply(UserContext.orgId(), order.getId())) {
             throw new BizException("该订单已使用优惠方案，优惠金额不能手工修改，如需调整请退费后重新开单");
         }
         BigDecimal net = amount.subtract(discount);
+        BigDecimal oldNet = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
+        boolean wasPriced = oldNet.compareTo(BigDecimal.ZERO) > 0 || nzMoney(order.getPaid()).compareTo(BigDecimal.ZERO) > 0;
+        // 已定价订单改回 0 元必须走赠课审批，先给出明确指引，不能只报「应收小于已收」
+        if (net.compareTo(BigDecimal.ZERO) <= 0 && wasPriced) {
+            throw new BizException("已定价订单不能直接改回 0 元，请走「变更为赠课」审批");
+        }
         if (net.compareTo(nzMoney(order.getPaid())) < 0) {
             throw new BizException("应收金额不能小于已收金额");
         }
-        order.setAmount(amount);
-        order.setDiscount(discount);
-        order.setLessons(lessons);
+        Long oldCourseId = order.getCourseId();
+        int oldLessons = nz(order.getLessons());
         if (request.courseId() != null) {
             Course course = courseMapper.selectById(request.courseId());
             if (course != null && Objects.equals(course.getOrgId(), UserContext.orgId())) {
@@ -852,38 +1124,201 @@ public class AcademicController {
                 order.setCourseName(course.getName());
             }
         }
+        order.setAmount(amount);
+        order.setDiscount(discount);
+        order.setLessons(lessons);
+        Student orderStudent = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
+        if (net.compareTo(BigDecimal.ZERO) <= 0) {
+            // 已定价 / 已收款 / 已发课时的订单改回 0 元，必须走「变更为赠课」审批留痕
+            if (wasPriced || granted) {
+                throw new BizException("已定价订单不能直接改回 0 元，请走「变更为赠课」审批");
+            }
+            if (amount.compareTo(BigDecimal.ZERO) > 0 && discount.compareTo(amount) == 0) {
+                // 原价 + 等额减免：保留原价与减免额，课时正常发放
+                order.setPricingMode("WAIVER");
+                order.setStatus("PAID");
+                order.setPricingNote("补录时转为全额减免");
+                orderMapper.updateById(order);
+                if (!granted && lessons > 0 && orderStudent != null) {
+                    HourPackage placeholder = packages.stream()
+                            .filter(p -> "PENDING".equals(p.getStatus())).findFirst().orElse(null);
+                    if (placeholder != null) {
+                        packageMapper.deleteById(placeholder.getId());
+                    }
+                    enrollmentService.grantHours(order, orderStudent, lessons);
+                }
+                todoService.closePendingByRef(UserContext.orgId(),
+                        EnrollmentService.AMOUNT_PENDING_TYPE, "STUDENT", order.getStudentId(), UserContext.userId());
+                return Result.ok(Map.of("id", order.getId(), "status", order.getStatus(),
+                        "netAmount", net, "lessons", lessons));
+            }
+            // 仍未定价：保持待补录，课时继续冻结，补录确认后才移出待补录列表
+            order.setPricingMode("PENDING_PRICING");
+            order.setStatus("PENDING_PRICING");
+            orderMapper.updateById(order);
+            HourPackage pending = packages.stream().filter(p -> "PENDING".equals(p.getStatus()))
+                    .findFirst().orElse(null);
+            if (pending != null) {
+                pending.setTotalHours(lessons);
+                pending.setCourseId(order.getCourseId());
+                pending.setName((order.getCourseName() == null || order.getCourseName().isBlank()
+                        ? "报名课包" : order.getCourseName() + " 课包") + " " + lessons + " 课时");
+                packageMapper.updateById(pending);
+            } else if (!granted && lessons > 0 && orderStudent != null) {
+                enrollmentService.createPackageForOrder(order, orderStudent, lessons, "PENDING");
+            }
+            return Result.ok(Map.of("id", order.getId(), "status", order.getStatus(),
+                    "netAmount", net, "lessons", lessons));
+        }
+        // 正常定价：转 UNPAID / PARTIAL / PAID，并按已收金额决定是否发课时
+        order.setPricingMode("NORMAL");
         order.setStatus(orderStatus(order));
+        order.setPricingNote("补录确认定价");
         orderMapper.updateById(order);
-
         HourPackage pending = packages.stream().filter(p -> "PENDING".equals(p.getStatus()))
                 .findFirst().orElse(null);
-        Student orderStudent = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
-        if (!granted && lessons > 0 && net.compareTo(BigDecimal.ZERO) <= 0 && orderStudent != null) {
-            // 0 元单补录后视为已结清，直接发课时；先清掉旧的待激活课包，避免重复
-            if (pending != null) {
-                packageMapper.deleteById(pending.getId());
-            }
-            enrollmentService.grantHours(order, orderStudent, lessons);
-            granted = true;
-        } else if (pending != null) {
+        if (!granted && lessons > 0 && pending != null) {
             pending.setTotalHours(lessons);
             pending.setCourseId(order.getCourseId());
             pending.setName((order.getCourseName() == null || order.getCourseName().isBlank()
                     ? "报名课包" : order.getCourseName() + " 课包") + " " + lessons + " 课时");
             packageMapper.updateById(pending);
-        } else if (!granted && lessons > 0 && amount.compareTo(BigDecimal.ZERO) > 0) {
-            // 正价单补录金额后补建待激活课包：后续登记收款时才能按订单课时发放
-            if (orderStudent != null) {
-                enrollmentService.createPackageForOrder(order, orderStudent, lessons, "PENDING");
+        } else if (!granted && lessons > 0 && orderStudent != null) {
+            enrollmentService.createPackageForOrder(order, orderStudent, lessons, "PENDING");
+        }
+        if (nzMoney(order.getPaid()).compareTo(BigDecimal.ZERO) > 0) {
+            enrollmentService.activateOrderIfPaid(order);
+        }
+        // 改课包 / 改课时属于合同变更：主合同不动，生成补充协议留痕
+        if ((request.courseId() != null && !Objects.equals(oldCourseId, order.getCourseId()))
+                || lessons != oldLessons) {
+            try {
+                contractService.createSupplement(order.getId(), "改课包 / 课时调整："
+                        + oldLessons + " 课时 → " + lessons + " 课时", "PACKAGE_CHANGE");
+            } catch (Exception e) {
+                // 补充协议失败不阻断补录主流程
+                org.slf4j.LoggerFactory.getLogger(AcademicController.class)
+                        .warn("supplement contract skipped: {}", e.getMessage());
             }
         }
         // 金额已补录：待补录金额待办关闭，欠费跟进交给收费单列表
-        if (amount.compareTo(BigDecimal.ZERO) > 0 && order.getStudentId() != null) {
+        if (order.getStudentId() != null) {
             todoService.closePendingByRef(UserContext.orgId(),
                     EnrollmentService.AMOUNT_PENDING_TYPE, "STUDENT", order.getStudentId(), UserContext.userId());
         }
         return Result.ok(Map.of("id", order.getId(), "status", order.getStatus(),
                 "netAmount", net, "lessons", lessons));
+    }
+
+    // ==================== 0 元单三分类 ====================
+
+    /**
+     * 赠送台账：赠课审批通过后按标准价记成本，供财务核算赠课成本
+     */
+    @GetMapping("/gift-ledger")
+    public Result<Map<String, Object>> giftLedger() {
+        requireManager("查看赠送台账");
+        List<com.qiming.ai.entity.EduGiftLedger> rows = giftLedgerMapper.selectList(
+                new LambdaQueryWrapper<com.qiming.ai.entity.EduGiftLedger>()
+                        .eq(com.qiming.ai.entity.EduGiftLedger::getOrgId, UserContext.orgId())
+                        .orderByDesc(com.qiming.ai.entity.EduGiftLedger::getId));
+        Map<Long, String> studentNames = new LinkedHashMap<>();
+        if (!rows.isEmpty()) {
+            studentMapper.selectBatchIds(rows.stream()
+                            .map(com.qiming.ai.entity.EduGiftLedger::getStudentId)
+                            .filter(Objects::nonNull).distinct().toList())
+                    .forEach(s -> studentNames.put(s.getId(), s.getName()));
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        BigDecimal totalCost = BigDecimal.ZERO;
+        BigDecimal totalRevokedCost = BigDecimal.ZERO;
+        int totalLessons = 0;
+        int totalRevokedLessons = 0;
+        for (com.qiming.ai.entity.EduGiftLedger row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", row.getId());
+            item.put("orderId", row.getOrderId());
+            item.put("studentId", row.getStudentId());
+            item.put("studentName", studentNames.getOrDefault(row.getStudentId(), ""));
+            item.put("lessons", row.getLessons());
+            item.put("standardUnitPrice", row.getStandardUnitPrice());
+            item.put("costAmount", row.getCostAmount());
+            // 撤销只做冲销累加，原发放行永久保留：净成本 = 原赠 − 已撤销
+            int revokedLessons = row.getRevokedLessons() == null ? 0 : row.getRevokedLessons();
+            BigDecimal revokedCost = nzMoney(row.getRevokedCost());
+            item.put("revokedLessons", revokedLessons);
+            item.put("revokedCost", revokedCost);
+            item.put("netLessons", (row.getLessons() == null ? 0 : row.getLessons()) - revokedLessons);
+            item.put("netCost", nzMoney(row.getCostAmount()).subtract(revokedCost));
+            item.put("revokedAt", row.getRevokedAt());
+            item.put("revokeReason", row.getRevokeReason());
+            item.put("approvedBy", row.getApprovedBy());
+            String approvedName = "";
+            if (Long.valueOf(0).equals(row.getApprovedBy())) {
+                approvedName = "系统迁移";
+            } else if (row.getApprovedBy() != null) {
+                SysUser approvedUser = userMapper.selectById(row.getApprovedBy());
+                approvedName = approvedUser == null ? "" : approvedUser.getName();
+            }
+            item.put("approvedByName", approvedName);
+            item.put("remark", row.getRemark());
+            item.put("createdAt", row.getCreatedAt());
+            items.add(item);
+            totalCost = totalCost.add(nzMoney(row.getCostAmount()));
+            totalRevokedCost = totalRevokedCost.add(nzMoney(row.getRevokedCost()));
+            totalLessons += row.getLessons() == null ? 0 : row.getLessons();
+            totalRevokedLessons += row.getRevokedLessons() == null ? 0 : row.getRevokedLessons();
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("count", items.size());
+        summary.put("lessons", totalLessons);
+        summary.put("totalCost", totalCost.setScale(2, RoundingMode.HALF_UP));
+        summary.put("revokedLessons", totalRevokedLessons);
+        summary.put("revokedCost", totalRevokedCost.setScale(2, RoundingMode.HALF_UP));
+        summary.put("originalCost", totalCost.setScale(2, RoundingMode.HALF_UP));
+        summary.put("netCost", totalCost.subtract(totalRevokedCost).setScale(2, RoundingMode.HALF_UP));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("summary", summary);
+        result.put("items", items);
+        return Result.ok(result);
+    }
+
+    public record GiftApplyRequest(BigDecimal standardUnitPrice, String remark) {
+    }
+
+    public record GiftReviewRequest(Boolean approved, String remark, String reason) {
+    }
+
+    public record WaiveRequest(BigDecimal amount, String remark) {
+    }
+
+    /** 变更为赠课：进入审批，通过后才发课时 */
+    @RequireAction("gift.apply")
+    @PostMapping("/orders/{id}/gift-apply")
+    public Result<Map<String, Object>> applyGift(@PathVariable Long id, @RequestBody(required = false) GiftApplyRequest request) {
+        requireFinanceRight("申请赠课");
+        GiftApplyRequest req = request == null ? new GiftApplyRequest(null, null) : request;
+        return Result.ok(zeroOrderService.applyGift(id, req.standardUnitPrice(), req.remark()));
+    }
+
+    /** 赠课审批：校长 / 财务通过或驳回 */
+    @RequireAction("gift.approve")
+    @PostMapping("/orders/{id}/gift-review")
+    public Result<Map<String, Object>> reviewGift(@PathVariable Long id, @RequestBody GiftReviewRequest request) {
+        if (request == null || request.approved() == null) {
+            throw new BizException("请选择通过或驳回");
+        }
+        actionPermissionService.requireBodyReason("gift.approve", request.reason());
+        requireManager("赠课审批");
+        return Result.ok(zeroOrderService.reviewGift(id, request.approved(), request.remark()));
+    }
+
+    /** 转为全额减免：保留原价与减免额，课时正常发放 */
+    @PostMapping("/orders/{id}/waive")
+    public Result<Map<String, Object>> waiveOrder(@PathVariable Long id, @RequestBody(required = false) WaiveRequest request) {
+        requireFinanceRight("转减免");
+        WaiveRequest req = request == null ? new WaiveRequest(null, null) : request;
+        return Result.ok(zeroOrderService.waive(id, req.amount(), req.remark()));
     }
 
     // ==================== 请假申请 ====================
@@ -1444,13 +1879,25 @@ public class AcademicController {
 
     @GetMapping("/reports/academic")
     public Result<Map<String, Object>> academicReport(@RequestParam(required = false) String from,
-                                                      @RequestParam(required = false) String to) {
-        requireManager("查看教务报表");
+                                                      @RequestParam(required = false) String to,
+                                                      @RequestParam(required = false) String entryMode) {
+        scopeService.requireReportView();
         LocalDate start = parseDate(from, LocalDate.now().withDayOfMonth(1));
         LocalDate end = parseDate(to, LocalDate.now());
-        // 教务报表与列表同口径：切到某个校区只看该校区数据
-        Long campus = scopeService.campusFilter();
-        List<Long> scopedStudents = scopeService.visibleStudentIds();
+        String mode = entryMode == null || entryMode.isBlank() ? "PERIOD" : entryMode.trim().toUpperCase();
+        if (!List.of("PERIOD", "ADJUSTMENT").contains(mode)) {
+            throw new BizException(400, "entryMode 只支持 PERIOD / ADJUSTMENT");
+        }
+        // 教务报表与页面、导出同口径：无「跨校区看数」只看本校区，销售等本人角色按本人学员收窄
+        Long campus = scopeService.reportCampusFilter(null);
+        List<Long> scopedStudents = scopeService.reportVisibleStudentIds();
+        String fromMonth = java.time.YearMonth.from(start).toString();
+        String toMonth = java.time.YearMonth.from(end).toString();
+        // 锁定月报表读快照，未锁月实时计算；调整期单独一列，不混进本期业务净营收
+        Map<String, EduMonthClose> lockedMonths = new LinkedHashMap<>();
+        for (EduMonthClose close : monthCloseService.lockedBetween(fromMonth, toMonth)) {
+            lockedMonths.put(close.getMonth(), close);
+        }
 
         List<EduOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<EduOrder>()
                 .eq(EduOrder::getOrgId, UserContext.orgId())
@@ -1459,38 +1906,99 @@ public class AcademicController {
                 .le(EduOrder::getCreatedAt, end.atTime(23, 59, 59)));
         BigDecimal receivable = BigDecimal.ZERO;
         BigDecimal received = BigDecimal.ZERO;
+        BigDecimal grossReceived = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         // 优惠口径：原价（应收 + 优惠）= 优惠 + 应收，报表按「应收 / 实收 / 优惠」三分展示
         BigDecimal discountTotal = BigDecimal.ZERO;
         int promotionOrderCount = 0;
-        List<Long> orderIds = orders.stream().map(EduOrder::getId).toList();
-        List<EduRefund> doneRefunds = orderIds.isEmpty() ? List.of()
-                : refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+        // 退费按归属期归集：正常单看 entry_month（=业务归属月），调整单单独列示
+        List<EduRefund> attributedRefunds = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
                 .eq(EduRefund::getOrgId, UserContext.orgId())
                 .eq(EduRefund::getStatus, "DONE")
-                .in(EduRefund::getOrderId, orderIds));
-        BigDecimal refunded = doneRefunds.stream()
-                .map(r -> nzMoney(r.getAmount()))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        Set<Long> refundedOrderIds = doneRefunds.stream().map(EduRefund::getOrderId).collect(Collectors.toSet());
+                .ge(EduRefund::getEntryMonth, fromMonth)
+                .le(EduRefund::getEntryMonth, toMonth));
+        Map<Long, BigDecimal> normalRefundByOrder = new HashMap<>();
+        Map<String, BigDecimal> adjustmentBySource = new LinkedHashMap<>();
+        BigDecimal adjustmentRefundTotal = BigDecimal.ZERO;
+        List<Map<String, Object>> adjustmentItems = new ArrayList<>();
+        for (EduRefund refund : attributedRefunds) {
+            boolean adjustment = refund.getIsAdjustment() != null && refund.getIsAdjustment() == 1;
+            if (adjustment) {
+                String source = refund.getSourceMonth() == null ? "" : refund.getSourceMonth();
+                adjustmentBySource.merge(source, nzMoney(refund.getAmount()), BigDecimal::add);
+                adjustmentRefundTotal = adjustmentRefundTotal.add(nzMoney(refund.getAmount()));
+                // 两种模式都返回逐笔调整明细，便于对账时反查到原订单
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("refundId", refund.getId());
+                item.put("orderId", refund.getOrderId());
+                item.put("orderNo", refund.getOrderNo());
+                item.put("studentName", refund.getStudentName());
+                item.put("amount", nzMoney(refund.getAmount()).negate());
+                item.put("sourceMonth", refund.getSourceMonth());
+                item.put("entryMonth", refund.getEntryMonth());
+                item.put("reviewedAt", refund.getReviewedAt());
+                adjustmentItems.add(item);
+            } else {
+                normalRefundByOrder.merge(refund.getOrderId(), nzMoney(refund.getAmount()), BigDecimal::add);
+            }
+        }
+        BigDecimal refunded = BigDecimal.ZERO;
         int orderCount = 0;
         for (EduOrder order : orders) {
-            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
-            if ("REFUNDED".equals(order.getStatus())) {
-                // 历史数据可能只有订单状态没有退费单，避免漏统计
-                if (!refundedOrderIds.contains(order.getId())) {
-                    refunded = refunded.add(net);
-                }
-            } else if (!"CANCELLED".equals(order.getStatus())) {
+            if ("CANCELLED".equals(order.getStatus())) {
+                continue;
+            }
+            BigDecimal recorded = normalRefundByOrder.get(order.getId());
+            BigDecimal orderRefunded = RevenueMath.refundedOf(order, recorded);
+            BigDecimal orderReceived = RevenueMath.receivedOf(order, recorded);
+            // 应收 = 原价 − 优惠 − 退费，欠费 = 应收 − 实收（实收为退款后的净额）
+            BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()))
+                    .subtract(orderRefunded).max(BigDecimal.ZERO);
+            String orderMonth = com.qiming.ai.service.MonthCloseService.monthOf(order.getCreatedAt());
+            boolean monthLocked = lockedMonths.containsKey(orderMonth);
+            if (!monthLocked) {
+                // 未锁月实时计算：毛实收 / 退费 / 净营收
+                grossReceived = grossReceived.add(nzMoney(order.getPaid()));
+                refunded = refunded.add(orderRefunded);
+                received = received.add(orderReceived);
+            }
+            if (!"REFUNDED".equals(order.getStatus())) {
                 orderCount++;
                 receivable = receivable.add(net);
-                received = received.add(nzMoney(order.getPaid()));
-                unpaid = unpaid.add(net.subtract(nzMoney(order.getPaid())).max(BigDecimal.ZERO));
+                unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
                 if (nzMoney(order.getDiscount()).compareTo(BigDecimal.ZERO) > 0) {
                     discountTotal = discountTotal.add(nzMoney(order.getDiscount()));
                     promotionOrderCount++;
                 }
             }
+        }
+        // 锁定月直接用当时快照，永不回改
+        for (EduMonthClose close : lockedMonths.values()) {
+            grossReceived = grossReceived.add(nzMoney(close.getGrossReceived()));
+            refunded = refunded.add(nzMoney(close.getRefunded()));
+            received = received.add(nzMoney(close.getNetReceived()));
+            orderCount += close.getOrderCount() == null ? 0 : close.getOrderCount();
+        }
+        BigDecimal businessReceived = received;
+        BigDecimal adjustmentTotal = adjustmentRefundTotal.negate();
+        List<Map<String, Object>> adjustments = new ArrayList<>();
+        for (Map.Entry<String, BigDecimal> entry : adjustmentBySource.entrySet()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("sourceMonth", entry.getKey());
+            item.put("amount", entry.getValue().negate());
+            adjustments.add(item);
+        }
+        if ("ADJUSTMENT".equals(mode)) {
+            // 只返回调整期明细：本期业务口径置零，避免与正常月报混读
+            grossReceived = BigDecimal.ZERO;
+            refunded = adjustmentRefundTotal;
+            received = adjustmentTotal;
+            receivable = BigDecimal.ZERO;
+            unpaid = BigDecimal.ZERO;
+            orderCount = adjustmentItems.size();
+        } else {
+            received = businessReceived.add(adjustmentTotal);
+            refunded = refunded.add(adjustmentRefundTotal);
         }
 
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
@@ -1560,9 +2068,11 @@ public class AcademicController {
                 .eq(Student::getOrgId, UserContext.orgId())
                 .eq(campus != null, Student::getCampusId, campus)
                 .ne(Student::getStatus, "LOST"));
-        // 字段级权限：角色配置 fields.studentPhone=false 时预警名单里的家长手机号同样脱敏
+        // 字段级权限：角色配置 fields.studentPhone=false 时预警名单里的家长手机号同样脱敏；
+        // 报表口径再叠加「跨校区看数」：只有本校区范围时手机号一律脱敏
         boolean phoneVisible = permissionService.canSeeField(UserContext.orgId(),
-                UserContext.get().role(), PermissionService.FIELD_STUDENT_PHONE);
+                UserContext.get().role(), PermissionService.FIELD_STUDENT_PHONE)
+                && scopeService.canViewAllReports();
         List<Map<String, Object>> warnings = students.stream()
                 .map(s -> {
                     int remaining = Math.max(0, nz(s.getTotalLessons()) - nz(s.getUsedLessons()));
@@ -1585,10 +2095,21 @@ public class AcademicController {
         revenue.put("discount", discountTotal.setScale(2, RoundingMode.HALF_UP));
         revenue.put("promotionOrderCount", promotionOrderCount);
         revenue.put("receivable", receivable.setScale(2, RoundingMode.HALF_UP));
+        revenue.put("grossReceived", grossReceived.setScale(2, RoundingMode.HALF_UP));
         revenue.put("received", received.setScale(2, RoundingMode.HALF_UP));
         revenue.put("unpaid", unpaid.setScale(2, RoundingMode.HALF_UP));
         revenue.put("refunded", refunded.setScale(2, RoundingMode.HALF_UP));
         revenue.put("orderCount", orderCount);
+        // 三行展示：本期业务 / 调整（原 X 月）/ 合计；调整期不混进本期业务净营收
+        revenue.put("businessReceived", businessReceived.setScale(2, RoundingMode.HALF_UP));
+        revenue.put("adjustmentTotal", adjustmentTotal.setScale(2, RoundingMode.HALF_UP));
+        revenue.put("adjustments", adjustments);
+        revenue.put("adjustmentItems", adjustmentItems);
+        revenue.put("lockedMonths", new ArrayList<>(lockedMonths.keySet()));
+        revenue.put("entryMode", mode);
+        // 有效订单与全部订单分开返回：报表按有效口径统计，订单页展示全部，
+        // 两个数字不一致时必须能解释清楚（差取消 / 整单退费）
+        revenue.put("totalOrderCount", orders.size());
 
         Map<String, Object> teaching = new LinkedHashMap<>();
         teaching.put("lessonTotal", lessons.size());
@@ -1602,6 +2123,7 @@ public class AcademicController {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("from", start.toString());
         result.put("to", end.toString());
+        result.put("entryMode", mode);
         result.put("revenue", revenue);
         result.put("teaching", teaching);
         result.put("teacherRank", teacherRank);
@@ -1642,8 +2164,11 @@ public class AcademicController {
     }
 
     private void requireManager(String action) {
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可" + action);
+            throw actionPermissionService.legacyDenied(action);
         }
     }
 
