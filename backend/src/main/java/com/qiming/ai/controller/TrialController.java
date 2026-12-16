@@ -225,9 +225,10 @@ public class TrialController {
             trial.setCourseId(course.getId());
             trial.setCourseName(course.getName());
         }
-        // 约上的试听立刻占住老师与教室的时段：和课次、补课、别的试听撞车就直接挡掉，不静默放过
-        conflictService.checkTrialConflict(null, trial.getTeacherId(), trial.getRoomId(),
-                trial.getTrialDate(), trial.getStartTime(), trial.getEndTime());
+        // 约上的试听立刻占住老师与教室的时段：和课次、补课、别的试听撞车就直接挡掉，不静默放过；
+        // 缺老师 / 教室 / 电话时返回 warnings，说明哪一维无法校验
+        List<String> warnings = conflictService.checkTrialConflict(null, trial.getTeacherId(), trial.getRoomId(),
+                trial.getTrialDate(), trial.getStartTime(), trial.getEndTime(), trial.getPhone());
         trialMapper.insert(trial);
         // 约试听即推进线索阶段并把跟进任务对齐到试听日：
         // 旧的回访任务已由试听确认取代，不能继续挂着逾期
@@ -236,7 +237,10 @@ public class TrialController {
             lead.setUpdatedAt(LocalDateTime.now());
             leadMapper.updateById(lead);
         }
-        return Result.ok(Map.of("id", trial.getId()));
+        Map<String, Object> created = new java.util.LinkedHashMap<>();
+        created.put("id", trial.getId());
+        created.put("warnings", warnings);
+        return Result.ok(created);
     }
 
     public record UpdateRequest(String status, String feedback, String trialDate,
@@ -307,10 +311,11 @@ public class TrialController {
                 || !Objects.equals(oldTeacherId, trial.getTeacherId())
                 || !Objects.equals(oldRoomId, trial.getRoomId());
         // 改时间 / 换老师 / 换教室等于重新占用时段，取消后重新启用也要再占时段，都要重新校验冲突
+        List<String> warnings = List.of();
         if (!"CANCELED".equals(trial.getStatus())
                 && (scheduleChanged || "CANCELED".equals(oldStatus))) {
-            conflictService.checkTrialConflict(trial.getId(), trial.getTeacherId(), trial.getRoomId(),
-                    trial.getTrialDate(), trial.getStartTime(), trial.getEndTime());
+            warnings = conflictService.checkTrialConflict(trial.getId(), trial.getTeacherId(), trial.getRoomId(),
+                    trial.getTrialDate(), trial.getStartTime(), trial.getEndTime(), trial.getPhone());
         }
         trialMapper.updateById(trial);
         // 试听状态与时间变化要联动线索跟进任务：
@@ -342,7 +347,29 @@ public class TrialController {
                 }
             }
         }
-        return Result.ok(Map.of("id", trial.getId(), "status", trial.getStatus()));
+        Map<String, Object> updated = new java.util.LinkedHashMap<>();
+        updated.put("id", trial.getId());
+        updated.put("status", trial.getStatus());
+        updated.put("warnings", warnings);
+        return Result.ok(updated);
+    }
+
+    /**
+     * 试听冲突预检：提交前先查，前端直接展示 409 文案与无法校验的维度，避免填完表单才被打回
+     */
+    @GetMapping("/trials/conflict-check")
+    public Result<Map<String, Object>> conflictCheck(@RequestParam(required = false) Long id,
+                                                     @RequestParam(required = false) Long teacherId,
+                                                     @RequestParam(required = false) Long roomId,
+                                                     @RequestParam(required = false) String date,
+                                                     @RequestParam(required = false) String startTime,
+                                                     @RequestParam(required = false) String endTime,
+                                                     @RequestParam(required = false) String phone) {
+        if (scopeService.isParent()) {
+            throw new BizException(403, "家长账号不可预约试听");
+        }
+        return Result.ok(conflictService.previewTrialConflict(id, teacherId, roomId, parseDate(date),
+                startTime, endTime, phone));
     }
 
     /**

@@ -30,7 +30,7 @@ public class MakeupController {
     }
 
     public record ManualRequest(Long studentId, String title, String makeupDate,
-                                String startTime, String endTime, Long teacherId) {
+                                String startTime, String endTime, Long teacherId, Long lessonId) {
     }
 
     @PostMapping
@@ -40,7 +40,20 @@ public class MakeupController {
             throw new BizException("请选择学员");
         }
         return Result.ok(makeupService.createManual(UserContext.orgId(), request.studentId(), request.title(),
-                parseDate(request.makeupDate()), request.startTime(), request.endTime(), request.teacherId()));
+                parseDate(request.makeupDate()), request.startTime(), request.endTime(), request.teacherId(),
+                request.lessonId()));
+    }
+
+    /**
+     * 手工建单的原课次候选：按学员所在班取近 30 天到未来 7 天的课次
+     */
+    @GetMapping("/lesson-options")
+    public Result<List<Map<String, Object>>> lessonOptions(@RequestParam(required = false) Long studentId) {
+        requireAcademicWrite();
+        if (studentId == null) {
+            return Result.ok(List.of());
+        }
+        return Result.ok(makeupService.lessonOptionsForStudent(studentId));
     }
 
     public record ScheduleRequest(String makeupDate, String startTime, String endTime, Long teacherId, Long roomId) {

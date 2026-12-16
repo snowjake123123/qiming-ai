@@ -19,6 +19,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -310,17 +311,22 @@ public class LessonConflictService {
      * 试听预约校验：试听同样占用老师和教室的时段，新建与改时间/老师/教室时都要走这里，
      * 同时挡住课次、已排补课和别的试听，避免试听排上去以后老师和教室被重复占用。
      */
-    public void checkTrialConflict(Long trialId, Long teacherId, Long roomId, LocalDate date,
-                                   String startTime, String endTime) {
+    public List<String> checkTrialConflict(Long trialId, Long teacherId, Long roomId, LocalDate date,
+                                           String startTime, String endTime, String phone) {
+        List<String> warnings = new ArrayList<>();
         if (date == null) {
-            return;
+            warnings.add("未选择试听日期，无法校验时段冲突");
+            return warnings;
         }
         String start = normalizeTime(startTime, "18:00");
         String end = normalizeTime(endTime, addHour(start));
         if (start.compareTo(end) >= 0) {
             throw new BizException("试听结束时间需要晚于开始时间");
         }
-        if (teacherId != null) {
+        if (teacherId == null) {
+            // 没选老师也要说清楚哪一维没校验，不能静默当成「无冲突」
+            warnings.add("未指定老师，无法校验老师在该时段是否已有课");
+        } else {
             List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                     .eq(Lesson::getOrgId, UserContext.orgId())
                     .eq(Lesson::getTeacherId, teacherId)
@@ -352,7 +358,9 @@ public class LessonConflictService {
                 }
             }
         }
-        if (roomId != null) {
+        if (roomId == null) {
+            warnings.add("未指定教室，无法校验教室在该时段是否被占用");
+        } else {
             List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                     .eq(Lesson::getOrgId, UserContext.orgId())
                     .eq(Lesson::getRoomId, roomId)
@@ -390,6 +398,43 @@ public class LessonConflictService {
                 }
             }
         }
+        // 同一家长 / 同一孩子同一时段只能约一场试听：按家长电话判断，未填电话时只能给出提示
+        if (phone == null || phone.isBlank()) {
+            warnings.add("未填写家长电话，无法校验学员是否重复预约试听");
+        } else {
+            for (Trial other : activeTrials(UserContext.orgId(), date, null, null, trialId)) {
+                if (other.getPhone() == null || !phone.trim().equals(other.getPhone().trim())) {
+                    continue;
+                }
+                String otherStart = normalizeTime(other.getStartTime(), "18:00");
+                String otherEnd = normalizeTime(other.getEndTime(), addHour(otherStart));
+                if (start.compareTo(otherEnd) < 0 && otherStart.compareTo(end) < 0) {
+                    throw new BizException(409, "该家长 " + date + " " + otherStart + "-" + otherEnd
+                            + " 已为「" + (other.getChildName() == null ? "孩子" : other.getChildName())
+                            + "」预约了试听，请勿重复预约");
+                }
+            }
+        }
+        return warnings;
+    }
+
+    /**
+     * 提交前预检：把冲突转成可展示的文案，同时回传哪些维度因为缺少老师 / 教室 / 电话而无法校验
+     */
+    public java.util.Map<String, Object> previewTrialConflict(Long trialId, Long teacherId, Long roomId,
+                                                              LocalDate date, String startTime, String endTime,
+                                                              String phone) {
+        List<String> conflicts = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        try {
+            warnings = checkTrialConflict(trialId, teacherId, roomId, date, startTime, endTime, phone);
+        } catch (BizException e) {
+            conflicts.add(e.getMessage());
+        }
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("conflicts", conflicts);
+        result.put("warnings", warnings);
+        return result;
     }
 
     /**

@@ -419,9 +419,34 @@ const openCreate = () => {
   createOpen.value = true
 }
 
+// 提交前预检：老师 / 教室 / 家长电话任一维度缺失会返回提示，冲突直接给 409 文案，避免等后端打回
+const precheckConflict = async (payload, id) => {
+  try {
+    const res = await api.trialConflictCheck({ ...payload, id })
+    if ((res.conflicts || []).length) {
+      notify(res.conflicts[0])
+      return false
+    }
+    if ((res.warnings || []).length) notify(res.warnings[0])
+    return true
+  } catch (e) {
+    // 预检失败不阻断提交：创建 / 改期接口本身仍会再校验一次
+    return true
+  }
+}
+
 const submitCreate = async () => {
   saving.value = true
   try {
+    const ok = await precheckConflict({
+      teacherId: form.teacherId,
+      roomId: form.roomId,
+      date: form.trialDate,
+      startTime: form.startTime,
+      endTime: form.endTime,
+      phone: form.phone
+    }, null)
+    if (!ok) return
     await api.createTrial({ ...form, trialDate: form.trialDate })
     notify('试听已预约')
     createOpen.value = false
@@ -466,6 +491,17 @@ const openEdit = (item) => {
 const submitEdit = async () => {
   saving.value = true
   try {
+    if (editForm.status !== 'CANCELED') {
+      const ok = await precheckConflict({
+        teacherId: editForm.teacherId,
+        roomId: editForm.roomId,
+        date: editForm.trialDate,
+        startTime: editForm.startTime,
+        endTime: editForm.endTime,
+        phone: editForm.phone
+      }, editForm.id)
+      if (!ok) return
+    }
     await api.updateTrial(editForm.id, {
       childName: editForm.childName,
       phone: editForm.phone,
