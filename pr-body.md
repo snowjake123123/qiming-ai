@@ -196,8 +196,8 @@ restart -> "expired 1 test promotions so they cannot be used on the public shop"
 
 - 待办 · 审批 Tab（四分类 Tab + 计数同源）：`docs/ia-evidence/pc-todos-approval.png`
 - 消息（我的通知 / 发送记录 / 渠道 / 模板）：`docs/ia-evidence/pc-message-center.png`
-- 工作台「我的待办」概览卡：`docs/ia-evidence/pc-dashboard-card.png`
 - 移动端底部 tab 与续费入口：`docs/ia-evidence/m-todos.png`
+- 工作台「我的待办」概览卡：本轮未截到稳定图（本地后端工具链在收尾时被环境清理，无法重新登录取数），结构见 `Dashboard.vue` 的 `.todo-overview`，数据来自 `/api/workbench/summary`；4.2 第 7 条已用接口验证同源。
 
 ### 4.4 与文档不一致或需确认的点
 
