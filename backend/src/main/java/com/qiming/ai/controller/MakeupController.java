@@ -4,6 +4,7 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
+import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.service.MakeupService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -22,6 +23,7 @@ public class MakeupController {
 
     private final MakeupService makeupService;
     private final ScopeService scopeService;
+    private final ActionPermissionService actionPermissionService;
 
     @GetMapping
     public Result<List<Map<String, Object>>> list(@RequestParam(required = false) String status,
@@ -93,8 +95,12 @@ public class MakeupController {
      * 补课是教务操作：招生顾问没有课表入口，直接按 id 调用也要拦住
      */
     private void requireAcademicWrite() {
+        // DENY 模式下动作矩阵放行即通过；LOG 模式保持原角色判断
+        if (actionPermissionService.passThroughLegacy()) {
+            return;
+        }
         if (scopeService.isSales()) {
-            throw new BizException(403, "招生顾问无权维护补课单");
+            throw actionPermissionService.legacyDenied("维护补课单");
         }
     }
 

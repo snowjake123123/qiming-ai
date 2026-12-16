@@ -119,14 +119,36 @@ public class ContractController {
     }
 
     /**
-     * 家长签署：记录签署人、时间与 IP，已签署不可重复签
+     * 家长签署：只允许家长账号签署自己孩子的合同，记录签署人、时间与 IP。
+     * 校方代签走 {@link #counterSign}，两者权限与留痕口径不同。
      */
     @PostMapping("/{id}/sign")
     public Result<Map<String, Object>> sign(@PathVariable Long id,
                                             @RequestBody(required = false) SignRequest request,
                                             HttpServletRequest servletRequest) {
+        if (!scopeService.isParent()) {
+            throw new BizException(403, "家长签署入口仅供家长账号使用，校方请使用「代签登记」");
+        }
         requireContractAccess(id);
         String signer = request == null ? null : request.signerName();
+        return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
+    }
+
+    public record CounterSignRequest(String signerName) {
+    }
+
+    /**
+     * 校方代签 / 线下签署登记：必须走 contract.sign 动作权限，并在 query 里带 reason
+     */
+    @RequireAction("contract.sign")
+    @PostMapping("/{id}/counter-sign")
+    public Result<Map<String, Object>> counterSign(@PathVariable Long id,
+                                                   @RequestBody(required = false) CounterSignRequest request,
+                                                   HttpServletRequest servletRequest) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        String signer = request == null || request.signerName() == null || request.signerName().isBlank()
+                ? UserContext.get().name() : request.signerName().trim();
         return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
     }
 

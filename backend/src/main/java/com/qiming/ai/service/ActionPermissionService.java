@@ -2,6 +2,7 @@ package com.qiming.ai.service;
 
 import com.qiming.ai.common.ActionCatalog;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.UserContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -159,9 +160,32 @@ public class ActionPermissionService {
         }
     }
 
+    /** 原因随请求体提交的动作用：在解析 body 后调用，缺失或过短直接 4001 */
+    public void requireBodyReason(String code, String reason) {
+        ActionCatalog.Action action = ActionCatalog.get(code);
+        if (action == null || !action.needReason()) {
+            return;
+        }
+        if (reason == null || reason.trim().length() < 5) {
+            throw new BizException(4001, "请填写「" + action.name() + "」的操作原因（不少于 5 个字）");
+        }
+    }
+
+    /**
+     * 同一接口按业务类型分派动作时使用（如学员异动按 TRANSFER / QUIT 分派）。
+     * 校验并写动作日志，同时把动作编码放进上下文，供旧角色判断在 DENY 模式下放行。
+     */
+    public void enforce(String code, String reason, String targetType, Long targetId, String detail) {
+        com.qiming.ai.common.ActionContext.set(code);
+        requireBodyReason(code, reason);
+        check(UserContext.orgId(), UserContext.userId(), UserContext.get().role(), code, reason,
+                targetType, targetId, detail, null);
+    }
+
     /** 已强制原因的动作用；随批次逐步扩大，避免一次性拦住还没有原因输入的旧页面 */
     public static final Set<String> REASON_ENFORCED = Set.of(
-            "contract.void", "contract.resign", "payroll.reverse", "gift.revoke", "monthClose.unlock");
+            "contract.void", "contract.resign", "contract.sign", "payroll.reverse", "payroll.pay",
+            "gift.revoke", "monthClose.unlock", "order.cancel", "permission.edit");
 
 
     // ==================== 拦截 ====================

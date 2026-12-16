@@ -307,7 +307,7 @@ export const api = {
     { params: { reason: payload?.reason || '' } }),
   monthCloseLogs: (month) => http.get(`/month-close/${month}/logs`),
   waiveOrder: (id, payload) => http.post(`/orders/${id}/waive`, payload),
-  cancelOrder: (id) => http.post(`/orders/${id}/cancel`),
+  cancelOrder: (id, reason) => http.post(`/orders/${id}/cancel`, null, { params: { reason } }),
   leaves: (params) => http.get('/leaves', { params }),
   applyLeave: (payload) => http.post('/leaves', payload),
   reviewLeave: (id, payload) => http.put(`/leaves/${id}`, payload),

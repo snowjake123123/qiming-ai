@@ -215,8 +215,8 @@
 
     <Drawer :open="dialogOpen" :title="dialogTitle" @close="closeDialog">
       <div class="stack">
-        <label v-if="dialog.mode === 'reverse'" class="field">
-          <span>冲正原因（必填，不少于 5 个字）</span>
+        <label v-if="dialog.mode === 'reverse' || dialog.mode === 'pay'" class="field">
+          <span>{{ dialog.mode === 'pay' ? '发放原因（必填，不少于 5 个字）' : '冲正原因（必填，不少于 5 个字）' }}</span>
           <textarea v-model.trim="dialog.reason" class="input" rows="3"
                     placeholder="如：课时 / 金额有误"></textarea>
         </label>
@@ -235,7 +235,7 @@
           <span class="spacer"></span>
           <button class="btn" @click="closeDialog">取消</button>
           <button class="btn btn-primary" :disabled="!canSubmitDialog" @click="submitDialog">
-            {{ dialog.mode === 'reverse' ? '确认冲正' : '生成补发单' }}
+            {{ dialog.mode === 'reverse' ? '确认冲正' : dialog.mode === 'pay' ? '确认发放' : '生成补发单' }}
           </button>
         </div>
       </div>
@@ -435,14 +435,9 @@ const toggleStatus = async (row) => {
 }
 
 const payRow = async (row) => {
-  if (!window.confirm(`确认发放 ${row.teacherName || '该老师'} ${row.month} 的课酬 ￥${money(row.amount)}？发放后只能冲正补发。`)) return
-  try {
-    await payrollApi.pay(row.id)
-    notify('已标记发放')
-    await loadList()
-  } catch (e) {
-    notify(e.message)
-  }
+  dialog.mode = 'pay'
+  dialog.row = row
+  dialog.reason = '课酬核对无误，同意发放'
 }
 
 // 冲正 / 跨月补发统一走页面内表单：字段必填校验在按钮上禁用提交，便于留痕与自动化回归
@@ -450,12 +445,16 @@ const dialog = reactive({ mode: '', row: null, reason: '', sourceMonth: '', amou
 const dialogOpen = computed(() => !!dialog.mode)
 const dialogTitle = computed(() => (dialog.mode === 'reverse'
   ? `冲正课酬 · ${dialog.row?.teacherName || ''} ${dialog.row?.month || ''}`
-  : `跨月补发 · ${dialog.row?.teacherName || ''}`))
+  : dialog.mode === 'pay'
+    ? `确认发放 · ${dialog.row?.teacherName || ''} ${dialog.row?.month || ''} ￥${money(dialog.row?.amount || 0)}`
+    : `跨月补发 · ${dialog.row?.teacherName || ''}`))
 const dialogHint = computed(() => (dialog.mode === 'reverse'
   ? '冲正会生成负数冲正单与待确认补发单，原单保持已发放'
-  : `补发单生成在 ${month.value}，需引用其他结算月份`))
+  : dialog.mode === 'pay'
+    ? '发放后只能冲正补发，请确认金额与老师无误'
+    : `补发单生成在 ${month.value}，需引用其他结算月份`))
 const canSubmitDialog = computed(() => {
-  if (dialog.mode === 'reverse') return (dialog.reason || '').trim().length >= 5
+  if (dialog.mode === 'reverse' || dialog.mode === 'pay') return (dialog.reason || '').trim().length >= 5
   if (!/^\d{4}-\d{2}$/.test(dialog.sourceMonth)) return false
   if (dialog.sourceMonth === month.value) return false
   return dialog.amount !== '' && Number.isFinite(Number(dialog.amount))
@@ -490,6 +489,9 @@ const submitDialog = async () => {
     if (dialog.mode === 'reverse') {
       await payrollApi.reverse(row.id, dialog.reason)
       notify('已生成冲正单与补发单，请核对补发金额后重新确认')
+    } else if (dialog.mode === 'pay') {
+      await payrollApi.pay(row.id, dialog.reason)
+      notify('已标记发放')
     } else {
       await payrollApi.supplement({
         teacherId: row.teacherId,

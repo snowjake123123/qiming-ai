@@ -10,6 +10,9 @@ export const contractApi = {
   detail: (id) => http.get(`/contracts/${id}`),
   // 家长签署：记录签署人、时间与 IP，已签署不可重复签
   sign: (id, payload) => http.post(`/contracts/${id}/sign`, payload || {}),
+  // 校方代签：动作权限 contract.sign + 必填原因（query 供拦截器校验）
+  counterSign: (id, payload, reason) => http.post(`/contracts/${id}/counter-sign`, payload || {},
+    { params: { reason } }),
   // 提交签署：草稿 → 待签署
   submit: (id) => http.post(`/contracts/${id}/submit`),
   // 重签：旧版作废 + 新版 v+1，parentContractId 串版本链；reason 同步放 query 供动作权限校验

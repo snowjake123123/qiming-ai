@@ -382,6 +382,10 @@
                    :disabled="!!orderForm.promotionId" />
           </div>
         </div>
+        <div v-if="!orderForm.promotionId && Number(orderForm.discount) > 0" class="field">
+          <label>手工优惠原因（不少于 5 个字）</label>
+          <input v-model.trim="orderForm.reason" class="input" placeholder="如 老生续报，校长特批减免 200 元" />
+        </div>
         <div class="field">
           <label>可选优惠（一张订单只用一条，不与手工优惠叠加）</label>
           <select v-model="orderForm.promotionId" class="select">
@@ -465,6 +469,11 @@
         <div class="field-row">
           <div class="field"><label>应收金额</label><input v-model.number="editForm.amount" type="number" min="0" class="input" /></div>
           <div class="field"><label>优惠</label><input v-model.number="editForm.discount" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="field">
+          <label>修改原因（不少于 5 个字）</label>
+          <textarea v-model.trim="editForm.reason" class="input" rows="2"
+                    placeholder="如 试听转报名，补录课程与金额"></textarea>
         </div>
         <div class="row">
           <button class="btn" @click="editOpen = false">取消</button>
@@ -565,6 +574,11 @@
           <div class="field"><label>退款流水号</label><input v-model="reviewForm.refundNo" class="input" placeholder="财务凭证号" /></div>
         </div>
         <div class="field"><label>审批备注</label><input v-model="reviewForm.reviewRemark" class="input" placeholder="选填" /></div>
+        <div class="field">
+          <label>审批原因（不少于 5 个字）</label>
+          <textarea v-model.trim="reviewForm.reason" class="input" rows="2"
+                    placeholder="如 已核对课时与收款记录，同意整单退费"></textarea>
+        </div>
         <div class="row">
           <button class="btn" @click="reviewOpen = false">关闭</button>
           <span class="spacer"></span>
@@ -766,6 +780,8 @@
               <button class="btn btn-sm btn-ghost" @click="openTimeline(c)">时间线</button>
               <button v-if="canCreateOrder && c.status === 'DRAFT'" class="btn btn-sm btn-primary"
                       :disabled="saving" @click="submitContract(c)">提交签署</button>
+              <button v-if="canCreateOrder && c.status === 'PENDING_SIGN'" class="btn btn-sm"
+                      :disabled="saving" v-action="'contract.sign'" @click="counterSign(c)">代签登记</button>
               <button v-if="canCreateOrder && c.status !== 'VOID' && c.status !== 'DRAFT'" class="btn btn-sm"
                       :disabled="saving" v-action="'contract.resign'" @click="openResign(c)">重签</button>
               <button v-if="canCreateOrder && c.status !== 'VOID'" class="btn btn-sm"
@@ -962,7 +978,7 @@ const orderOpen = ref(false)
 const orderForm = reactive({
   studentId: null, courseId: null, type: 'ENROLL', lessons: 96,
   amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
-  pricingMode: '', standardUnitPrice: null
+  pricingMode: '', standardUnitPrice: null, reason: ''
 })
 // 建议价 = 课时 × 课程单价；手改金额后标记 MANUAL，不再被自动重算覆盖，可一键恢复
 const orderPriceSource = ref('AUTO')
@@ -1028,7 +1044,7 @@ const refundStatusOptions = [
 const reviewOpen = ref(false)
 const reviewTarget = ref(null)
 const reviewForm = reactive({
-  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: ''
+  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
 })
 
 // 退费详情只读：申请金额与审批金额分开看，审批后金额被改过也能追溯原始申请
@@ -1037,7 +1053,7 @@ const refundDetail = ref(null)
 
 const editOpen = ref(false)
 const editTarget = ref(null)
-const editForm = reactive({ courseId: null, lessons: 0, amount: 0, discount: 0 })
+const editForm = reactive({ courseId: null, lessons: 0, amount: 0, discount: 0, reason: '' })
 
 const adjustOpen = ref(false)
 const adjustForm = reactive({ type: 'GRANT', hours: 4, remark: '' })
@@ -1239,6 +1255,26 @@ const submitContract = async (contract) => {
     await contractApi.submit(contract.id)
     await loadContracts(detailOrder.value.id)
     notify('已提交签署，家长端可以签了')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 家长签署只给家长账号；校方线下签署 / 代签登记走 contract.sign 动作并必填原因
+const counterSign = async (contract) => {
+  const values = await askForm('校方代签登记', [
+    { key: 'signerName', label: '签署人姓名', type: 'text', required: true, value: '' },
+    { key: 'reason', label: '代签原因（不少于 5 个字）', type: 'textarea', required: true,
+      value: '家长线下已签署纸质合同，校方代为登记' }
+  ])
+  if (!values) return
+  saving.value = true
+  try {
+    await contractApi.counterSign(contract.id, { signerName: values.signerName }, values.reason)
+    await loadContracts(detailOrder.value.id)
+    notify('代签已登记，合同状态已更新')
   } catch (e) {
     notify(e.message)
   } finally {
@@ -1504,9 +1540,13 @@ const loadOrders = async () => {
 }
 
 const cancelEnroll = async (order) => {
-  if (!window.confirm(`确认取消报名单 ${order.orderNo}？取消后会关闭待补录待办，且不可恢复。`)) return
+  const values = await askForm('取消报名单', [
+    { key: 'reason', label: '取消原因（不少于 5 个字）', type: 'textarea', required: true,
+      value: '家长申请取消，未收款订单作废' }
+  ])
+  if (!values) return
   try {
-    await api.cancelOrder(order.id)
+    await api.cancelOrder(order.id, values.reason)
     notify('报名单已取消')
     await loadOrders()
   } catch (e) {
@@ -1597,6 +1637,11 @@ const submitOrder = async () => {
     notify('0 元订单请先选择赠课、全额减免或待定价')
     return
   }
+  const manualDiscount = orderForm.promotionId ? 0 : (Number(orderForm.discount) || 0)
+  if (manualDiscount > 0 && (orderForm.reason || '').trim().length < 5) {
+    notify('手工优惠需填写操作原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
     const payload = {
@@ -1614,7 +1659,8 @@ const submitOrder = async () => {
       promotionId: orderForm.promotionId || null,
       pricingMode: orderNet.value === 0 && lessons > 0 ? orderForm.pricingMode : 'NORMAL',
       standardUnitPrice: orderNet.value === 0 && orderForm.pricingMode === 'GIFT'
-        ? (Number(orderForm.standardUnitPrice) || null) : null
+        ? (Number(orderForm.standardUnitPrice) || null) : null,
+      reason: orderForm.reason || ''
     }
     const result = await api.createOrder(payload)
     notify(`已开单 ${result.orderNo}`)
@@ -1634,7 +1680,8 @@ const openEdit = (order) => {
     courseId: order.courseId || null,
     lessons: order.lessons || 0,
     amount: Number(order.amount) || 0,
-    discount: Number(order.discount) || 0
+    discount: Number(order.discount) || 0,
+    reason: ''
   })
   editOpen.value = true
 }
@@ -1661,12 +1708,14 @@ const applyGift = async (order) => {
 
 const reviewGift = async (order, approved) => {
   const values = await askForm(approved ? '通过赠课审批' : '驳回赠课申请', [
+    { key: 'reason', label: '审批原因（不少于 5 个字）', type: 'textarea', required: true,
+      value: approved ? '符合赠课条件，审批通过' : '不符合赠课条件，予以驳回' },
     { key: 'remark', label: approved ? '审批备注' : '驳回原因', type: 'textarea', required: !approved,
       value: approved ? '' : '不符合赠课条件' }
   ])
   if (!values) return
   try {
-    await api.reviewGift(order.id, { approved, remark: values.remark })
+    await api.reviewGift(order.id, { approved, remark: values.remark, reason: values.reason })
     notify(approved ? '赠课已通过，课时已发放' : '已驳回赠课申请')
     await loadOrders()
   } catch (e) {
@@ -1694,6 +1743,10 @@ const waiveOrder = async (order) => {
 }
 
 const submitEdit = async () => {
+  if ((editForm.reason || '').trim().length < 5) {
+    notify('请填写修改原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
     await api.updateOrder(editTarget.value.id, { ...editForm })
@@ -1881,10 +1934,15 @@ const openReview = (record) => {
   reviewForm.refundMethod = record.refundMethod || 'WECHAT'
   reviewForm.refundNo = record.refundNo || ''
   reviewForm.reviewRemark = ''
+  reviewForm.reason = ''
   reviewOpen.value = true
 }
 
 const submitReview = async (status) => {
+  if ((reviewForm.reason || '').trim().length < 5) {
+    notify('请填写审批原因（不少于 5 个字）')
+    return
+  }
   saving.value = true
   try {
     await api.reviewRefund(reviewTarget.value.id, {
@@ -1893,7 +1951,8 @@ const submitReview = async (status) => {
       refundLessons: Number(reviewForm.refundLessons) || 0,
       refundMethod: reviewForm.refundMethod,
       refundNo: reviewForm.refundNo,
-      reviewRemark: reviewForm.reviewRemark
+      reviewRemark: reviewForm.reviewRemark,
+      reason: reviewForm.reason
     })
     notify(status === 'DONE' ? '退费已通过，课时已扣回' : '已驳回该退费申请')
     reviewOpen.value = false

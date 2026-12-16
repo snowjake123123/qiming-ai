@@ -1412,6 +1412,17 @@ const applyRole = () => {
 
 watch(permRole, applyRole)
 
+// permission.edit 属于需原因动作：保存 / 删除角色前统一收集，取消则中止
+const askPermissionReason = (defaultText) => {
+  const value = window.prompt('请填写本次修改权限的原因（不少于 5 个字）', defaultText)
+  if (value == null) return null
+  if (value.trim().length < 5) {
+    notify('修改权限的原因不少于 5 个字')
+    return null
+  }
+  return value.trim()
+}
+
 const loadPermissions = async () => {
   try {
     const data = await permissionApi.get()
@@ -1435,11 +1446,13 @@ const addRole = async () => {
     notify('该角色已存在')
     return
   }
+  const reason = askPermissionReason('新增自建角色')
+  if (!reason) return
   permSaving.value = true
   try {
     const data = await permissionApi.save({
       role, label: role, menus: [], export: true, fields: { studentPhone: true }
-    })
+    }, reason)
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
     permRole.value = role
@@ -1458,6 +1471,8 @@ const savePermission = async () => {
     notify('校长与平台管理员始终全量，无需保存')
     return
   }
+  const reason = askPermissionReason('调整角色菜单与字段权限')
+  if (!reason) return
   permSaving.value = true
   try {
     const current = permRoles.value[permRole.value] || {}
@@ -1467,7 +1482,7 @@ const savePermission = async () => {
       menus: permForm.menus,
       export: permForm.export,
       fields: { studentPhone: permForm.studentPhone }
-    })
+    }, reason)
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
     applyRole()
@@ -1481,9 +1496,11 @@ const savePermission = async () => {
 
 const removeRole = async () => {
   if (!window.confirm(`删除角色「${permRole.value}」的权限配置？删除后该角色恢复默认权限。`)) return
+  const reason = askPermissionReason('删除自建角色权限配置')
+  if (!reason) return
   permSaving.value = true
   try {
-    const data = await permissionApi.remove(permRole.value)
+    const data = await permissionApi.remove(permRole.value, reason)
     permRoles.value = data.roles || {}
     permRole.value = 'SALES'
     applyRole()
@@ -1537,13 +1554,15 @@ const loadActionPerms = async () => {
 }
 
 const saveActionPerms = async () => {
+  const reason = askPermissionReason('调整动作权限矩阵')
+  if (!reason) return
   actionSaving.value = true
   try {
     const data = await actionPermApi.save({
       role: actionRole.value,
       enforce: actionMatrix.value.enforce,
       actions: { ...actionDraft }
-    })
+    }, reason)
     actionMatrix.value = { ...actionMatrix.value, ...data }
     applyActionRole()
     await auth.refresh()

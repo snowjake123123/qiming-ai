@@ -237,6 +237,10 @@ const submitApply = async () => {
     notify('请选择转入班级')
     return
   }
+  if (['TRANSFER', 'QUIT'].includes(form.value.type) && (form.value.reason || '').trim().length < 5) {
+    notify(form.value.type === 'QUIT' ? '退班原因不少于 5 个字' : '转班原因不少于 5 个字')
+    return
+  }
   saving.value = true
   try {
     await api.applyStudentChange({
