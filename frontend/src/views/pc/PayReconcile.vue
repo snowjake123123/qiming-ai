@@ -3,9 +3,14 @@
     <div class="page-head">
       <div>
         <div class="page-title">支付对账</div>
-        <div class="page-sub">拉取 T-1 微信账单，五类差异逐笔处理；差异清零后才能关闭批次</div>
+        <div class="page-sub">按校区 / 商户分别拉取 T-1 微信账单，五类差异逐笔处理；差异清零后才能关闭该校区批次</div>
       </div>
       <div class="page-actions">
+        <select v-model="campusFilter" class="select" style="width: 150px" @change="onCampusChange">
+          <option value="">全部校区</option>
+          <option v-for="c in campuses" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
+          <option value="0">总部</option>
+        </select>
         <input v-model="billDate" type="date" class="input" style="width: 160px" />
         <button class="btn btn-sm btn-primary" :disabled="loading" @click="runReconcile">
           {{ loading ? '对账中…' : '立即对账' }}
@@ -51,12 +56,14 @@
         <table class="table">
           <thead>
             <tr>
-              <th>账单日</th><th>类型</th><th>微信笔数</th><th>微信金额</th>
+              <th>校区</th><th>商户号</th><th>账单日</th><th>类型</th><th>微信笔数</th><th>微信金额</th>
               <th>本地笔数</th><th>差异</th><th>状态</th><th></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="row in batches" :key="row.id">
+              <td>{{ row.campusName }}</td>
+              <td class="mono small">{{ row.mchId || '-' }}</td>
               <td class="mono">{{ row.billDate }}</td>
               <td>{{ row.billType }}</td>
               <td class="mono">{{ row.totalCount }}</td>
@@ -102,12 +109,13 @@
         <table class="table">
           <thead>
             <tr>
-              <th>类型</th><th>商户单号</th><th>订单</th><th>微信金额</th><th>本地金额</th>
+              <th>校区</th><th>类型</th><th>商户单号</th><th>订单</th><th>微信金额</th><th>本地金额</th>
               <th>状态</th><th>说明</th><th></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="row in diffs" :key="row.id">
+              <td>{{ row.campusName }}</td>
               <td>
                 <span class="tag" :class="diffTag(row.diffType)">{{ row.diffTypeLabel }}</span>
               </td>
@@ -149,10 +157,15 @@ const loading = ref(false)
 const toast = ref('')
 const batches = ref([])
 const diffs = ref([])
+const campuses = ref([])
+const campusFilter = ref('')
 const selectedBatchId = ref(null)
 const statusFilter = ref('')
 const summary = ref({ openDiffs: 0 })
 const mockEnabled = ref(false)
+
+// 空字符串 = 全部校区；"0" = 总部
+const campusParam = () => (campusFilter.value === '' ? undefined : Number(campusFilter.value))
 
 const notify = (text) => {
   toast.value = text
@@ -174,10 +187,11 @@ function yesterday() {
 
 const loadAll = async () => {
   try {
+    const params = campusParam() === undefined ? {} : { campusId: campusParam() }
     const [batchRows, diffRows, summaryData, channels] = await Promise.all([
-      api.payReconcileBatches(),
-      api.payReconcileDiffs({ status: statusFilter.value || undefined }),
-      api.payReconcileSummary(),
+      api.payReconcileBatches(params),
+      api.payReconcileDiffs({ ...params, status: statusFilter.value || undefined }),
+      api.payReconcileSummary(params),
       api.payChannels().catch(() => ({}))
     ])
     batches.value = batchRows || []
@@ -189,11 +203,25 @@ const loadAll = async () => {
   }
 }
 
+const loadCampuses = async () => {
+  try {
+    const data = await api.campuses()
+    campuses.value = data.items || []
+  } catch (e) { /* 未配置校区时忽略 */ }
+}
+
+const onCampusChange = async () => {
+  selectedBatchId.value = null
+  await loadAll()
+  await loadDiffs()
+}
+
 const loadDiffs = async () => {
   try {
     diffs.value = await api.payReconcileDiffs({
       batchId: selectedBatchId.value || undefined,
-      status: statusFilter.value || undefined
+      status: statusFilter.value || undefined,
+      ...(campusParam() === undefined ? {} : { campusId: campusParam() })
     })
   } catch (e) {
     notify(e.message)
@@ -205,10 +233,16 @@ const runReconcile = async () => {
     notify('请选择账单日期')
     return
   }
+  if (campusFilter.value === '') {
+    notify('请先选择校区：对账按校区 / 商户分别进行，不能跨校区合并')
+    return
+  }
   loading.value = true
   try {
-    const result = await api.payReconcileRun({ billDate: billDate.value, billType: 'ALL' })
-    notify(`对账完成：差异 ${result.diffCount || 0} 笔`)
+    const result = await api.payReconcileRun({
+      billDate: billDate.value, billType: 'ALL', campusId: Number(campusFilter.value)
+    })
+    notify(`${result.campusName || '该校区'}对账完成：差异 ${result.diffCount || 0} 笔`)
     selectedBatchId.value = result.id
     await loadAll()
     await loadDiffs()
@@ -305,7 +339,7 @@ const ignore = async (row) => {
 
 const exportCsv = async () => {
   try {
-    const blob = await api.payReconcileExport(selectedBatchId.value || undefined)
+    const blob = await api.payReconcileExport(selectedBatchId.value || undefined, campusParam())
     const url = URL.createObjectURL(new Blob([blob], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a')
     link.href = url
@@ -343,7 +377,8 @@ const mockInjectLong = async () => {
       billDate: billDate.value,
       outTradeNo,
       amount: Number(amount),
-      orderId: orderId ? Number(orderId) : null
+      orderId: orderId ? Number(orderId) : null,
+      campusId: campusFilter.value === '' ? 0 : Number(campusFilter.value)
     })
     notify(`已注入长款样例 ${outTradeNo}，请点立即对账`)
   } catch (e) {
@@ -353,5 +388,8 @@ const mockInjectLong = async () => {
   }
 }
 
-onMounted(loadAll)
+onMounted(async () => {
+  await loadCampuses()
+  await loadAll()
+})
 </script>

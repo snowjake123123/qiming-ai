@@ -41,7 +41,7 @@ public class PayReconcileController {
     private final PayReconcileBatchMapper batchMapper;
     private final ScopeService scopeService;
 
-    public record RunRequest(String billDate, String billType) {
+    public record RunRequest(String billDate, String billType, Long campusId) {
     }
 
     public record SupplementRequest(Long orderId, String remark) {
@@ -51,16 +51,16 @@ public class PayReconcileController {
     }
 
     @GetMapping("/batches")
-    public Result<List<Map<String, Object>>> batches() {
-        return Result.ok(payReconcileService.batches(UserContext.orgId()));
+    public Result<List<Map<String, Object>>> batches(@RequestParam(required = false) Long campusId) {
+        return Result.ok(payReconcileService.batches(UserContext.orgId(), campusId));
     }
 
     /**
-     * 生成 / 重跑某个日期的对账批次（默认 T-1）
+     * 生成 / 重跑某个校区某个日期的对账批次（默认 T-1、总部校区）
      */
     @PostMapping("/run")
     public Result<Map<String, Object>> run(@RequestBody(required = false) RunRequest request) {
-        RunRequest req = request == null ? new RunRequest(null, null) : request;
+        RunRequest req = request == null ? new RunRequest(null, null, null) : request;
         LocalDate date;
         try {
             date = req.billDate() == null || req.billDate().isBlank()
@@ -68,13 +68,16 @@ public class PayReconcileController {
         } catch (Exception e) {
             throw new BizException(400, "账单日期格式应为 yyyy-MM-dd");
         }
-        return Result.ok(payReconcileService.run(UserContext.orgId(), date, req.billType()));
+        Long campusId = req.campusId() != null ? req.campusId()
+                : com.qiming.ai.common.CampusContext.get();
+        return Result.ok(payReconcileService.run(UserContext.orgId(), campusId, date, req.billType()));
     }
 
     @GetMapping("/diffs")
     public Result<List<Map<String, Object>>> diffs(@RequestParam(required = false) Long batchId,
-                                                   @RequestParam(required = false) String status) {
-        return Result.ok(payReconcileService.diffs(UserContext.orgId(), batchId, status));
+                                                   @RequestParam(required = false) String status,
+                                                   @RequestParam(required = false) Long campusId) {
+        return Result.ok(payReconcileService.diffs(UserContext.orgId(), campusId, batchId, status));
     }
 
     /**
@@ -119,7 +122,8 @@ public class PayReconcileController {
                 .contains(batch.getStatus())) {
             throw new BizException(400, "只有已解析 / 失败的批次可以重新对账");
         }
-        return Result.ok(payReconcileService.run(batch.getOrgId(), batch.getBillDate(), batch.getBillType()));
+        return Result.ok(payReconcileService.run(batch.getOrgId(), batch.getCampusId(),
+                batch.getBillDate(), batch.getBillType()));
     }
 
     /**
@@ -134,8 +138,9 @@ public class PayReconcileController {
      * 差异 CSV 导出
      */
     @GetMapping("/diffs/export")
-    public ResponseEntity<byte[]> export(@RequestParam(required = false) Long batchId) {
-        String csv = payReconcileService.exportCsv(UserContext.orgId(), batchId);
+    public ResponseEntity<byte[]> export(@RequestParam(required = false) Long batchId,
+                                         @RequestParam(required = false) Long campusId) {
+        String csv = payReconcileService.exportCsv(UserContext.orgId(), campusId, batchId);
         byte[] bytes = ("\uFEFF" + csv).getBytes(StandardCharsets.UTF_8);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
@@ -148,9 +153,9 @@ public class PayReconcileController {
      * 概览：未处理差异数（财务首页 / 待办卡片）
      */
     @GetMapping("/summary")
-    public Result<Map<String, Object>> summary() {
+    public Result<Map<String, Object>> summary(@RequestParam(required = false) Long campusId) {
         Map<String, Object> view = new LinkedHashMap<>();
-        view.put("openDiffs", payReconcileService.openDiffCount(UserContext.orgId()));
+        view.put("openDiffs", payReconcileService.openDiffCount(UserContext.orgId(), campusId));
         return Result.ok(view);
     }
 

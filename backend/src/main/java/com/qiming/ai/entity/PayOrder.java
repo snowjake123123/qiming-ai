@@ -18,6 +18,10 @@ public class PayOrder {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 收款校区；0 = 总部 */
+    private Long campusId;
+    /** 下单时使用的校区商户号，回调 / 退款按此校验，禁止跨商户 */
+    private String mchId;
     private Long orderId;
     /** 商户单号，全局唯一 */
     private String outTradeNo;

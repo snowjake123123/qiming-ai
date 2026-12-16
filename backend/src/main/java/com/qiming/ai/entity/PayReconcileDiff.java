@@ -19,6 +19,9 @@ public class PayReconcileDiff {
     private Long id;
     private Long batchId;
     private Long orgId;
+    /** 差异所属校区；补单 / 冲正 / 关批不得跨校区 */
+    private Long campusId;
+    private String mchId;
     private String diffType;
     private String outTradeNo;
     private String transactionId;

@@ -56,6 +56,7 @@ public class PayOrderService {
     private final PayOrderMapper payOrderMapper;
     private final EduOrderMapper orderMapper;
     private final SysUserMapper userMapper;
+    private final com.qiming.ai.mapper.StudentMapper studentMapper;
     private final PayAlertService payAlertService;
     private final PayConfigService payConfigService;
     private final WechatPayV3Client client;
@@ -76,13 +77,15 @@ public class PayOrderService {
      */
     public Map<String, Object> prepay(Long orgId, Long orderId, String channel, String scene,
                                       String openid, String clientIp) {
-        payConfigService.requireOnlinePay(orgId);
         String ch = normalizeChannel(channel);
         EduOrder order = orderId == null ? null : orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
                 .eq(EduOrder::getId, orderId).eq(EduOrder::getOrgId, orgId).last("limit 1"));
         if (order == null) {
             throw new BizException(404, "订单不存在");
         }
+        // 按订单 / 学员所属校区取商户配置；校区未配置直接 PAY_DISABLED
+        Long campusId = resolveCampusId(orgId, order);
+        payConfigService.requireOnlinePay(orgId, campusId);
         if ("PAID".equals(order.getStatus()) || "REFUNDED".equals(order.getStatus())) {
             throw new BizException(400, "该订单已收清，无需再支付");
         }
@@ -119,10 +122,12 @@ public class PayOrderService {
             closeInternal(pending, "MANUAL", false);
         }
 
-        PayConfigService.PayConfig cfg = payConfigService.config(orgId);
+        PayConfigService.PayConfig cfg = payConfigService.config(orgId, campusId);
         String outTradeNo = nextOutTradeNo();
         PayOrder payOrder = new PayOrder();
         payOrder.setOrgId(orgId);
+        payOrder.setCampusId(campusId);
+        payOrder.setMchId(cfg.mchId());
         payOrder.setOrderId(order.getId());
         payOrder.setOutTradeNo(outTradeNo);
         payOrder.setChannel(ch);
@@ -175,6 +180,30 @@ public class PayOrderService {
         return payConfigService.onlineReady(orgId);
     }
 
+    public boolean onlineReady(Long orgId, Long campusId) {
+        return payConfigService.onlineReady(orgId, campusId);
+    }
+
+    /**
+     * 订单归属校区：优先订单自己的 campus_id，其次学员所属校区，都没有按总部处理。
+     * 这样历史订单（未落校区）仍能用总部商户号收款，其他校区默认不串到总部。
+     */
+    public Long resolveCampusId(Long orgId, EduOrder order) {
+        if (order == null) {
+            return PayConfigService.HQ_CAMPUS_ID;
+        }
+        if (order.getCampusId() != null) {
+            return order.getCampusId();
+        }
+        if (order.getStudentId() != null) {
+            com.qiming.ai.entity.Student student = studentMapper.selectById(order.getStudentId());
+            if (student != null && student.getCampusId() != null) {
+                return student.getCampusId();
+            }
+        }
+        return PayConfigService.HQ_CAMPUS_ID;
+    }
+
     // ==================== 支付回调 ====================
 
     /**
@@ -200,10 +229,19 @@ public class PayOrderService {
         if (payOrder == null) {
             // 未知单回调：返回 200 避免微信重推风暴，同时进对账差异
             Long orgId = payConfigService.findOrgByMchId(mchId);
-            recordDiff(orgId, "LONG", outTradeNo, transactionId, null, amount, null,
-                    "未知单回调：本地无对应支付单，请对账核实");
-            log.error("wechat notify unknown out_trade_no={} txn={}", outTradeNo, transactionId);
+            PayConfigService.PayConfig matched = payConfigService.findConfigByMchId(mchId);
+            recordDiff(orgId, matched == null ? null : matched.campusId(), mchId, "LONG", outTradeNo,
+                    transactionId, null, amount, null, "未知单回调：本地无对应支付单，请对账核实");
+            log.error("wechat notify unknown out_trade_no={} txn={} mchid={}", outTradeNo, transactionId, mchId);
             return;
+        }
+        // 回调商户号必须与该支付单下单时使用的校区商户号一致，错配直接拒绝入账
+        if (!mchId.isBlank() && payOrder.getMchId() != null && !payOrder.getMchId().isBlank()
+                && !mchId.equals(payOrder.getMchId())) {
+            recordDiff(payOrder.getOrgId(), payOrder.getCampusId(), payOrder.getMchId(), "LONG",
+                    outTradeNo, transactionId, payOrder.getOrderId(), amount, payOrder.getAmount(),
+                    "回调商户号与支付单商户号不一致，已拒绝入账，请核实是否跨商户回调");
+            throw new BizException(400, "回调商户号与支付单商户号不一致，已拒绝");
         }
         if (!"SUCCESS".equals(state)) {
             log.info("wechat notify non-success outTradeNo={} state={}", outTradeNo, state);
@@ -230,12 +268,12 @@ public class PayOrderService {
                     log.info("duplicate pay notify outTradeNo={}", outTradeNo);
                     return null;
                 }
-                recordDiff(payOrder.getOrgId(), "AMOUNT", outTradeNo, transactionId, payOrder.getOrderId(),
+                recordDiff(payOrder, "AMOUNT", outTradeNo, transactionId, payOrder.getOrderId(),
                         notifyAmount, payOrder.getAmount(), "同一支付单收到不同微信单号，疑似串单");
                 throw new BizException(500, "同一支付单收到不同微信支付单号，已记录告警");
             }
             if (STATUS_CLOSED.equals(payOrder.getStatus()) || STATUS_FAILED.equals(payOrder.getStatus())) {
-                recordDiff(payOrder.getOrgId(), "LONG", outTradeNo, transactionId, payOrder.getOrderId(),
+                recordDiff(payOrder, "LONG", outTradeNo, transactionId, payOrder.getOrderId(),
                         notifyAmount, payOrder.getAmount(), "已关单 / 失败的支付单收到成功回调，请人工处理");
                 return null;
             }
@@ -258,7 +296,7 @@ public class PayOrderService {
             }
             // 金额校验：回调金额必须等于支付单金额（W7），不一致不置订单 PAID 并生成差异
             if (notifyAmount != null && notifyAmount.compareTo(EnrollmentService.nz(payOrder.getAmount())) != 0) {
-                recordDiff(payOrder.getOrgId(), "AMOUNT", outTradeNo, transactionId, payOrder.getOrderId(),
+                recordDiff(payOrder, "AMOUNT", outTradeNo, transactionId, payOrder.getOrderId(),
                         notifyAmount, payOrder.getAmount(), "回调金额与支付单金额不一致");
                 throw new BizException(400, "回调金额与支付单金额不一致");
             }
@@ -280,7 +318,7 @@ public class PayOrderService {
             throw new BizException(404, "支付单关联订单不存在：" + payOrder.getOrderId());
         }
         if ("REFUNDED".equals(order.getStatus()) || "CANCELLED".equals(order.getStatus())) {
-            recordDiff(payOrder.getOrgId(), "LONG", payOrder.getOutTradeNo(), payOrder.getTransactionId(),
+            recordDiff(payOrder, "LONG", payOrder.getOutTradeNo(), payOrder.getTransactionId(),
                     order.getId(), EnrollmentService.nz(payOrder.getAmount()), EnrollmentService.nz(order.getPaid()),
                     "订单已" + ("REFUNDED".equals(order.getStatus()) ? "退费" : "取消") + "后收到支付成功，请人工退款");
             return;
@@ -291,7 +329,7 @@ public class PayOrderService {
         BigDecimal incoming = EnrollmentService.nz(payOrder.getAmount());
         BigDecimal paidAfter = paidBefore.add(incoming);
         if (paidAfter.compareTo(net) > 0) {
-            recordDiff(payOrder.getOrgId(), "AMOUNT", payOrder.getOutTradeNo(), payOrder.getTransactionId(),
+            recordDiff(payOrder, "AMOUNT", payOrder.getOutTradeNo(), payOrder.getTransactionId(),
                     order.getId(), incoming, net.subtract(paidBefore).max(BigDecimal.ZERO),
                     "支付金额超过订单欠费，未入账，请人工核对");
             return;
@@ -350,7 +388,7 @@ public class PayOrderService {
             throw new BizException(404, "支付单不存在");
         }
         if (activeQuery && STATUS_PREPAID.equals(payOrder.getStatus())) {
-            PayConfigService.PayConfig cfg = payConfigService.config(orgId);
+            PayConfigService.PayConfig cfg = payConfigService.config(orgId, payOrder.getCampusId());
             try {
                 WechatPayV3Client.QueryResult result = client.queryOrder(cfg, payOrder.getOutTradeNo());
                 if (result.success()) {
@@ -386,7 +424,7 @@ public class PayOrderService {
      * 超时 / 释放座位场景同时取消未支付订单并释放座位。
      */
     private void closeInternal(PayOrder payOrder, String reason, boolean releaseOrder) {
-        PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId());
+        PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
         try {
             client.closeOrder(cfg, payOrder.getOutTradeNo());
         } catch (Exception e) {
@@ -437,7 +475,7 @@ public class PayOrderService {
         int checked = 0;
         int fixed = 0;
         for (PayOrder payOrder : pending) {
-            PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId());
+            PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
             if (!cfg.ready() && !cfg.mockEnabled()) {
                 continue;
             }
@@ -521,10 +559,13 @@ public class PayOrderService {
     }
 
     public Map<String, Object> view(PayOrder payOrder, boolean withPayParams) {
-        PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId());
+        PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("payOrderId", payOrder.getId());
         view.put("orderId", payOrder.getOrderId());
+        view.put("campusId", payOrder.getCampusId());
+        view.put("campusName", payConfigService.campusLabel(payOrder.getOrgId(), payOrder.getCampusId()));
+        view.put("mchId", payOrder.getMchId());
         view.put("outTradeNo", payOrder.getOutTradeNo());
         view.put("transactionId", payOrder.getTransactionId());
         view.put("channel", payOrder.getChannel());
@@ -567,11 +608,18 @@ public class PayOrderService {
 
     // ==================== 内部工具 ====================
 
-    private void recordDiff(Long orgId, String diffType, String outTradeNo, String transactionId,
+    private void recordDiff(PayOrder payOrder, String diffType, String outTradeNo, String transactionId,
                             Long orderId, BigDecimal wechatAmount, BigDecimal localAmount, String remark) {
         // 独立事务：金额不一致会回滚业务事务，但差异证据必须落库
-        payAlertService.recordDiff(orgId, diffType, outTradeNo, transactionId, orderId,
-                wechatAmount, localAmount, remark);
+        payAlertService.recordDiff(payOrder.getOrgId(), payOrder.getCampusId(), payOrder.getMchId(),
+                diffType, outTradeNo, transactionId, orderId, wechatAmount, localAmount, remark);
+    }
+
+    private void recordDiff(Long orgId, Long campusId, String mchId, String diffType, String outTradeNo,
+                            String transactionId, Long orderId, BigDecimal wechatAmount,
+                            BigDecimal localAmount, String remark) {
+        payAlertService.recordDiff(orgId, campusId, mchId, diffType, outTradeNo, transactionId,
+                orderId, wechatAmount, localAmount, remark);
     }
 
     private Long financeOf(Long orgId) {
