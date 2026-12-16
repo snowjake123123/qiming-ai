@@ -291,6 +291,18 @@ export const api = {
   updateOrder: (id, payload) => http.put(`/orders/${id}`, payload),
   applyGift: (id, payload) => http.post(`/orders/${id}/gift-apply`, payload),
   reviewGift: (id, payload) => http.post(`/orders/${id}/gift-review`, payload),
+  // 赠课撤销：发起 / 审批 / 按订单查记录，撤销与退费链路完全独立
+  applyGiftRevoke: (orderId, payload) => http.post(`/orders/${orderId}/gift-revoke-apply`, payload),
+  giftRevokesOfOrder: (orderId) => http.get(`/orders/${orderId}/gift-revokes`),
+  reviewGiftRevoke: (id, payload) => http.post(`/gift-revokes/${id}/review`, payload),
+  giftRevokeList: (params) => http.get('/gift-revokes', { params }),
+  giftCost: (params) => http.get('/reports/gift-cost', { params }),
+  // 月结：列表 / 预检 / 锁定 / 解锁 / 日志（锁定解锁仅校长与平台管理员）
+  monthCloseList: (params) => http.get('/month-close', { params }),
+  monthClosePrecheck: (month) => http.get(`/month-close/${month}/precheck`),
+  lockMonth: (month, payload) => http.post(`/month-close/${month}/lock`, payload),
+  unlockMonth: (month, payload) => http.post(`/month-close/${month}/unlock`, payload),
+  monthCloseLogs: (month) => http.get(`/month-close/${month}/logs`),
   waiveOrder: (id, payload) => http.post(`/orders/${id}/waive`, payload),
   cancelOrder: (id) => http.post(`/orders/${id}/cancel`),
   leaves: (params) => http.get('/leaves', { params }),

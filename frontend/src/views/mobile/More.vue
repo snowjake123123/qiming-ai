@@ -168,7 +168,7 @@ const notify = (text) => {
 }
 
 const roleName = (role) => ({
-  BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
+  BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
 }[role] || role)
 
 const menus = {
@@ -200,7 +200,7 @@ const menus = {
       title: '经营数据',
       items: [
         { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' },
-        { path: '/m/payroll', label: '教师课酬', sub: '月度明细随时核对', icon: 'wallet' },
+        { path: '/m/month-close', label: '月结快照', sub: '只读：锁定状态与净营收', icon: 'wallet' },
         { path: '/m/purchase', label: '采购单', sub: '到货与付款进度', icon: 'grid' },
         { path: '/m/promotions', label: '优惠方案', sub: '规则与使用情况', icon: 'target' },
         { path: '/m/one-on-one', label: '1 对 1', sub: '当天课次一屏看完', icon: 'clock' },
@@ -241,12 +241,22 @@ const menus = {
       ]
     }
   ],
+  FINANCE: [
+    {
+      title: '经营数据',
+      items: [
+        { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' },
+        { path: '/m/month-close', label: '月结快照', sub: '只读：锁定状态与净营收', icon: 'wallet' }
+      ]
+    }
+  ],
   PLATFORM_ADMIN: [
     {
       title: '平台',
       items: [
         { path: '/m/platform', label: '平台管理', sub: '企业、账号与审计', icon: 'dashboard' },
-        { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' }
+        { path: '/m/reports', label: '经营报表', sub: '校区 / 渠道 / 教师', icon: 'chart' },
+        { path: '/m/month-close', label: '月结快照', sub: '只读：锁定状态与净营收', icon: 'wallet' }
       ]
     },
     {

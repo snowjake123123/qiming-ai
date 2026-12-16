@@ -73,6 +73,69 @@
       </div>
     </div>
 
+    <div class="split" style="margin-bottom: 14px">
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">营收归属口径</b>
+          <span class="spacer"></span>
+          <span class="small muted">锁定月读快照，锁定后的退费进调整期</span>
+        </div>
+        <div class="table-wrap" style="margin-top: 8px">
+          <table class="table">
+            <thead><tr><th>口径</th><th>实收（净额）</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>本期业务</td>
+                <td class="mono">￥{{ money(revenue.businessReceived) }}</td>
+                <td class="small muted">按业务归属月入账，不回改历史月</td>
+              </tr>
+              <tr v-for="adj in revenue.adjustments || []" :key="adj.sourceMonth">
+                <td>调整<span class="small muted">（原 {{ adj.sourceMonth || '未标记' }} 月）</span></td>
+                <td class="mono" style="color: var(--cinnabar)">￥{{ money(adj.amount) }}</td>
+                <td class="small muted">锁定月之后产生的退费</td>
+              </tr>
+              <tr v-if="!(revenue.adjustments || []).length">
+                <td>调整</td>
+                <td class="mono muted">—</td>
+                <td class="small muted">本期没有跨月退费调整</td>
+              </tr>
+              <tr>
+                <td><b>合计</b></td>
+                <td class="mono"><b>￥{{ money(revenue.received) }}</b></td>
+                <td class="small muted">本期业务 + 调整</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">赠课成本</b>
+          <span class="spacer"></span>
+          <span class="small muted">标准价 × 课时</span>
+        </div>
+        <div class="stack" style="margin-top: 8px; gap: 8px">
+          <div class="row" style="justify-content: space-between">
+            <span class="small">原赠成本</span>
+            <b class="mono">￥{{ money(giftCost.originalCost) }}</b>
+          </div>
+          <div class="row" style="justify-content: space-between">
+            <span class="small">已撤销</span>
+            <b class="mono" style="color: var(--cinnabar)">-￥{{ money(giftCost.revokedCost) }}</b>
+          </div>
+          <div class="row" style="justify-content: space-between; border-top: 1px dashed var(--line); padding-top: 8px">
+            <span class="small">净赠成本</span>
+            <b class="mono" style="color: var(--pine-deep)">￥{{ money(giftCost.netCost) }}</b>
+          </div>
+          <div class="small muted">
+            赠课 {{ giftCost.originalLessons || 0 }} 课时 · 已撤销 {{ giftCost.revokedLessons || 0 }} 课时 ·
+            净 {{ giftCost.netLessons || 0 }} 课时
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid grid-4 metric-row-5" style="margin-bottom: 14px">
       <div class="metric">
         <div class="m-label">排课节次</div>
@@ -173,6 +236,64 @@
         <div class="metric">
           <div class="m-label">学员人均贡献</div>
           <div class="m-value">￥{{ money(campusSummary.avgRevenuePerStudent) }}</div>
+        </div>
+      </div>
+      <div class="split" style="margin-bottom: 14px">
+        <div class="card pad-sm">
+          <div class="row">
+            <b class="card-title">营收归属口径</b>
+            <span class="spacer"></span>
+            <span class="small muted">调整已从本期合计中扣减</span>
+          </div>
+          <div class="table-wrap" style="margin-top: 8px">
+            <table class="table">
+              <thead><tr><th>口径</th><th>实收（净额）</th><th>说明</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>本期业务</td>
+                  <td class="mono">￥{{ money(campusBusinessReceived) }}</td>
+                  <td class="small muted">区间内订单按业务归属月入账</td>
+                </tr>
+                <tr>
+                  <td>调整</td>
+                  <td class="mono" :style="{ color: Number(campusSummary.adjustmentTotal) < 0 ? 'var(--cinnabar)' : 'inherit' }">
+                    ￥{{ money(campusSummary.adjustmentTotal) }}
+                  </td>
+                  <td class="small muted">锁定月之后的退费，不摊回原月</td>
+                </tr>
+                <tr>
+                  <td><b>合计</b></td>
+                  <td class="mono"><b>￥{{ money(campusSummary.received) }}</b></td>
+                  <td class="small muted">本期业务 + 调整</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card pad-sm">
+          <div class="row">
+            <b class="card-title">赠课成本</b>
+            <span class="spacer"></span>
+            <span class="small muted">标准价 × 课时</span>
+          </div>
+          <div class="stack" style="margin-top: 8px; gap: 8px">
+            <div class="row" style="justify-content: space-between">
+              <span class="small">原赠成本</span>
+              <b class="mono">￥{{ money(giftCost.originalCost) }}</b>
+            </div>
+            <div class="row" style="justify-content: space-between">
+              <span class="small">已撤销</span>
+              <b class="mono" style="color: var(--cinnabar)">-￥{{ money(giftCost.revokedCost) }}</b>
+            </div>
+            <div class="row" style="justify-content: space-between; border-top: 1px dashed var(--line); padding-top: 8px">
+              <span class="small">净赠成本</span>
+              <b class="mono" style="color: var(--pine-deep)">￥{{ money(giftCost.netCost) }}</b>
+            </div>
+            <div class="small muted">
+              赠课 {{ giftCost.originalLessons || 0 }} 课时 · 已撤销 {{ giftCost.revokedLessons || 0 }} 课时 ·
+              净 {{ giftCost.netLessons || 0 }} 课时
+            </div>
+          </div>
         </div>
       </div>
       <div class="card pad-sm">
@@ -450,7 +571,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 const lessonStatusLabel = (s) => ({
   PLANNED: '待上课', ONGOING: '进行中', PENDING_ROLLCALL: '待点名',
@@ -488,6 +609,8 @@ const teacherSummary = ref({})
 const teacherRows = ref([])
 const fillSummary = ref({})
 const fillRows = ref([])
+// 赠课成本：原赠成本 / 已撤销 / 净赠成本，按台账标准价 × 课时统计
+const giftCost = ref({})
 
 const teacherOpen = ref(false)
 const schedule = ref(null)
@@ -504,9 +627,10 @@ const isDeniedMessage = (message) => /无权限|无权|仅校长|没有权限/.t
 
 const loadOverview = async () => {
   // 测评完成率单独取：机构没开通课后测评时接口会 403，不能影响教务报表其他指标
-  const [data, assessmentData] = await Promise.all([
+  const [data, assessmentData, giftData] = await Promise.all([
     api.academicReport({ from: range.from, to: range.to }),
-    api.assessmentStats().catch(() => null)
+    api.assessmentStats().catch(() => null),
+    api.giftCost({ from: range.from, to: range.to })
   ])
   revenue.value = data.revenue || {}
   teaching.value = data.teaching || {}
@@ -514,13 +638,26 @@ const loadOverview = async () => {
   teacherRank.value = data.teacherRank || []
   warnings.value = data.warnings || []
   assessment.value = assessmentData ? assessmentData : { unavailable: true }
+  giftCost.value = giftData || {}
 }
 
 const loadCampus = async () => {
-  const data = await api.campusCompare({ from: range.from, to: range.to })
+  // 校区对比与教务概览同口径：调整期退费单列，赠课成本同样按区间统计
+  const [data, giftData] = await Promise.all([
+    api.campusCompare({ from: range.from, to: range.to }),
+    api.giftCost({ from: range.from, to: range.to })
+  ])
   campusSummary.value = data.summary || {}
   campuses.value = data.items || []
+  giftCost.value = giftData || {}
 }
+
+// 校区汇总里的 received 已扣过调整，本期业务 = 合计 − 调整（调整是负数）
+const campusBusinessReceived = computed(() => {
+  const total = Number(campusSummary.value.received || 0)
+  const adjustment = Number(campusSummary.value.adjustmentTotal || 0)
+  return (total - adjustment).toFixed(2)
+})
 
 const loadChannel = async () => {
   const data = await api.channelRoi({ from: range.from, to: range.to })

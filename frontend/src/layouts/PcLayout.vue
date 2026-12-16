@@ -252,6 +252,7 @@ const navGroups = [
     items: [
       { path: '/pc/dashboard', label: '经营工作台', icon: 'dashboard' },
       { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/month-close', label: '月结锁定', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] },
       { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/todos', label: '待办中心', icon: 'bell', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] }
     ]

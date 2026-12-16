@@ -55,6 +55,8 @@ const routes = [
       { path: 'referrals', component: () => import('../views/pc/Referrals.vue'), meta: { title: '转介绍奖励', sub: '老带新推荐、签约回写与奖励发放', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       { path: 'notices', component: () => import('../views/pc/Notices.vue'), meta: { title: '提醒中心', sub: '上课提醒生成、复制与发送', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'reports', component: () => import('../views/pc/Reports.vue'), meta: { title: '教务报表', sub: '营收、课耗、出勤与教师课时', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      // 月结：财务只读，锁定 / 解锁按钮在页面内按角色隐藏
+      { path: 'month-close', component: () => import('../views/pc/MonthClose.vue'), meta: { title: '月结锁定', sub: '锁定月快照 · 调整期入账 · 操作日志', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'payroll', component: () => import('../views/pc/Payroll.vue'), meta: { title: '教师课酬', sub: '课时 / 课消 / 人次规则 · 月度生成与复核', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'tv', component: () => import('../views/pc/TvBoard.vue'), meta: { title: '数据大屏', sub: '投屏用 · 多指标轮播', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'materials', component: () => import('../views/pc/Materials.vue'), meta: { title: '教材 · 图文课 · 测验', sub: 'AI 识别教材，生成图文课与课后测验', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
@@ -107,6 +109,8 @@ const routes = [
       { path: 'lesson/:id', component: () => import('../views/mobile/LessonDetail.vue'), meta: { title: '课堂点名', roles: TEACHING_ROLES } },
       { path: 'trials', component: () => import('../views/mobile/Trials.vue'), meta: { title: '试听跟进', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'reports', component: () => import('../views/mobile/Reports.vue'), meta: { title: '经营报表', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      // 移动端月结只读：能看快照、预检与日志，锁定 / 解锁引导到电脑端
+      { path: 'month-close', component: () => import('../views/mobile/MobileMonthClose.vue'), meta: { title: '月结快照', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'notices', component: () => import('../views/mobile/Notices.vue'), meta: { title: '提醒中心', roles: TEACHING_ROLES } },
       { path: 'leaves', component: () => import('../views/mobile/Leaves.vue'), meta: { title: '请假审批', roles: TEACHING_ROLES } },
       { path: 'album', component: () => import('../views/mobile/Album.vue'), meta: { title: '课堂相册', roles: TEACHING_ROLES } },

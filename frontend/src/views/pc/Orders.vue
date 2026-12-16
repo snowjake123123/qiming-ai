@@ -99,7 +99,13 @@
                 </div>
               </td>
               <td v-if="canCreateOrder" class="mono" :style="{ color: Number(o.unpaid) > 0 ? 'var(--cinnabar)' : 'inherit' }">￥{{ money(o.unpaid) }}</td>
-              <td><span class="tag" :class="statusTone(o.status)">{{ statusLabel(o.status) }}</span></td>
+              <td>
+                <span class="tag" :class="statusTone(o.status)">{{ statusLabel(o.status) }}</span>
+                <span v-if="revokeMap[o.id]" class="tag"
+                      :class="revokeMap[o.id].status === 'PENDING' ? 'tag-amber' : (revokeMap[o.id].status === 'APPROVED' ? 'tag-cinnabar' : 'tag-plain')">
+                  {{ revokeBadge(revokeMap[o.id]) }}
+                </span>
+              </td>
               <td class="small muted" style="max-width: 190px">{{ o.remark || '-' }}</td>
               <td class="small muted">{{ (o.createdAt || '').slice(0, 10) }}</td>
               <td>
@@ -745,6 +751,35 @@
           <div v-else class="empty">合同由校方生成后家长在线签署</div>
         </div>
 
+        <div v-if="detailOrder.pricingMode === 'GIFT'" class="card pad-sm">
+          <div class="row">
+            <b class="card-title">赠课撤销</b>
+            <span class="spacer"></span>
+            <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
+            <button v-if="canCreateOrder && detailOrder.status === 'PAID' && !pendingRevoke"
+                    class="btn btn-sm" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
+            <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
+          </div>
+          <div v-if="orderRevokes.length" style="margin-top: 8px">
+            <div v-for="r in orderRevokes" :key="r.id" class="row" style="padding: 4px 0">
+              <div class="small" style="flex: 1">
+                <b>{{ revokeStatusLabel(r.status) }}</b> · {{ r.lessons }} 课时 · 成本 ￥{{ money(r.costAmount) }}
+                <div class="small muted">
+                  {{ (r.appliedAt || '').replace('T', ' ').slice(0, 16) }} 发起 · {{ r.reason }}
+                  <template v-if="r.reviewedAt">
+                    · 审批 {{ (r.reviewedAt || '').replace('T', ' ').slice(0, 16) }}（{{ r.reviewedBy }}）
+                  </template>
+                </div>
+              </div>
+              <template v-if="canApproveRevoke && r.status === 'PENDING'">
+                <button class="btn btn-sm btn-primary" :disabled="saving" @click="reviewRevoke(r, true)">通过</button>
+                <button class="btn btn-sm btn-ghost" :disabled="saving" @click="reviewRevoke(r, false)">驳回</button>
+              </template>
+            </div>
+          </div>
+          <div v-else class="empty">撤销后回收课时并冲减台账成本，不影响订单实收与退款额</div>
+        </div>
+
         <div class="card pad-sm">
           <div class="row">
             <b class="card-title">电子发票</b>
@@ -785,6 +820,37 @@
               <button class="btn btn-sm btn-primary" :disabled="saving" @click="submitIssue">确认开具</button>
             </div>
           </div>
+        </div>
+      </div>
+    </Drawer>
+
+    <Drawer :open="giftRevokeOpen" :title="'撤销赠课 · ' + (detailOrder?.studentName || '')" width="520px"
+            @close="giftRevokeOpen = false">
+      <div class="stack">
+        <div class="info-line">
+          剩余可撤销 {{ detailOrder?.lessons || 0 }} 课时 ·
+          标准价 ￥{{ money(detailOrder?.standardUnitPrice) }}
+          <template v-if="detailOrder?.lessons">
+            · 预计冲减成本 ￥{{ money(Number(detailOrder.standardUnitPrice || 0) * Number(giftRevokeForm.lessons || 0)) }}
+          </template>
+        </div>
+        <div class="field">
+          <label>撤销课时</label>
+          <input v-model.number="giftRevokeForm.lessons" type="number" min="1" :max="detailOrder?.lessons || 0"
+                 class="input" />
+        </div>
+        <div class="field">
+          <label>撤销原因（必填）</label>
+          <textarea v-model.trim="giftRevokeForm.reason" class="input" rows="3"
+                    placeholder="如：家长放弃赠课 / 重复赠送 / 录入错误"></textarea>
+        </div>
+        <div class="row">
+          <span class="small muted">提交后进入审批，通过才回收课时并冲减成本</span>
+          <span class="spacer"></span>
+          <button class="btn" @click="giftRevokeOpen = false">取消</button>
+          <button class="btn btn-primary"
+                  :disabled="saving || !giftRevokeForm.reason || !giftRevokeForm.lessons"
+                  @click="submitGiftRevoke">提交审批</button>
         </div>
       </div>
     </Drawer>
@@ -938,14 +1004,106 @@ const orderInvoices = ref([])
 const issueTarget = ref(null)
 const issueForm = reactive({ invoiceNo: '', pdfUrl: '' })
 
+// 赠课撤销：列表角标只看最新一条；详情里展示全部记录并支持校长审批
+const revokeMap = ref({})
+const orderRevokes = ref([])
+const giftRevokeOpen = ref(false)
+const giftRevokeForm = reactive({ lessons: 0, reason: '' })
+const pendingRevoke = computed(() => orderRevokes.value.find((r) => r.status === 'PENDING'))
+const canApproveRevoke = computed(() => ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'].includes(auth.user?.role))
+const revokeStatusLabel = (status) => ({ PENDING: '审批中', APPROVED: '已撤销', REJECTED: '已驳回' }[status] || status)
+const revokeBadge = (revoke) => (revoke.status === 'PENDING' ? '撤销审批中'
+  : (revoke.status === 'APPROVED' ? '已撤销赠课' : '撤销已驳回'))
+
+const loadRevokeMap = async () => {
+  if (!canCreateOrder.value) {
+    revokeMap.value = {}
+    return
+  }
+  try {
+    const list = await api.giftRevokeList({})
+    const map = {}
+    // 后端按 id 倒序返回，同一订单保留最新一条
+    for (const row of list || []) {
+      if (!map[row.orderId]) map[row.orderId] = row
+    }
+    revokeMap.value = map
+  } catch (e) {
+    revokeMap.value = {}
+  }
+}
+
+const loadOrderRevokes = async (orderId) => {
+  try {
+    orderRevokes.value = await api.giftRevokesOfOrder(orderId)
+  } catch (e) {
+    orderRevokes.value = []
+  }
+}
+
+const openGiftRevoke = () => {
+  giftRevokeForm.lessons = detailOrder.value?.lessons || 0
+  giftRevokeForm.reason = ''
+  giftRevokeOpen.value = true
+}
+
+const submitGiftRevoke = async () => {
+  if (!detailOrder.value || !giftRevokeForm.reason) {
+    notify('请填写撤销原因')
+    return
+  }
+  saving.value = true
+  try {
+    await api.applyGiftRevoke(detailOrder.value.id, {
+      lessons: Number(giftRevokeForm.lessons) || null,
+      reason: giftRevokeForm.reason
+    })
+    giftRevokeOpen.value = false
+    notify('撤销申请已提交，等待审批')
+    await loadOrderRevokes(detailOrder.value.id)
+    await Promise.all([loadOrders(), loadRevokeMap()])
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+const reviewRevoke = async (revoke, approved) => {
+  if (!window.confirm(approved
+    ? `确认通过撤销 ${revoke.lessons} 课时？通过后会回收课时并冲减台账成本。`
+    : '确认驳回该赠课撤销申请？')) return
+  saving.value = true
+  try {
+    await api.reviewGiftRevoke(revoke.id, { approved, remark: approved ? '订单页审批通过' : '订单页驳回' })
+    notify(approved ? '已通过撤销，课时与成本已冲减' : '已驳回撤销申请')
+    if (detailOrder.value) {
+      await loadOrderRevokes(detailOrder.value.id)
+      await loadContracts(detailOrder.value.id)
+      const refreshed = await loadOrders()
+      if (refreshed) {
+        const current = orders.value.find((o) => o.id === detailOrder.value.id)
+        if (current) detailOrder.value = current
+      }
+      await loadRevokeMap()
+    }
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
 const openDetail = async (order) => {
   detailOrder.value = order
   detailOpen.value = true
   payments.value = []
   orderContracts.value = []
   orderInvoices.value = []
+  orderRevokes.value = []
   issueTarget.value = null
-  await Promise.all([loadPayments(order.id), loadContracts(order.id), loadInvoices(order.id)])
+  await Promise.all([loadPayments(order.id), loadContracts(order.id), loadInvoices(order.id),
+    loadOrderRevokes(order.id)])
 }
 
 const loadPayments = async (orderId) => {
@@ -1228,6 +1386,7 @@ const loadOrders = async () => {
     const data = await api.orders({ status: status.value, from: range.from, to: range.to })
     orders.value = data.items || []
     summary.value = data.summary || {}
+    await loadRevokeMap()
     return true
   } catch (e) {
     notify(e.message)
