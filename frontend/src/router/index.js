@@ -183,9 +183,9 @@ const ensureChunkOverlayStyle = () => {
 #${CHUNK_OVERLAY_ID}{position:fixed;top:0;right:0;bottom:0;left:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#fff;color:#232A23;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
 #${CHUNK_OVERLAY_ID} .qm-chunk-card{max-width:360px;padding:32px 24px;text-align:center;}
 #${CHUNK_OVERLAY_ID} .qm-chunk-text{margin:0 0 20px;font-size:16px;line-height:1.6;}
-#${CHUNK_OVERLAY_ID} .qm-chunk-btn{cursor:pointer;height:36px;padding:0 20px;border:none;border-radius:6px;background:#17524A;color:#fff;font-size:14px;line-height:36px;}
-#${CHUNK_OVERLAY_ID} .qm-chunk-btn:hover{background:#0F3B35;}
-#${CHUNK_OVERLAY_ID} .qm-chunk-btn:focus-visible{outline:2px solid #17524A;outline-offset:2px;}
+#${CHUNK_OVERLAY_ID} .qm-chunk-btn{cursor:pointer;height:36px;padding:0 20px;border:none;border-radius:6px;background:var(--pine);color:#fff;font-size:14px;line-height:36px;}
+#${CHUNK_OVERLAY_ID} .qm-chunk-btn:hover{background:var(--pine-deep);}
+#${CHUNK_OVERLAY_ID} .qm-chunk-btn:focus-visible{outline:2px solid var(--pine);outline-offset:2px;}
 `
   document.head.appendChild(style)
 }

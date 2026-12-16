@@ -12,7 +12,48 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置分区">
+        <div class="nav-group-label">外观</div>
+        <button :class="{ on: activeSection === 'appearance' }" @click="jumpTo('appearance')">外观与主题</button>
+        <div class="nav-group-label">业务规则</div>
+        <button :class="{ on: activeSection === 'lead' }" @click="jumpTo('lead')">线索与转介绍</button>
+        <button :class="{ on: activeSection === 'points' }" @click="jumpTo('points')">积分与投屏</button>
+        <button :class="{ on: activeSection === 'attendance' }" @click="jumpTo('attendance')">唤醒与考勤</button>
+        <div class="nav-group-label">收款与合同</div>
+        <button :class="{ on: activeSection === 'pay' }" @click="jumpTo('pay')">在线支付与合同</button>
+        <div class="nav-group-label">安全与工具</div>
+        <button :class="{ on: activeSection === 'perm' }" @click="jumpTo('perm')">角色与权限</button>
+        <button :class="{ on: activeSection === 'other' }" @click="jumpTo('other')">语音与其他入口</button>
+        <button :class="{ on: activeSection === 'repair' }" @click="jumpTo('repair')">数据修复</button>
+      </nav>
+
+      <div class="settings-main">
+        <div id="set-appearance" class="card">
+          <div class="card-title">外观</div>
+          <div class="small muted" style="margin-top: 4px">
+            选择界面主题，点击即时生效并保存在本机（localStorage），刷新和跨页面保持；不影响业务数据与权限。
+          </div>
+          <div class="theme-grid">
+            <button v-for="item in THEMES" :key="item.id" class="theme-card"
+                    :class="{ on: theme === item.id }" :data-theme-preview="item.id"
+                    @click="chooseTheme(item.id)">
+              <span class="theme-swatch" aria-hidden="true">
+                <i class="sw-side"></i>
+                <span class="sw-body"><i></i></span>
+              </span>
+              <span>
+                <b>{{ item.name }}</b>
+                <span>{{ item.desc }}</span>
+              </span>
+            </button>
+          </div>
+          <div class="small muted" style="margin-top: 10px">
+            当前主题：{{ themeName }}。经典松绿为主题的可选项，后续新增页面同样复用语义 token。
+          </div>
+        </div>
+
+    <div class="card" id="set-lead">
       <div class="card-title">线索公海规则</div>
       <div class="small muted" style="margin-top: 4px">
         认领后线索进入我的私海；释放到公海后其他顾问可以认领；校长随时可以分配或接管。
@@ -100,7 +141,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-points">
       <div class="card-title">学员积分与礼品</div>
       <div class="small muted" style="margin-top: 4px">
         打卡、作业提交成功时按下面分值自动加分（同一条记录只加一次）；活动积分由老师在学员档案里手动发放。
@@ -253,7 +294,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-pay">
       <div class="row">
         <div>
           <div class="card-title">在线支付</div>
@@ -526,7 +567,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-attendance">
       <div class="card-title">沉睡客户与自动唤醒</div>
       <div class="small muted" style="margin-top: 4px">
         长期未跟进且未成交、试听后长期未转化的客户会自动判定为沉睡，系统生成站内待办并推荐跟进话术；
@@ -619,7 +660,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-perm">
       <div class="row">
         <div class="card-title" style="margin: 0">角色与权限</div>
         <span class="spacer"></span>
@@ -760,7 +801,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-other">
       <div class="row">
         <div class="card-title" style="margin: 0">语音识别（豆包）</div>
         <span class="spacer"></span>
@@ -800,7 +841,7 @@
     </div>
 
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-repair">
       <div class="row">
         <div>
           <div class="card-title">数据修复 · 历史赠课补发</div>
@@ -854,6 +895,8 @@
       <div v-if="giftBackfill.lastResult" class="small" style="margin-top: 8px">
         {{ giftBackfill.lastResult }}
       </div>
+      </div>
+      </div>
     </div>
 
     <Toast :text="toast" />
@@ -861,7 +904,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { permissionApi } from '../../api/permission'
@@ -872,6 +915,7 @@ import { tvShareApi } from '../../api/tvShare'
 import { paymentAdminApi } from '../../api/paymentAdmin'
 import { contractApi } from '../../api/contract'
 import { giftBackfillApi } from '../../api/giftBackfill'
+import { THEMES, applyTheme } from '../../theme'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
@@ -1108,6 +1152,35 @@ const v3Loading = ref(false)
 const v3Saving = ref(false)
 const v3Loaded = ref(false)
 const v3Error = ref('')
+
+// ===== 外观主题：calm 默认，legacy 保留历史视觉；写 localStorage，刷新与跨页保持 =====
+const theme = ref(document.documentElement.getAttribute('data-theme') === 'legacy' ? 'legacy' : 'calm')
+const themeName = computed(() => THEMES.find((item) => item.id === theme.value)?.name || 'Calm 蓝')
+const activeSection = ref('appearance')
+const settingsSections = ['appearance', 'lead', 'points', 'attendance', 'pay', 'perm', 'other', 'repair']
+const chooseTheme = (id) => {
+  theme.value = applyTheme(id)
+  notify(theme.value === 'legacy' ? '已切换到经典松绿' : '已切换到 Calm 蓝')
+}
+const jumpTo = (id) => {
+  activeSection.value = id
+  document.getElementById('set-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+let settingsObserver = null
+onMounted(() => {
+  settingsObserver = new IntersectionObserver((entries) => {
+    const visible = entries.filter((entry) => entry.isIntersecting)
+      .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0]
+    if (visible) {
+      activeSection.value = visible.target.id.replace('set-', '')
+    }
+  }, { rootMargin: '-96px 0px -60% 0px', threshold: [0.05, 0.3, 0.6] })
+  settingsSections.forEach((id) => {
+    const el = document.getElementById('set-' + id)
+    if (el) settingsObserver.observe(el)
+  })
+})
+onBeforeUnmount(() => settingsObserver?.disconnect())
 
 const loadV3Config = async () => {
   v3Loading.value = true

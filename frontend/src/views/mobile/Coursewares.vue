@@ -203,7 +203,7 @@ onMounted(load)
 
 <style scoped>
 .cw-item { align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-.cw-thumb { width: 72px; height: 52px; flex: none; border-radius: 8px; overflow: hidden; background: linear-gradient(135deg, #1E6359, #2E7D5B); display: grid; place-items: center; }
+.cw-thumb { width: 72px; height: 52px; flex: none; border-radius: 8px; overflow: hidden; background: linear-gradient(135deg, var(--pine-hover), var(--jade)); display: grid; place-items: center; }
 .cw-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 .cw-thumb-empty { font-size: 10px; color: rgba(255,255,255,.75); }
 .cw-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }

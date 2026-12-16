@@ -228,7 +228,7 @@ onMounted(load)
 .submit-card { padding: 15px 16px; }
 .submit-hint { display: flex; align-items: center; justify-content: center; gap: 5px; margin-top: 8px; font-size: 12px; color: var(--amber); background: var(--amber-soft); border-radius: 9px; padding: 7px 10px; }
 .photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
-.photo { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #EFEBDF; display: block; }
+.photo { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--c-surface-2); display: block; }
 .photo img { width: 100%; height: 100%; object-fit: cover; }
 .photo.add { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--ink-3); font-size: 10.5px; border-style: dashed; }
 .photo .remove { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(0, 0, 0, .5); color: #fff; font-size: 14px; line-height: 18px; padding: 0; }

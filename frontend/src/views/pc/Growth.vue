@@ -51,7 +51,7 @@
           <div class="dim-list">
             <div v-for="dim in radar" :key="dim.dimension" class="dim-row">
               <span class="dim-name">{{ dim.label }}</span>
-              <div class="progress"><i :style="{ width: dim.score + '%', background: dim.score >= 80 ? 'var(--jade)' : dim.score >= 65 ? 'var(--amber)' : 'var(--cinnabar)' }"></i></div>
+              <div class="progress"><i :style="{ width: dim.score + '%', background: dim.score >= 80 ? cssColor('--jade') : dim.score >= 65 ? cssColor('--amber') : cssColor('--cinnabar') }"></i></div>
               <span class="mono dim-score">{{ dim.score }}</span>
             </div>
           </div>
@@ -91,6 +91,7 @@ import Icon from '../../components/Icon.vue'
 import Chart from '../../components/Chart.vue'
 import AiBlock from '../../components/AiBlock.vue'
 import Toast from '../../components/Toast.vue'
+import { cssColor } from '../../theme'
 
 const students = ref([])
 const studentId = ref(null)
@@ -128,17 +129,17 @@ const radarOption = computed(() => {
     radar: {
       indicator: radar.value.map((d) => ({ name: d.label, max: 100 })),
       radius: '66%',
-      splitArea: { areaStyle: { color: ['#FBF7EC', '#FFFDF7'] } },
+      splitArea: { areaStyle: { color: [cssColor('--table-hover'), cssColor('--card')] } },
       axisName: { color: '#5A6358', fontSize: 12 },
-      splitLine: { lineStyle: { color: '#E2DCCB' } },
-      axisLine: { lineStyle: { color: '#E2DCCB' } }
+      splitLine: { lineStyle: { color: cssColor('--line') } },
+      axisLine: { lineStyle: { color: cssColor('--line') } }
     },
     series: [{
       type: 'radar',
       data: [{ value: radar.value.map((d) => d.score), name: '当前能力' }],
       symbolSize: 5,
-      lineStyle: { color: '#C0452F', width: 2 },
-      itemStyle: { color: '#C0452F' },
+      lineStyle: { color: cssColor('--cinnabar'), width: 2 },
+      itemStyle: { color: cssColor('--cinnabar') },
       areaStyle: { color: 'rgba(192,69,47,.16)' }
     }]
   }
@@ -148,12 +149,12 @@ const trendOption = computed(() => {
   if (!trend.value.length) return null
   return {
     grid: { left: 38, right: 16, top: 20, bottom: 28 },
-    xAxis: { type: 'category', data: trend.value.map((t) => t.date.slice(5)), axisLine: { lineStyle: { color: '#D8D1BD' } }, axisLabel: { color: '#8C9389', fontSize: 11 } },
-    yAxis: { type: 'value', min: 40, max: 100, splitLine: { lineStyle: { color: '#EEE9DA' } }, axisLabel: { color: '#8C9389', fontSize: 11 } },
+    xAxis: { type: 'category', data: trend.value.map((t) => t.date.slice(5)), axisLine: { lineStyle: { color: cssColor('--line-2') } }, axisLabel: { color: cssColor('--c-muted'), fontSize: 11 } },
+    yAxis: { type: 'value', min: 40, max: 100, splitLine: { lineStyle: { color: cssColor('--c-surface-3') } }, axisLabel: { color: cssColor('--c-muted'), fontSize: 11 } },
     tooltip: { trigger: 'axis' },
     series: [{
       type: 'line', smooth: true, data: trend.value.map((t) => t.score),
-      lineStyle: { color: '#17524A', width: 2.5 }, itemStyle: { color: '#17524A' },
+      lineStyle: { color: cssColor('--pine'), width: 2.5 }, itemStyle: { color: cssColor('--pine') },
       areaStyle: { color: 'rgba(23,82,74,.10)' }
     }]
   }
@@ -163,8 +164,8 @@ const checkinOption = computed(() => {
   if (!checkinTrend.value.length) return null
   return {
     grid: { left: 34, right: 12, top: 14, bottom: 24 },
-    xAxis: { type: 'category', data: checkinTrend.value.map((t) => t.date.slice(5)), axisLabel: { color: '#8C9389', fontSize: 10 }, axisLine: { lineStyle: { color: '#D8D1BD' } } },
-    yAxis: { type: 'value', min: 40, max: 100, splitLine: { lineStyle: { color: '#EEE9DA' } }, axisLabel: { color: '#8C9389', fontSize: 10 } },
+    xAxis: { type: 'category', data: checkinTrend.value.map((t) => t.date.slice(5)), axisLabel: { color: cssColor('--c-muted'), fontSize: 10 }, axisLine: { lineStyle: { color: cssColor('--line-2') } } },
+    yAxis: { type: 'value', min: 40, max: 100, splitLine: { lineStyle: { color: cssColor('--c-surface-3') } }, axisLabel: { color: cssColor('--c-muted'), fontSize: 10 } },
     tooltip: { trigger: 'axis' },
     series: [{
       type: 'line', smooth: true, data: checkinTrend.value.map((t) => t.score),

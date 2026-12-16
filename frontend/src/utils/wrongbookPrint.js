@@ -1,6 +1,8 @@
 // 错题打印：纯前端新窗口输出，不新增后端接口。
 // PC 可在点击后先开窗再异步取全量；家长端直接打印当前列表。
 
+import { cssColor } from '../theme'
+
 const escapeHtml = (value) => String(value ?? '')
   .replaceAll('&', '&amp;')
   .replaceAll('<', '&lt;')
@@ -30,14 +32,16 @@ const docHtml = ({ studentName, date, items, title }) => {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>${escapeHtml(title || '错题本打印')}</title>
 <style>
+  /* 新窗口拿不到主文档的 CSS 变量，打印前把当前主题值写进来 */
+  :root { --pine: ${cssColor('--pine')}; --pine-deep: ${cssColor('--pine-deep')}; }
   @page { margin: 16mm; }
   * { box-sizing: border-box; }
   body { margin: 0; color: #1f2925; font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  header { padding-bottom: 12px; border-bottom: 2px solid #17524a; }
+  header { padding-bottom: 12px; border-bottom: 2px solid var(--pine); }
   h1 { margin: 0 0 6px; font-size: 22px; }
   .meta { color: #5d6b65; font-size: 13px; }
   .wrong { padding: 14px 0; border-bottom: 1px dashed #b9c4bf; break-inside: avoid; }
-  .wrong h2 { margin: 0 0 6px; color: #17524a; font-size: 15px; }
+  .wrong h2 { margin: 0 0 6px; color: var(--pine); font-size: 15px; }
   .question { white-space: normal; word-break: break-word; font-weight: 600; }
   dl { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin: 10px 0 0; }
   dl div { display: flex; gap: 6px; min-width: 0; }

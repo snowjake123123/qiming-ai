@@ -76,7 +76,7 @@ defineProps({
 
 <style scoped>
 .cb { display: flex; flex-direction: column; gap: 10px; }
-.cb-cover { background: linear-gradient(135deg, #17524A, #2E7D5B); color: #F4F1E6; border-radius: 14px; padding: 20px 16px; display: flex; flex-direction: column; gap: 6px; }
+.cb-cover { background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); border-radius: 14px; padding: 20px 16px; display: flex; flex-direction: column; gap: 6px; }
 .cb-cover b { font-family: var(--kai); font-size: 19px; letter-spacing: .5px; }
 .cb-cover span { font-size: 11.5px; opacity: .82; }
 .cb-heading { font-family: var(--kai); font-size: 16px; color: var(--pine-deep); padding-top: 4px; border-left: 3px solid var(--cinnabar); padding-left: 9px; }

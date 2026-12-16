@@ -973,7 +973,7 @@ watch(() => route.params.id, async (id, old) => {
 .score { text-align: right; flex: none; }
 .score b { display: block; font-family: var(--num); font-size: 22px; color: var(--pine-deep); line-height: 1.1; }
 .delta { font-size: 10.5px; color: var(--ink-3); }
-.delta.up { color: #246B4C; }
+.delta.up { color: var(--c-success); }
 .delta.down { color: var(--cinnabar); }
 .kv-line { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; font-size: 13px; padding: 4px 0; }
 .kv-line > span { color: var(--ink-3); flex: none; }

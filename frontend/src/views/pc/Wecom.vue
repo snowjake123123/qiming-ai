@@ -1097,7 +1097,7 @@ onBeforeUnmount(() => {
 .conv-head { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
 .conv-list { flex: 1; overflow-y: auto; padding: 6px; }
 .conv-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 9px; border-radius: 10px; border: none; background: transparent; text-align: left; }
-.conv-item:hover { background: #FBF7EC; }
+.conv-item:hover { background: var(--table-hover); }
 .conv-item.on { background: var(--pine-soft); }
 .conv-meta { flex: 1; min-width: 0; }
 .conv-meta b { display: block; font-size: 13px; }
@@ -1131,7 +1131,7 @@ onBeforeUnmount(() => {
 .chat-panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
 .chat-head { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #FBF8EF; }
-.analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #FFFDF7, #FBF7EC); padding: 11px 14px; }
+.analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }
 .memory-card { border-bottom: 1px solid var(--line); background: linear-gradient(135deg, #EDF5F0, #FBF8ED); padding: 9px 14px; display: flex; flex-direction: column; gap: 4px; }
 .memory-card.empty { opacity: .9; }
 .memory-card p { margin: 0; color: var(--ink-2); line-height: 1.65; }
@@ -1152,7 +1152,7 @@ onBeforeUnmount(() => {
 .emoji-item { border: none; background: transparent; font-size: 19px; line-height: 30px; border-radius: 6px; }
 .emoji-item:hover { background: var(--paper); }
 .bubble-in { background: #fff; border: 1px solid var(--line); border-top-left-radius: 4px; }
-.bubble-out { background: var(--pine); color: #F4F1E6; border-top-right-radius: 4px; }
+.bubble-out { background: var(--pine); color: var(--on-dark); border-top-right-radius: 4px; }
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
 .composer { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); align-items: flex-end; position: relative; }
 .composer .textarea { min-height: 46px; }

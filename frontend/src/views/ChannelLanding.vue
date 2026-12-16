@@ -208,7 +208,7 @@ onMounted(load)
 .cl-tips i { width: 17px; height: 17px; border-radius: 50%; background: var(--jade-soft); color: var(--pine); font-style: normal; font-size: 10px; display: grid; place-items: center; flex: none; }
 .cl-actions { display: flex; gap: 8px; margin-top: 15px; }
 .cl-btn { flex: 1; height: 42px; border-radius: 11px; border: 1px solid var(--line-2); background: #fff; font-size: 13px; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
-.cl-btn.primary { background: var(--pine); border-color: var(--pine); color: #F7EDDD; font-weight: 600; }
+.cl-btn.primary { background: var(--pine); border-color: var(--pine); color: var(--on-strong) ; font-weight: 600; }
 .cl-btn.ghost { color: var(--pine-deep); border-color: #CFE0D4; background: #F4F8F4; }
 .cl-btn.block { width: 100%; margin-top: 4px; }
 .cl-btn:disabled { opacity: .6; }

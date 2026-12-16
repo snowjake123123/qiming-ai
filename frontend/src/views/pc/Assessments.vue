@@ -198,6 +198,7 @@ import { api } from '../../api'
 import Chart from '../../components/Chart.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
+import { cssColor } from '../../theme'
 
 const router = useRouter()
 const loading = ref(false)
@@ -217,7 +218,7 @@ const notify = (text) => {
   toast.value = text
   setTimeout(() => (toast.value = ''), 2200)
 }
-const scoreColor = (score) => (score == null ? 'var(--ink-2)' : score >= 85 ? 'var(--jade)' : score >= 60 ? 'var(--amber)' : 'var(--cinnabar)')
+const scoreColor = (score) => (score == null ? cssColor('--ink-2') : score >= 85 ? cssColor('--jade') : score >= 60 ? cssColor('--amber') : cssColor('--cinnabar'))
 const riskLabel = (risk) => ({ HIGH: '高流失风险', MID: '需关注', LOW: '稳定' }[risk] || risk)
 const riskTag = (risk) => ({ HIGH: 'tag-cinnabar', MID: 'tag-amber', LOW: 'tag-jade' }[risk] || 'tag-plain')
 
@@ -240,7 +241,7 @@ const reportOption = computed(() => {
     series: [{
       type: 'line', smooth: true, symbolSize: 6,
       data: trend.map((point) => point.score),
-      lineStyle: { color: '#1E6359', width: 2 },
+      lineStyle: { color: cssColor('--pine-hover'), width: 2 },
       itemStyle: { color: '#C25B3F' }
     }]
   }

@@ -111,7 +111,7 @@ onMounted(async () => {
 .survey { min-height: 100vh; background: var(--paper); padding: 24px 14px 40px; display: flex; justify-content: center; }
 .survey-card { width: 100%; max-width: 520px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; height: fit-content; }
 .survey-head { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; border-bottom: 1px dashed var(--line-2); }
-.survey-head .seal { width: 36px; height: 36px; border: 1.4px solid #D9755C; color: #C0452F; border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 14px; transform: rotate(-4deg); }
+.survey-head .seal { width: 36px; height: 36px; border: 1.4px solid var(--seal-border); color: var(--cinnabar); border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 14px; transform: rotate(-4deg); }
 .survey-head b { display: block; font-size: 15px; color: var(--pine-deep); }
 .survey-head span { font-size: 11px; color: var(--ink-3); }
 .survey-title { margin-top: 16px; font-size: 17px; font-weight: 600; color: var(--pine-deep); }

@@ -48,5 +48,5 @@ const isOn = (item) => route.path === item.to
   white-space: nowrap;
 }
 .module-tab:hover { background: #F5F1E8; }
-.module-tab.on { background: var(--pine); color: #F7EDDD; }
+.module-tab.on { background: var(--pine); color: var(--on-strong) ; }
 </style>

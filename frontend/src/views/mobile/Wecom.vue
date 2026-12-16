@@ -402,7 +402,7 @@ onBeforeUnmount(() => {
 .picker-list { margin-top: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .picker-item { text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; background: #fff; display: flex; flex-direction: column; gap: 2px; }
 .messages { display: flex; flex-direction: column; gap: 10px; padding: 12px 2px; min-height: calc(100vh - 320px); }
-.analysis { background: #FFFDF7; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.analysis { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
 .reply-chip { text-align: left; border: 1px dashed var(--line-2); background: #fff; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; color: var(--ink-2); }
 .msg-row { display: flex; }
 .msg-row.out { justify-content: flex-end; }
@@ -421,7 +421,7 @@ onBeforeUnmount(() => {
 .image-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .8); z-index: 100; display: grid; place-items: center; padding: 18px; }
 .image-preview { max-width: 94vw; max-height: 88vh; border-radius: 8px; }
 .bubble-in { background: #fff; border: 1px solid var(--line); border-top-left-radius: 4px; }
-.bubble-out { background: var(--pine); color: #F4F1E6; border-top-right-radius: 4px; }
+.bubble-out { background: var(--pine); color: var(--on-dark); border-top-right-radius: 4px; }
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
 .auto-mark { font-style: normal; font-size: 9.5px; background: rgba(255,255,255,.22); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
 </style>

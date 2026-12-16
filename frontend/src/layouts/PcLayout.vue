@@ -51,7 +51,7 @@
           <div class="small muted" style="margin-top: 4px">
             {{ quota.packageName || '套餐' }} · 模型：{{ quota.modelConfigured ? quota.model : '未配置' }}
           </div>
-          <div v-if="quota.alertLevel && quota.alertLevel !== 'NORMAL'" class="small" style="margin-top: 4px; color: #E89A5A">
+          <div v-if="quota.alertLevel && quota.alertLevel !== 'NORMAL'" class="small" style="margin-top: 4px; color: var(--seal-accent)">
             {{ quota.alertLevel === 'EMPTY' ? '积分已用完，AI 功能暂停' : '积分不足，请及时充值' }}
           </div>
         </div>
@@ -532,37 +532,37 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .shell { display: flex; min-height: 100vh; }
-.side { width: 232px; flex: none; background: var(--pine-deep); color: #E9EFE9; padding: 22px 16px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+.side { width: 232px; flex: none; background: var(--pine-deep); color: var(--sidebar-text); padding: 22px 16px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 4px 18px; border-bottom: 1px solid rgba(255,255,255,.09); }
-.seal { width: 38px; height: 38px; border: 1.4px solid #D9755C; color: #E89A5A; border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
-.brand b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 2px; color: #F4F1E6; }
-.brand span { font-size: 10.5px; color: #9DB3A9; }
+.seal { width: 38px; height: 38px; border: 1.4px solid var(--seal-border); color: var(--seal-accent); border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
+.brand b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 2px; color: var(--on-dark); }
+.brand span { font-size: 10.5px; color: var(--sidebar-muted); }
 .nav { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
 /* 分组标题改为按钮：颜色 / 字号 / 字间距与按钮基础复位统一在 global.css 的 .nav-group 中定义 */
 .nav-group { padding: 12px 11px 5px; }
 /* 分组内的菜单项容器，保持与 .nav 一致的纵向节奏 */
 .nav-items { display: flex; flex-direction: column; gap: 2px; }
 .nav-search { padding: 12px 8px 2px; }
-.nav-search .input { height: 32px; font-size: 12.5px; background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .14); color: #E9EFE9; }
-.nav-search .input::placeholder { color: #B9CCC2; }
+.nav-search .input { height: 32px; font-size: 12.5px; background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .14); color: var(--sidebar-text); }
+.nav-search .input::placeholder { color: var(--sidebar-muted); }
 .nav-toggle { cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
-.nav-toggle:hover { color: #D7E3DA; }
-.nav-toggle:focus-visible { outline: 2px solid #B9CCC2; outline-offset: 2px; border-radius: 6px; }
+.nav-toggle:hover { color: var(--sidebar-hover-text); }
+.nav-toggle:focus-visible { outline: 2px solid var(--sidebar-muted); outline-offset: 2px; border-radius: 6px; }
 .nav-caret { font-size: 10px; opacity: .6; }
-.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: 9px; font-size: 13.5px; color: #C3D0C7; transition: .16s; position: relative; }
+.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: 9px; font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
 .nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
-.nav-item.on { background: #1E6359; color: #fff; font-weight: 600; }
+.nav-item.on { background: var(--pine-hover); color: #fff; font-weight: 600; }
 .nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
 .side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
 .quota { background: rgba(255,255,255,.05); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
-/* 深松绿底上提高积分说明文字对比度（#CBD7CF 对比度 ≥ 4.5:1），字号同步提到 12.5px */
-.quota .small { color: #CBD7CF; font-size: 12.5px; }
+/* 深松绿底上提高积分说明文字对比度（var(--sidebar-muted) 对比度 ≥ 4.5:1），字号同步提到 12.5px */
+.quota .small { color: var(--sidebar-muted); font-size: 12.5px; }
 .quota .progress { background: rgba(255,255,255,.12); }
 .user-row { display: flex; align-items: center; gap: 9px; }
 .user-row .meta { flex: 1; min-width: 0; }
-.user-row .meta b { display: block; font-size: 13px; color: #F4F1E6; }
-.user-row .meta span { font-size: 10.5px; color: #9DB3A9; display: block; }
-.user-row .btn { color: #C3D0C7; border-color: rgba(255,255,255,.18); background: transparent; }
+.user-row .meta b { display: block; font-size: 13px; color: var(--on-dark); }
+.user-row .meta span { font-size: 10.5px; color: var(--sidebar-muted); display: block; }
+.user-row .btn { color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 30px 12px; border-bottom: 1px solid var(--line); background: rgba(245,242,233,.86); backdrop-filter: blur(6px); position: sticky; top: 0; z-index: 20; flex-wrap: wrap; row-gap: 8px; }
 /* 右侧工具组在窄屏换行，避免整行把文档撑出横向滚动 */
@@ -575,7 +575,7 @@ onBeforeUnmount(() => {
 .status-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .status-pill.pill-on { border-color: #CFE0D6; background: #F7FBF8; color: var(--pine); }
 .status-pill.pill-on i { background: var(--jade); box-shadow: 0 0 0 3px rgba(46,125,91,.16); }
-.status-pill.pill-warn { border-color: #E4D5B4; background: #FDF9F0; color: var(--amber); }
+.status-pill.pill-warn { border-color: var(--info-border); background: #FDF9F0; color: var(--amber); }
 .status-pill.pill-warn i { background: var(--amber); }
 .status-pill.pill-off i { background: var(--ink-3); }
 .status-pill:hover { border-color: var(--pine); }
@@ -589,7 +589,7 @@ onBeforeUnmount(() => {
 .nav-mask { position: fixed; inset: 0; background: rgba(18, 36, 32, .42); z-index: 80; display: flex; }
 .nav-panel { width: min(310px, 86vw); height: 100%; background: var(--pine-deep); padding: 18px 16px 22px; display: flex; flex-direction: column; overflow-y: auto; }
 .nav-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(255,255,255,.09); padding-bottom: 14px; }
-.nav-close { color: #C3D0C7; border-color: rgba(255,255,255,.18); background: transparent; }
+.nav-close { color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
 .top-title { min-width: 0; }
 @media (max-width: 980px) {
   .top-action-text { display: none; }

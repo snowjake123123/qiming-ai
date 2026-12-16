@@ -216,7 +216,7 @@ onMounted(load)
 
 <style scoped>
 .photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.photo { aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #EFEBDF; }
+.photo { aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--c-surface-2); }
 .photo img { width: 100%; height: 100%; object-fit: cover; }
 .ai-part { margin-top: 9px; font-size: 12.5px; line-height: 1.7; color: var(--ink-2); }
 .ai-part b { display: block; color: var(--ink); margin-bottom: 2px; }

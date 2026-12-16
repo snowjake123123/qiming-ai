@@ -3,7 +3,12 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router, { isChunkLoadError, showChunkLoadErrorOverlay } from './router'
 import { useAuthStore } from './stores/auth'
+import { initTheme, syncThemeAcrossTabs } from './theme'
 import './styles/global.css'
+import './styles/calm.css'
+
+initTheme()
+syncThemeAcrossTabs()
 
 // 全局兜底：并非所有懒加载失败都会经过 router.onError（例如非路由触发的动态 import、
 // 组件内部手动 import()）。这类 Promise 无人 catch 时会静默白屏，

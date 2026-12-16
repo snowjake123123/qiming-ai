@@ -1,5 +1,5 @@
 <template>
-  <div class="m-page">
+  <div class="m-page calm-m-messages">
     <div class="row" style="margin-bottom: 10px">
       <div>
         <h1 class="m-greet" style="font-size: 20px">站内信</h1>

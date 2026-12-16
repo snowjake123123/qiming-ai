@@ -340,7 +340,7 @@ onMounted(async () => {
 .confirm-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--cinnabar-soft); color: var(--cinnabar); display: grid; place-items: center; margin-right: 9px; }
 .student-list { display: flex; flex-direction: column; gap: 6px; max-height: 620px; overflow-y: auto; }
 .student-item { display: flex; align-items: center; gap: 9px; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 10px; padding: 8px 9px; transition: .15s; }
-.student-item:hover { background: #FBF7EC; }
+.student-item:hover { background: var(--table-hover); }
 .student-item.on { background: var(--pine-soft); border-color: #CFE0D6; }
 .student-item .meta { flex: 1; min-width: 0; }
 .student-item .meta b { display: block; font-size: 13px; }

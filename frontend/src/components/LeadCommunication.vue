@@ -319,7 +319,7 @@ watch(() => props.lead?.id, () => {
 <style scoped>
 .bind-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .bind-name { font-size: 15px; color: var(--pine-deep); }
-.unbind-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid #E8C4B9; }
+.unbind-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid var(--warn-border); }
 .comm-head { display: flex; align-items: center; gap: 8px; }
 .comm-timeline { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
 .comm-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fff; }

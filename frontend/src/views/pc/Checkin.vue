@@ -493,7 +493,7 @@ onUnmounted(releaseStream)
 .transcript-box { margin-top: 10px; background: #FBF8EF; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
 .transcript-text { margin-top: 4px; color: var(--ink-2); line-height: 1.6; word-break: break-word; }
 .score-ring { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; flex: none;
-  background: conic-gradient(var(--c) calc(var(--p) * 1%), #EEE9DA 0); position: relative; }
+  background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--c-surface-3) 0); position: relative; }
 .score-ring::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--card); }
 .score-ring span { position: relative; font-size: 15px; color: var(--ink); }
 .record-area { text-align: center; border: 1px dashed var(--line-2); border-radius: 12px; padding: 16px 12px; background: #FCFAF3; }

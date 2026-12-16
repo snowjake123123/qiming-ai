@@ -4,6 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>启明AI · 教育机构的三个AI员工</title>
+  <script>
+    // 首屏前应用主题，避免默认 calm 与本地 legacy 偏好之间闪屏
+    try {
+      var savedTheme = localStorage.getItem('qm_theme')
+      document.documentElement.setAttribute('data-theme', savedTheme === 'legacy' ? 'legacy' : 'calm')
+    } catch (e) {
+      document.documentElement.setAttribute('data-theme', 'calm')
+    }
+  </script>
 </head>
 <body>
   <div id="app"></div>

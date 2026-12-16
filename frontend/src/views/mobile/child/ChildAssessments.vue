@@ -280,7 +280,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
 .hero-card {
   border-radius: 16px;
   padding: 16px;
-  background: linear-gradient(135deg, #17524A, #2E7D5B 65%, #3C8B65);
+  background: linear-gradient(135deg, var(--pine), var(--jade) 65%, #3C8B65);
   color: #F6F1E4;
   box-shadow: 0 10px 24px rgba(23, 82, 74, .24);
   margin-top: 8px;

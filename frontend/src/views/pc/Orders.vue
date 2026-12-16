@@ -81,7 +81,7 @@
               <td class="mono small">{{ o.orderNo }}</td>
               <td>
                 <div class="row" style="gap: 6px">
-                  <span class="avatar sm" :style="{ background: o.avatarColor || '#17524A' }">{{ o.studentName?.slice(0, 1) }}</span>
+                  <span class="avatar sm" :style="{ background: o.avatarColor || 'var(--pine)' }">{{ o.studentName?.slice(0, 1) }}</span>
                   <span class="name">{{ o.studentName }}</span>
                 </div>
               </td>
@@ -232,7 +232,7 @@
         <div class="stu-list">
           <button v-for="s in filteredStudents" :key="s.id" class="stu-item"
                   :class="{ on: activeStudentId === s.id }" @click="selectStudent(s)">
-            <span class="avatar sm" :style="{ background: s.avatarColor || '#17524A' }">{{ s.name?.slice(0, 1) }}</span>
+            <span class="avatar sm" :style="{ background: s.avatarColor || 'var(--pine)' }">{{ s.name?.slice(0, 1) }}</span>
             <div class="stu-meta">
               <b class="small">{{ s.name }}</b>
               <span class="small muted">{{ s.className || '未分班' }}</span>
@@ -886,6 +886,15 @@
             </div>
           </div>
         </div>
+      </div>
+      <div v-if="detailOrder" class="drawer-footer">
+        <span class="footer-hint">
+          {{ Number(detailOrder.unpaid) > 0 ? '未收清，优先引导线上收款' : '已收清，可发起退费或开票' }}
+        </span>
+        <button class="btn btn-sm" @click="detailOpen = false">关闭</button>
+        <button v-if="Number(detailOrder.unpaid) > 0" class="btn btn-sm btn-primary"
+                @click="openPay(detailOrder)">去收款</button>
+        <button v-else class="btn btn-sm" @click="openRefund(detailOrder)">发起退费</button>
       </div>
     </Drawer>
 

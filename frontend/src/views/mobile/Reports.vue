@@ -195,11 +195,11 @@ onMounted(load)
 </script>
 
 <style scoped>
-.hero { background: linear-gradient(150deg, #1E6359, #0F3B35); color: #F4F1E6; border: none; }
+.hero { background: linear-gradient(150deg, var(--pine-hover), var(--pine-deep)); color: var(--on-dark); border: none; }
 .hero-main { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; }
 .hero-main b { font-size: 30px; }
 .hero-main span { font-size: 12px; color: #B9C7BE; }
 .hero-sub { display: flex; gap: 16px; margin-top: 10px; flex-wrap: wrap; font-size: 11.5px; color: #B9C7BE; }
-.hero-sub b { color: #F4F1E6; margin-left: 3px; }
+.hero-sub b { color: var(--on-dark); margin-left: 3px; }
 .row-card { padding: 12px 14px; }
 </style>

@@ -133,11 +133,11 @@ onMounted(async () => {
 .upload { position: relative; overflow: hidden; }
 .album-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .album-item { background: var(--card); border: 1px solid var(--line); border-radius: 13px; overflow: hidden; display: flex; flex-direction: column; }
-.album-item img, .album-item video { width: 100%; height: 108px; object-fit: cover; background: #EFEBDF; }
+.album-item img, .album-item video { width: 100%; height: 108px; object-fit: cover; background: var(--c-surface-2); }
 .album-meta { padding: 7px 9px 2px; display: flex; flex-direction: column; gap: 1px; }
 .album-meta b { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .album-meta span { font-size: 10px; color: var(--ink-3); }
 .album-actions { display: flex; gap: 6px; padding: 7px 9px 9px; }
 .album-actions button { flex: 1; height: 27px; border-radius: 7px; border: 1px solid var(--line-2); background: #fff; font-size: 11.5px; color: var(--pine); }
-.album-actions button.danger { color: var(--cinnabar); border-color: #E8C4B9; }
+.album-actions button.danger { color: var(--cinnabar); border-color: var(--warn-border); }
 </style>

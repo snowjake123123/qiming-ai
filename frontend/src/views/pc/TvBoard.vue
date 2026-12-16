@@ -545,7 +545,7 @@ onBeforeUnmount(() => {
 .seal {
   display: grid; place-items: center; flex: none;
   width: clamp(38px, 3vw, 74px); height: clamp(38px, 3vw, 74px);
-  border: 2px solid #D9755C; border-radius: clamp(8px, 0.6vw, 14px);
+  border: 2px solid var(--seal-border); border-radius: clamp(8px, 0.6vw, 14px);
   color: #F0A47F; font-family: var(--kai); letter-spacing: 2px;
   font-size: clamp(14px, 1.05vw, 28px);
 }
@@ -566,7 +566,7 @@ onBeforeUnmount(() => {
   font-size: clamp(11px, 0.72vw, 17px); transition: 0.16s;
 }
 .tool:hover { border-color: #62D6BC; background: rgba(35, 110, 96, 0.55); }
-.tool.primary { background: #2E7D5B; border-color: #48A57C; color: #fff; }
+.tool.primary { background: var(--jade); border-color: #48A57C; color: #fff; }
 .tool:disabled { opacity: 0.6; cursor: default; }
 .tool:focus-visible { outline: 2px solid #7FE3CC; outline-offset: 2px; }
 .share-badge {
@@ -636,7 +636,7 @@ onBeforeUnmount(() => {
 .block-title { display: flex; align-items: baseline; gap: 10px; color: #DCF3EC; font-size: clamp(13px, 0.92vw, 22px); font-weight: 600; }
 .block-title em { color: #7EA39B; font-size: clamp(10px, 0.68vw, 16px); font-style: normal; font-weight: 400; }
 .risk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(8px, 0.7vw, 18px); margin-top: clamp(6px, 0.5vw, 12px); }
-.risk { display: flex; flex-direction: column; gap: 2px; padding: clamp(8px, 0.7vw, 18px); border-left: 3px solid #2E7D5B; border-radius: clamp(8px, 0.55vw, 14px); background: rgba(8, 30, 33, 0.55); }
+.risk { display: flex; flex-direction: column; gap: 2px; padding: clamp(8px, 0.7vw, 18px); border-left: 3px solid var(--jade); border-radius: clamp(8px, 0.55vw, 14px); background: rgba(8, 30, 33, 0.55); }
 .risk.warn { border-left-color: #E2835B; }
 .risk-label { color: #9BBCB4; font-size: clamp(10px, 0.72vw, 17px); }
 .risk-value { color: #F4FBF7; font-size: clamp(20px, 1.8vw, 44px); font-variant-numeric: tabular-nums; }

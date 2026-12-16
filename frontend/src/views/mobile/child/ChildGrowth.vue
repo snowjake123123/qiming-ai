@@ -18,14 +18,14 @@
       <svg class="radar" viewBox="0 0 300 300" role="img" aria-label="六维成长雷达">
         <defs>
           <radialGradient id="radarBg" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#2E7D5B" stop-opacity=".28" />
-            <stop offset="70%" stop-color="#17524A" stop-opacity=".08" />
-            <stop offset="100%" stop-color="#17524A" stop-opacity="0" />
+            <stop offset="0%" stop-color="var(--jade)" stop-opacity=".28" />
+            <stop offset="70%" stop-color="var(--pine)" stop-opacity=".08" />
+            <stop offset="100%" stop-color="var(--pine)" stop-opacity="0" />
           </radialGradient>
           <linearGradient id="radarFill" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stop-color="#F0B45A" stop-opacity=".75" />
             <stop offset="55%" stop-color="#7FC8A9" stop-opacity=".6" />
-            <stop offset="100%" stop-color="#2E7D5B" stop-opacity=".55" />
+            <stop offset="100%" stop-color="var(--jade)" stop-opacity=".55" />
           </linearGradient>
           <filter id="radarGlow" x="-40%" y="-40%" width="180%" height="180%">
             <feGaussianBlur stdDeviation="3" result="blur" />
@@ -65,13 +65,13 @@
       <svg v-if="trend.length >= 2" class="spark" viewBox="0 0 300 86" preserveAspectRatio="none">
         <defs>
           <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#2E7D5B" stop-opacity=".32" />
-            <stop offset="100%" stop-color="#2E7D5B" stop-opacity="0" />
+            <stop offset="0%" stop-color="var(--jade)" stop-opacity=".32" />
+            <stop offset="100%" stop-color="var(--jade)" stop-opacity="0" />
           </linearGradient>
         </defs>
         <path :d="sparkArea" fill="url(#sparkFill)" />
-        <path :d="sparkLine" fill="none" stroke="#17524A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-        <circle v-for="(p, i) in sparkPoints" :key="'sp' + i" :cx="p[0]" :cy="p[1]" r="3" fill="#C0452F" />
+        <path :d="sparkLine" fill="none" stroke="var(--pine)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <circle v-for="(p, i) in sparkPoints" :key="'sp' + i" :cx="p[0]" :cy="p[1]" r="3" fill="var(--cinnabar)" />
       </svg>
       <div v-else class="small muted" style="margin-top: 8px">再完成一次打卡或测评，就能看到趋势变化</div>
       <div v-if="trend.length" class="trend-list">
@@ -187,7 +187,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.hero { position: relative; overflow: hidden; margin-top: 10px; border-radius: 18px; padding: 18px 16px 14px; background: linear-gradient(150deg, #143F38, #17524A 55%, #1F6355); color: #F4F1E6; box-shadow: 0 14px 30px rgba(20, 63, 56, .22); }
+.hero { position: relative; overflow: hidden; margin-top: 10px; border-radius: 18px; padding: 18px 16px 14px; background: linear-gradient(150deg, #143F38, var(--pine) 55%, #1F6355); color: var(--on-dark); box-shadow: 0 14px 30px rgba(20, 63, 56, .22); }
 .hero-glow { position: absolute; width: 220px; height: 220px; right: -70px; top: -70px; border-radius: 50%; background: radial-gradient(circle, rgba(240,180,90,.35), rgba(240,180,90,0) 70%); pointer-events: none; }
 .hero-top { display: flex; align-items: flex-start; justify-content: space-between; position: relative; z-index: 1; }
 .hero-label { font-size: 10.5px; letter-spacing: 2px; opacity: .62; }
@@ -200,7 +200,7 @@ onMounted(async () => {
 .axis { stroke: rgba(244, 241, 230, .12); stroke-width: 1; }
 .data-area { fill: url(#radarFill); animation: radarGrow .75s cubic-bezier(.2, .8, .3, 1); transform-origin: 150px 150px; }
 .data-line { fill: none; stroke: #F6D9A0; stroke-width: 1.6; opacity: .9; animation: radarGrow .75s cubic-bezier(.2, .8, .3, 1); transform-origin: 150px 150px; }
-.dot { fill: #F6D9A0; stroke: #17524A; stroke-width: 1.4; animation: dotPulse 2.4s infinite ease-in-out; }
+.dot { fill: #F6D9A0; stroke: var(--pine); stroke-width: 1.4; animation: dotPulse 2.4s infinite ease-in-out; }
 @keyframes radarGrow { from { transform: scale(.18); opacity: .1; } to { transform: scale(1); opacity: 1; } }
 @keyframes dotPulse { 0%, 100% { opacity: .85; } 50% { opacity: 1; } }
 .axis-label { fill: rgba(244, 241, 230, .82); font-size: 11px; font-family: var(--sans); }
@@ -214,10 +214,10 @@ onMounted(async () => {
 .trend-item { display: flex; align-items: center; gap: 8px; }
 .trend-item > span { width: 42px; flex: none; }
 .trend-bar { flex: 1; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
-.trend-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7FC8A9, #17524A); }
+.trend-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7FC8A9, var(--pine)); }
 .dim-row { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 13px; }
 .dim-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--ink-2); }
 .dim-head b { color: var(--pine-deep); font-size: 14px; }
 .bar { height: 7px; border-radius: 999px; background: var(--line); margin-top: 7px; overflow: hidden; }
-.bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2E7D5B, #17524A); }
+.bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--jade), var(--pine)); }
 </style>

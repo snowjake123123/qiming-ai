@@ -214,7 +214,7 @@ onMounted(load)
 .day-chip span { font-size: 10px; }
 .day-chip b { font-size: 15px; color: var(--pine-deep); }
 .day-chip.on { background: var(--pine); border-color: var(--pine); }
-.day-chip.on span, .day-chip.on b { color: #F4F1E6; }
+.day-chip.on span, .day-chip.on b { color: var(--on-dark); }
 .lesson { text-align: left; width: 100%; cursor: pointer; }
 /* 试听和课次用不同左侧色条区分，扫一眼就知道今天还要带试听 */
 .lesson.trial { border-left: 3px solid var(--cinnabar); }

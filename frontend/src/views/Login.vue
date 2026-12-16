@@ -173,11 +173,11 @@ const submit = async () => {
 
 <style scoped>
 .login { min-height: 100vh; display: grid; grid-template-columns: 1.05fr .95fr; background: var(--paper); }
-.hero { background: linear-gradient(160deg, #1E6359, #0F3B35 68%); color: #F4F1E6; padding: 64px 56px; display: flex; flex-direction: column; justify-content: center; position: relative; overflow: hidden; }
+.hero { background: linear-gradient(160deg, var(--pine-hover), var(--pine-deep) 68%); color: var(--on-dark); padding: 64px 56px; display: flex; flex-direction: column; justify-content: center; position: relative; overflow: hidden; }
 .hero::after { content: ""; position: absolute; right: -120px; bottom: -120px; width: 340px; height: 340px; border: 1px solid rgba(255,255,255,.12); border-radius: 50%; }
-.seal { width: 54px; height: 54px; border: 1.5px solid #D9755C; color: #E89A5A; border-radius: 11px; display: grid; place-items: center; font-family: var(--kai); font-size: 20px; letter-spacing: 3px; transform: rotate(-4deg); margin-bottom: 26px; }
+.seal { width: 54px; height: 54px; border: 1.5px solid var(--seal-border); color: var(--seal-accent); border-radius: 11px; display: grid; place-items: center; font-family: var(--kai); font-size: 20px; letter-spacing: 3px; transform: rotate(-4deg); margin-bottom: 26px; }
 .hero-title { font-family: var(--kai); font-size: clamp(30px, 3.6vw, 46px); font-weight: 400; line-height: 1.4; letter-spacing: 3px; }
-.hero-title em { font-style: normal; color: #E89A5A; }
+.hero-title em { font-style: normal; color: var(--seal-accent); }
 .hero > p { color: #B9C7BE; margin-top: 14px; font-size: 14px; max-width: 380px; }
 .hero ul { margin-top: 30px; display: flex; flex-direction: column; gap: 12px; max-width: 420px; }
 .hero li { font-size: 13px; color: #D5DFD8; padding-left: 18px; position: relative; }
