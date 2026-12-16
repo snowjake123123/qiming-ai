@@ -23,6 +23,12 @@ export const contractApi = {
   deleteDraft: (id) => http.delete(`/contracts/${id}`),
   // 家长端：自己孩子的合同
   parentContracts: () => http.get('/parent/contracts'),
+  // 合同操作时间线：生成 / 提交 / 签署 / 作废 / 重签 / 补充协议 / 删除 / 导出
+  events: (id) => http.get(`/contracts/${id}/events`),
+  // 导出留痕：打印或存 PDF 前记一条 EXPORT 事件
+  exportRecord: (id) => http.post(`/contracts/${id}/export`),
+  // 历史合同编号回填：dryRun=true 只出报告，false 真正写库
+  backfill: (dryRun) => http.post('/contracts/backfill', null, { params: { dryRun } }),
   // 机构合同模板：仅 BOSS / PLATFORM_ADMIN，读写 org_setting.contract_template
   template: () => http.get('/contracts/template'),
   saveTemplate: (content) => http.put('/contracts/template', { content })

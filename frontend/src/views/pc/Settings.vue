@@ -668,6 +668,62 @@
     </div>
 
 
+    <div class="card" style="margin-top: 16px">
+      <div class="row">
+        <div>
+          <div class="card-title">数据修复 · 历史赠课补发</div>
+          <div class="small muted" style="margin-top: 4px">
+            台账有课时但学员课包没发的历史 GIFT 单，补发只加课时与流水，不新增台账行，赠课成本不变。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" :disabled="backfillLoading" @click="loadGiftDiff">差异清单</button>
+        <button class="btn btn-sm" :disabled="backfillLoading" @click="runGiftDryRun">预演</button>
+      </div>
+      <div class="field-row" style="margin-top: 12px">
+        <div class="field">
+          <label>执行原因（必填，不少于 5 个字）</label>
+          <input v-model.trim="giftBackfill.reason" class="input" placeholder="如：历史赠课台账与课包对账修复" />
+        </div>
+        <div class="field">
+          <label>批次号（可不填）</label>
+          <input v-model.trim="giftBackfill.batchNo" class="input" placeholder="留空按时间自动生成" />
+        </div>
+      </div>
+      <div v-if="giftBackfill.items.length" class="table-wrap" style="margin-top: 12px">
+        <table class="table">
+          <thead>
+            <tr><th>订单</th><th>学员</th><th>台账</th><th>已发</th><th>缺口</th><th>状态</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in giftBackfill.items" :key="row.ledgerId">
+              <td class="small mono">{{ row.orderNo || row.orderId }}</td>
+              <td class="small">{{ row.studentName || '--' }}</td>
+              <td class="mono">{{ row.ledgerLessons }}</td>
+              <td class="mono">{{ row.grantedLessons == null ? '--' : row.grantedLessons }}</td>
+              <td class="mono">{{ row.gap || 0 }}</td>
+              <td>
+                <span class="tag" :class="row.status === 'READY' ? 'tag-jade' : 'tag-plain'">
+                  {{ row.status === 'READY' ? '待补发' : '跳过' }}
+                </span>
+              </td>
+              <td class="small muted">{{ row.message }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="empty">先点「差异清单」或「预演」查看待补发订单</div>
+      <div class="row" style="margin-top: 12px">
+        <span class="small muted">{{ giftBackfill.summaryText }}</span>
+        <span class="spacer"></span>
+        <button class="btn btn-primary btn-sm" :disabled="backfillLoading || !giftBackfill.mode"
+                @click="executeGiftBackfill">{{ backfillLoading ? '执行中…' : '执行补发' }}</button>
+      </div>
+      <div v-if="giftBackfill.lastResult" class="small" style="margin-top: 8px">
+        {{ giftBackfill.lastResult }}
+      </div>
+    </div>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -683,6 +739,7 @@ import { pointsApi } from '../../api/points'
 import { tvShareApi } from '../../api/tvShare'
 import { paymentAdminApi } from '../../api/paymentAdmin'
 import { contractApi } from '../../api/contract'
+import { giftBackfillApi } from '../../api/giftBackfill'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
@@ -706,6 +763,55 @@ const form = reactive({
 const stats = ref({})
 const saving = ref(false)
 const toast = ref('')
+// 历史赠课补发：差异清单 / 预演 / 执行共用一份结果列表
+const backfillLoading = ref(false)
+const giftBackfill = reactive({ reason: '', batchNo: '', items: [], summaryText: '', mode: '', lastResult: '' })
+const applyBackfillReport = (data, mode) => {
+  giftBackfill.items = data.items || []
+  giftBackfill.mode = mode
+  const summary = data.summary || {}
+  giftBackfill.summaryText = `共 ${summary.count || 0} 条 · 待补发 ${summary.ready || 0} 条 · 跳过 `
+    + `${summary.skipped || 0} 条 · 缺口合计 ${summary.gapTotal || 0} 课时`
+}
+const loadGiftDiff = async () => {
+  backfillLoading.value = true
+  try {
+    applyBackfillReport(await giftBackfillApi.diff({ limit: 200 }), 'DIFF')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    backfillLoading.value = false
+  }
+}
+const runGiftDryRun = async () => {
+  backfillLoading.value = true
+  try {
+    applyBackfillReport(await giftBackfillApi.dryRun({ limit: 200 }), 'DRY')
+    notify('预演完成，未写库')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    backfillLoading.value = false
+  }
+}
+const executeGiftBackfill = async () => {
+  if ((giftBackfill.reason || '').trim().length < 5) {
+    notify('请填写执行原因（不少于 5 个字）')
+    return
+  }
+  backfillLoading.value = true
+  try {
+    const result = await giftBackfillApi.execute(
+      { batchNo: giftBackfill.batchNo || null, reason: giftBackfill.reason }, giftBackfill.reason)
+    giftBackfill.lastResult = `批次 ${result.batchNo}：成功 ${result.success}、跳过 ${result.skip}、失败 ${result.fail}`
+    notify('赠课补发执行完成')
+    await loadGiftDiff()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    backfillLoading.value = false
+  }
+}
 const asr = ref(null)
 const asrLoading = ref(false)
 const campuses = ref([])

@@ -209,7 +209,7 @@ public class StudentChangeService {
                             .orderByDesc(com.qiming.ai.entity.EduOrder::getId)
                             .last("limit 1"));
             if (order != null) {
-                contractService.createSupplement(order.getId(), reason);
+                contractService.createSupplement(order.getId(), reason, "TRANSFER");
             }
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(StudentChangeService.class)

@@ -20,6 +20,10 @@ public class EduContract {
     private Long studentId;
     private String title;
     private String contentHtml;
+    /** 合同编号：HT-{机构简码}-{yyyyMM}-{0001}，重签 -V{n}，补充协议 -BC{n} */
+    private String contractNo;
+    /** 族号：主合同号（不含 -V/-BC 后缀），把重签与补充协议归到同一族 */
+    private String familyNo;
     /** DRAFT 草稿 / PENDING_SIGN 待签署 / SIGNED 已签署 / EXPIRED 已过期 / VOID 已作废 / SUPERSEDED 已被重签替代 */
     private String status;
     /** MAIN 主合同 / SUPPLEMENT 补充协议 */

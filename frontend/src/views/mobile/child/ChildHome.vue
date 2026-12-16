@@ -167,7 +167,8 @@
           <div class="doc-meta">
             <b class="small">{{ c.title }}</b>
             <span class="small muted">
-              {{ (c.createdAt || '').replace('T', ' ').slice(0, 16) }} · {{ c.statusLabel }}
+              {{ c.contractNo || '--' }} · {{ c.statusLabel }}
+              <template v-if="c.signedAt"> · 签署 {{ (c.signedAt || '').replace('T', ' ').slice(0, 10) }}</template>
             </span>
           </div>
           <button class="btn btn-sm" @click="viewContract(c)">查看</button>

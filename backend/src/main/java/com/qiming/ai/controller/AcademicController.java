@@ -1057,7 +1057,7 @@ public class AcademicController {
                 || lessons != oldLessons) {
             try {
                 contractService.createSupplement(order.getId(), "改课包 / 课时调整："
-                        + oldLessons + " 课时 → " + lessons + " 课时");
+                        + oldLessons + " 课时 → " + lessons + " 课时", "PACKAGE_CHANGE");
             } catch (Exception e) {
                 // 补充协议失败不阻断补录主流程
                 org.slf4j.LoggerFactory.getLogger(AcademicController.class)

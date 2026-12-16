@@ -431,7 +431,7 @@ public class ApprovalCenterService {
             // 生成失败直接抛出，让整笔退费回滚，避免出现「钱退了、协议没留痕」
             Map<String, Object> supplement = contractService.createSupplement(latest.getId(),
                     "部分退费 " + finalAmount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
-                            + " 元、退 " + finalLessons + " 课时");
+                            + " 元、退 " + finalLessons + " 课时", "REFUND");
             result.put("supplement", supplement);
             result.put("supplementId", supplement.get("id"));
             result.put("supplementStatus", supplement.get("status"));

@@ -757,10 +757,13 @@
               <div class="small" style="flex: 1">
                 <b>{{ c.title }}</b>
                 <div class="small muted">
-                  {{ c.statusLabel }}<template v-if="c.signedBy"> · 签署人 {{ c.signedBy }}</template>
+                  <span class="mono">{{ c.contractNo || '--' }}</span>
+                  <template v-if="c.familyNo && c.familyNo !== c.contractNo"> · 族号 {{ c.familyNo }}</template>
+                  · {{ c.statusLabel }}<template v-if="c.signedBy"> · 签署人 {{ c.signedBy }}</template>
                 </div>
               </div>
               <button class="btn btn-sm btn-ghost" @click="viewContract(c)">查看 / 打印</button>
+              <button class="btn btn-sm btn-ghost" @click="openTimeline(c)">时间线</button>
               <button v-if="canCreateOrder && c.status === 'DRAFT'" class="btn btn-sm btn-primary"
                       :disabled="saving" @click="submitContract(c)">提交签署</button>
               <button v-if="canCreateOrder && c.status !== 'VOID' && c.status !== 'DRAFT'" class="btn btn-sm"
@@ -779,6 +782,8 @@
             <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
             <button v-if="canRevokeGift && detailOrder.status === 'PAID' && !pendingRevoke"
                     class="btn btn-sm" v-action="'gift.revoke'" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
+            <button v-if="canCreateOrder && detailOrder.status === 'PAID'" class="btn btn-sm"
+                    :disabled="saving" @click="backfillGift">补发课时</button>
             <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
           </div>
           <div v-if="orderRevokes.length" style="margin-top: 8px">
@@ -876,6 +881,27 @@
       </div>
     </Drawer>
 
+    <Drawer :open="timelineOpen" :title="'合同操作时间线 · ' + (timelineContract?.contractNo || '')"
+            width="520px" @close="timelineOpen = false">
+      <div v-if="timelineEvents.length" class="stack">
+        <div v-for="e in timelineEvents" :key="e.id" class="small"
+             style="padding: 8px 0; border-bottom: 1px dashed var(--line)">
+          <div class="row">
+            <b>{{ e.eventLabel }}</b>
+            <span v-if="e.fromStatus || e.toStatus" class="small muted">
+              · {{ e.fromStatus || '—' }} → {{ e.toStatus || '—' }}
+            </span>
+          </div>
+          <div class="small muted">
+            {{ (e.createdAt || '').replace('T', ' ').slice(0, 16) }} ·
+            {{ e.operatorName || '系统' }}<template v-if="e.operatorRole">（{{ e.operatorRole }}）</template>
+          </div>
+          <div v-if="e.reason" style="margin-top: 2px">原因：{{ e.reason }}</div>
+        </div>
+      </div>
+      <div v-else class="empty">暂无操作记录</div>
+    </Drawer>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -886,6 +912,7 @@ import { api } from '../../api'
 import { promotionApi } from '../../api/promotion'
 import { paymentApi } from '../../api/payment'
 import { contractApi, invoiceApi, printHtmlDocument } from '../../api/contract'
+import { giftBackfillApi } from '../../api/giftBackfill'
 import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
@@ -1157,10 +1184,51 @@ const generateContract = async () => {
 
 const viewContract = async (contract) => {
   try {
-    const detail = await contractApi.detail(contract.id)
+    // 先记 EXPORT 事件再打印；动作权限没开放时降级为普通查看，不阻断打印
+    let detail
+    try {
+      detail = await contractApi.exportRecord(contract.id)
+    } catch (e) {
+      detail = await contractApi.detail(contract.id)
+    }
     printHtmlDocument(detail.contentHtml, detail.title)
   } catch (e) {
     notify(e.message)
+  }
+}
+
+// 合同时间线：生成 / 提交 / 签署 / 作废 / 重签 / 补充协议 / 删除 / 导出
+const timelineOpen = ref(false)
+const timelineContract = ref(null)
+const timelineEvents = ref([])
+const openTimeline = async (contract) => {
+  try {
+    timelineContract.value = contract
+    timelineEvents.value = await contractApi.events(contract.id)
+    timelineOpen.value = true
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+// 历史赠课补发（单笔）：仅校长 / 平台管理员，原因必填
+const backfillGift = async () => {
+  const values = await askForm('历史赠课补发', [
+    { key: 'reason', label: '补发原因', type: 'textarea', required: true,
+      hint: '不少于 5 个字；补发只加课时，不新增台账、不改赠课成本' }
+  ])
+  if (!values) return
+  saving.value = true
+  try {
+    const result = await giftBackfillApi.single(detailOrder.value.id, values.reason)
+    notify(`已补发 ${result.lessons} 课时`)
+    await loadOrders()
+    const fresh = orders.value.find((o) => o.id === detailOrder.value.id)
+    if (fresh) await openDetail(fresh)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
   }
 }
 

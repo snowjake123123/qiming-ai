@@ -8,6 +8,7 @@ import com.qiming.ai.entity.EduContract;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.mapper.EduContractMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
+import com.qiming.ai.service.ContractNumberService;
 import com.qiming.ai.service.ContractService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.ActionPermissionService;
@@ -36,6 +37,7 @@ import java.util.Objects;
 public class ContractController {
 
     private final ContractService contractService;
+    private final ContractNumberService contractNumberService;
     private final ScopeService scopeService;
     private final ActionPermissionService actionPermissionService;
     private final EduOrderMapper orderMapper;
@@ -56,14 +58,52 @@ public class ContractController {
     }
 
     /**
-     * 订单下的合同列表
+     * 订单下的合同列表；不带 orderId 时作为合同中心，支持按编号 / 族号 / 状态 / 时间筛选
      */
     @GetMapping
-    public Result<List<Map<String, Object>>> list(@RequestParam(required = false) Long orderId) {
+    public Result<List<Map<String, Object>>> list(@RequestParam(required = false) Long orderId,
+                                                  @RequestParam(required = false) String contractNo,
+                                                  @RequestParam(required = false) String familyNo,
+                                                  @RequestParam(required = false) String status,
+                                                  @RequestParam(required = false) String from,
+                                                  @RequestParam(required = false) String to) {
         if (orderId != null) {
             requireOrderAccess(orderId);
+            return Result.ok(contractService.listByOrder(orderId));
         }
-        return Result.ok(contractService.listByOrder(orderId));
+        return Result.ok(contractService.search(contractNo, familyNo, status,
+                parseTime(from), parseTime(to)));
+    }
+
+    /**
+     * 合同操作时间线：作废 / 重签 / 补充协议的来龙去脉
+     */
+    @GetMapping("/{id}/events")
+    public Result<List<Map<String, Object>>> events(@PathVariable Long id) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        return Result.ok(contractService.events(id));
+    }
+
+    /**
+     * 导出留痕：前端打印 / 存 PDF 前调用，写一条 EXPORT 事件
+     */
+    @RequireAction("contract.export")
+    @PostMapping("/{id}/export")
+    public Result<Map<String, Object>> export(@PathVariable Long id) {
+        requireSchoolSide();
+        requireContractAccess(id);
+        return Result.ok(contractService.exportRecord(id));
+    }
+
+    /**
+     * 历史合同编号回填：先 dry-run 看数量与冲突，确认后再执行；可重复执行
+     */
+    @PostMapping("/backfill")
+    public Result<Map<String, Object>> backfill(@RequestParam(defaultValue = "true") boolean dryRun) {
+        requireSchoolSide();
+        requirePlatformOrBoss("回填合同编号");
+        return Result.ok(contractNumberService.backfill(dryRun));
     }
 
     /**
@@ -119,10 +159,14 @@ public class ContractController {
      */
     @RequireAction("contract.void")
     @PostMapping("/{id}/void")
-    public Result<Map<String, Object>> voidPost(@PathVariable Long id) {
+    public Result<Map<String, Object>> voidPost(@PathVariable Long id,
+                                                @RequestParam(required = false) String reason,
+                                                @RequestBody(required = false) Map<String, Object> body) {
         requireContractManager("作废合同");
         requireContractAccess(id);
-        return Result.ok(contractService.voidContract(id));
+        String text = reason != null && !reason.isBlank() ? reason
+                : (body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason")));
+        return Result.ok(contractService.voidContract(id, text));
     }
 
     /**
@@ -135,7 +179,8 @@ public class ContractController {
         requireContractManager("生成补充协议");
         requireOrderAccess(orderId);
         String reason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
-        return Result.ok(contractService.createSupplement(orderId, reason));
+        String source = body == null || body.get("source") == null ? "MANUAL" : String.valueOf(body.get("source"));
+        return Result.ok(contractService.createSupplement(orderId, reason, source));
     }
 
     /**
@@ -192,6 +237,30 @@ public class ContractController {
     private void requireStudentAccess(Long studentId, String document) {
         if (!scopeService.canAccessBusinessStudent(studentId)) {
             throw new BizException(403, "无权操作该学员的" + document);
+        }
+    }
+
+    /**
+     * 合同编号回填属于数据修复：只给校长与平台管理员
+     */
+    private void requirePlatformOrBoss(String action) {
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "仅校长或平台管理员可" + action);
+        }
+    }
+
+    private java.time.LocalDateTime parseTime(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            String text = value.trim();
+            if (text.length() == 10) {
+                return java.time.LocalDate.parse(text).atStartOfDay();
+            }
+            return java.time.LocalDateTime.parse(text.replace(' ', 'T'));
+        } catch (Exception e) {
+            return null;
         }
     }
 

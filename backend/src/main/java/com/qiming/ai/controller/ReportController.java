@@ -55,6 +55,7 @@ public class ReportController {
     private final ReportExportService reportExportService;
     private final PermissionService permissionService;
     private final EduGiftLedgerMapper giftLedgerMapper;
+    private final com.qiming.ai.service.GiftBackfillService giftBackfillService;
 
     private record Range(LocalDate start, LocalDate end) {
     }
@@ -277,6 +278,13 @@ public class ReportController {
         summary.put("totalOrderCount", totalOrderCount);
         summary.put("avgRevenuePerStudent", totalStudents == 0 ? BigDecimal.ZERO
                 : totalReceived.divide(BigDecimal.valueOf(totalStudents), 2, RoundingMode.HALF_UP));
+        // 历史赠课补发只加可消课时，不改营收与赠课成本；页脚把分母口径写清楚
+        int backfilled = giftBackfillService.backfilledLessons(orgId,
+                range.start().atStartOfDay(), range.end().atTime(23, 59, 59));
+        summary.put("giftBackfillLessons", backfilled);
+        summary.put("footerNote", backfilled > 0
+                ? "含历史补发 " + backfilled + " 课时，课消率分母（可消课时）相应增加，赠课成本不变"
+                : "课消率分母为可消课时，不含未发放课时");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("from", range.start().toString());
         result.put("to", range.end().toString());

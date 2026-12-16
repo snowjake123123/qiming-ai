@@ -238,6 +238,9 @@
           <div class="m-value">￥{{ money(campusSummary.avgRevenuePerStudent) }}</div>
         </div>
       </div>
+      <div v-if="campusSummary.footerNote" class="small muted" style="margin: -4px 0 14px">
+        {{ campusSummary.footerNote }}
+      </div>
       <div class="split" style="margin-bottom: 14px">
         <div class="card pad-sm">
           <div class="row">

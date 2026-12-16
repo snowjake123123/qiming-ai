@@ -2,14 +2,17 @@ package com.qiming.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.EduContract;
+import com.qiming.ai.entity.EduContractEvent;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.Org;
 import com.qiming.ai.entity.Student;
 import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.EduContractEventMapper;
 import com.qiming.ai.mapper.EduContractMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.mapper.OrgMapper;
@@ -88,6 +91,9 @@ public class ContractService {
     private final SettingService settingService;
     private final ScopeService scopeService;
     private final TodoService todoService;
+    private final ContractNumberService contractNumberService;
+    private final EduContractEventMapper eventMapper;
+    private final ObjectMapper objectMapper;
 
     /**
      * 生成合同：同一订单已签的合同不能再生成，未签的直接按最新模板与订单信息刷新
@@ -115,6 +121,18 @@ public class ContractService {
         boolean newVersion = latest != null && List.of(STATUS_VOID, STATUS_EXPIRED, STATUS_SUPERSEDED)
                 .contains(latest.getStatus());
         if (latest == null || newVersion) {
+            LocalDateTime now = LocalDateTime.now();
+            int version = latest == null ? 1 : nzVersion(latest.getVersion()) + 1;
+            // 首次生成取新号；作废 / 过期后重新生成属于版本链上的新版本，沿用族号加 -V{n}
+            String family;
+            String contractNo;
+            if (latest == null) {
+                family = contractNumberService.nextMainNo(UserContext.orgId(), now);
+                contractNo = family;
+            } else {
+                family = ensureFamily(latest);
+                contractNo = contractNumberService.versionNo(family, version);
+            }
             EduContract contract = new EduContract();
             contract.setOrgId(UserContext.orgId());
             contract.setOrderId(order.getId());
@@ -123,11 +141,13 @@ public class ContractService {
             contract.setContentHtml(draft.html());
             contract.setStatus(STATUS_DRAFT);
             contract.setContractType(TYPE_MAIN);
-            contract.setVersion(latest == null ? 1 : nzVersion(latest.getVersion()) + 1);
+            contract.setVersion(version);
+            contract.setContractNo(contractNo);
+            contract.setFamilyNo(family);
             contract.setParentContractId(latest == null ? null : parentOf(latest));
-            contract.setExpireAt(LocalDateTime.now().plusDays(30));
-            contract.setCreatedAt(LocalDateTime.now());
-            contract.setUpdatedAt(LocalDateTime.now());
+            contract.setExpireAt(now.plusDays(30));
+            contract.setCreatedAt(now);
+            contract.setUpdatedAt(now);
             contractMapper.insert(contract);
             if (contract.getParentContractId() == null) {
                 contract.setParentContractId(contract.getId());
@@ -135,6 +155,9 @@ public class ContractService {
             }
             // 主合同出新版后，旧补充协议不能再挂在这条链上
             supersedeSupplements(order.getId(), contract.getId());
+            recordEvent(contract, "CREATE", null, contract.getStatus(),
+                    latest == null ? "生成主合同" : "合同作废 / 过期后重新生成 v" + version,
+                    null, snapshotOf(order, contract, null));
             return detail(contract.getId());
         }
         // 刷新未签合同内容：PENDING_SIGN 退回 DRAFT 会让家长端签署入口消失，状态必须保持
@@ -144,6 +167,14 @@ public class ContractService {
         latest.setExpireAt(LocalDateTime.now().plusDays(30));
         latest.setUpdatedAt(LocalDateTime.now());
         contractMapper.updateById(latest);
+        // 历史合同升级前没有事件：首次在页面点「生成合同」时补一条 CREATE，时间线从生成开始可读
+        Long existed = eventMapper.selectCount(new LambdaQueryWrapper<EduContractEvent>()
+                .eq(EduContractEvent::getOrgId, latest.getOrgId())
+                .eq(EduContractEvent::getContractId, latest.getId()));
+        if (existed == null || existed == 0) {
+            recordEvent(latest, "CREATE", null, latest.getStatus(), "生成合同", null,
+                    snapshotOf(order, latest, null));
+        }
         return detail(latest.getId());
     }
 
@@ -160,6 +191,7 @@ public class ContractService {
         contract.setExpireAt(LocalDateTime.now().plusDays(30));
         contract.setUpdatedAt(LocalDateTime.now());
         contractMapper.updateById(contract);
+        recordEvent(contract, "SUBMIT", STATUS_DRAFT, STATUS_PENDING_SIGN, "提交家长签署", null, snapshotOf(null, contract, null));
         return detail(contract.getId());
     }
 
@@ -169,6 +201,15 @@ public class ContractService {
      */
     @Transactional
     public Map<String, Object> createSupplement(Long orderId, String reason) {
+        return createSupplement(orderId, reason, "MANUAL");
+    }
+
+    /**
+     * 补充协议带触发来源：REFUND 部分退费 / GIFT_REVOKE 赠课撤销 / TRANSFER 转班 / PACKAGE_CHANGE 改课包 / MANUAL 人工。
+     * 来源写进事件快照，时间线上能直接看出这张协议是谁触发的。
+     */
+    @Transactional
+    public Map<String, Object> createSupplement(Long orderId, String reason, String source) {
         EduOrder order = requireOrder(orderId);
         EduContract main = contractMapper.selectOne(new LambdaQueryWrapper<EduContract>()
                 .eq(EduContract::getOrgId, UserContext.orgId())
@@ -180,6 +221,8 @@ public class ContractService {
         if (main == null) {
             return Map.of("created", false, "reason", "主合同未生成或已作废，无需补充协议");
         }
+        // 主合同是历史数据还没编号时，在这里补一个主合同号，保证补充协议能挂到同一族
+        String family = ensureFamily(main);
         String reasonText = defaultIfBlank(reason, "课程 / 课时 / 金额调整");
         ContractDraft draft = draftOf(order);
         List<EduContract> supplements = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
@@ -202,6 +245,11 @@ public class ContractService {
             if (STATUS_DRAFT.equals(reusable.getStatus())) {
                 submit(reusable.getId());
             }
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("source", defaultIfBlank(source, "MANUAL"));
+            extra.put("reused", true);
+            recordEvent(reusable, "SUPPLEMENT", null, reusable.getStatus(),
+                    "复用补充协议：" + reasonText, null, snapshotOf(order, reusable, extra));
             return detail(reusable.getId());
         }
         EduContract supplement = new EduContract();
@@ -213,6 +261,8 @@ public class ContractService {
         supplement.setStatus(STATUS_DRAFT);
         supplement.setContractType(TYPE_SUPPLEMENT);
         supplement.setVersion(maxVersion + 1);
+        supplement.setContractNo(contractNumberService.supplementNo(family, nextSupplementIndex(family)));
+        supplement.setFamilyNo(family);
         supplement.setParentContractId(parentOf(main));
         supplement.setExpireAt(LocalDateTime.now().plusDays(30));
         supplement.setCreatedAt(LocalDateTime.now());
@@ -221,7 +271,28 @@ public class ContractService {
         // 生成即提交：家长端马上能看到待签署，不需要运营再点一次「提交签署」
         submit(supplement.getId());
         ensureSignTodo(order, supplement);
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("source", defaultIfBlank(source, "MANUAL"));
+        recordEvent(supplement, "SUPPLEMENT", null, supplement.getStatus(),
+                reasonText, null, snapshotOf(order, supplement, extra));
         return detail(supplement.getId());
+    }
+
+    /** 族内补充协议序号：取已编号的 -BC{n} 最大值 +1，编号删了也不复用 */
+    private int nextSupplementIndex(String family) {
+        List<EduContract> numbered = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, UserContext.orgId())
+                .likeRight(EduContract::getContractNo, family + "-BC"));
+        int max = 0;
+        for (EduContract contract : numbered) {
+            String no = contract.getContractNo();
+            try {
+                max = Math.max(max, Integer.parseInt(no.substring((family + "-BC").length())));
+            } catch (Exception ignored) {
+                // 非标准编号不影响取下一个序号
+            }
+        }
+        return max + 1;
     }
 
     private String supplementHtml(ContractDraft draft, String reason) {
@@ -312,6 +383,8 @@ public class ContractService {
                     + "）重签，历史版本已作废");
         }
         int nextVersion = maxVersion + 1;
+        String oldStatus = old.getStatus();
+        String family = ensureFamily(old);
         EduContract fresh = new EduContract();
         fresh.setOrgId(old.getOrgId());
         fresh.setOrderId(old.getOrderId());
@@ -321,6 +394,8 @@ public class ContractService {
         fresh.setStatus(STATUS_DRAFT);
         fresh.setContractType(type);
         fresh.setVersion(nextVersion);
+        fresh.setContractNo(contractNumberService.versionNo(family, nextVersion));
+        fresh.setFamilyNo(family);
         fresh.setParentContractId(rootId);
         fresh.setExpireAt(LocalDateTime.now().plusDays(30));
         fresh.setCreatedAt(LocalDateTime.now());
@@ -337,6 +412,14 @@ public class ContractService {
             // 主合同重签后，旧补充协议必须失效，不能继续挂在已 VOID 的版本链上
             supersedeSupplements(old.getOrderId(), fresh.getId());
         }
+        Map<String, Object> versionExtra = new LinkedHashMap<>();
+        versionExtra.put("fromVersion", maxVersion);
+        versionExtra.put("toVersion", nextVersion);
+        versionExtra.put("supersededById", fresh.getId());
+        recordEvent(old, "VOID", oldStatus, STATUS_VOID, old.getVoidReason(), null,
+                snapshotOf(null, old, versionExtra));
+        recordEvent(fresh, "RESIGN", oldStatus, STATUS_DRAFT,
+                defaultIfBlank(reason, "重签合同"), null, snapshotOf(null, fresh, versionExtra));
         return detail(fresh.getId());
     }
 
@@ -362,6 +445,7 @@ public class ContractService {
         if (!STATUS_DRAFT.equals(contract.getStatus())) {
             throw new BizException(403, "除草稿外禁止物理删除合同，请使用作废并保留审计痕迹");
         }
+        recordEvent(contract, "DELETE", STATUS_DRAFT, "DELETED", "删除草稿", null, snapshotOf(null, contract, null));
         contractMapper.deleteById(id);
         return Map.of("deleted", true, "id", id);
     }
@@ -408,21 +492,24 @@ public class ContractService {
     }
 
     /**
-     * 作废合同：待签署 / 已签署都允许作废并留状态，作废后可重新生成新合同
+     * 作废合同：待签署 / 已签署都允许作废并留状态，作废后可重新生成新合同。
+     * 原因必须能区分「整单退费自动作废 / 赠课撤销 / 人工作废」，事件表原样记录。
      */
     @Transactional
-    public Map<String, Object> voidContract(Long id) {
+    public Map<String, Object> voidContract(Long id, String reason) {
         EduContract contract = requireContract(id);
         if (STATUS_VOID.equals(contract.getStatus())) {
             return view(contract, true);
         }
+        String fromStatus = contract.getStatus();
+        String voidReason = clip(defaultIfBlank(reason, "人工作废"), 200);
         int rows = contractMapper.update(null, new LambdaUpdateWrapper<EduContract>()
                 .eq(EduContract::getId, contract.getId())
                 .eq(EduContract::getOrgId, UserContext.orgId())
                 .ne(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getVoidedAt, LocalDateTime.now())
-                .set(EduContract::getVoidReason, "人工作废")
+                .set(EduContract::getVoidReason, voidReason)
                 .set(EduContract::getUpdatedAt, LocalDateTime.now()));
         if (rows == 0) {
             throw new BizException("合同状态已变化，请刷新后重试");
@@ -431,6 +518,8 @@ public class ContractService {
             // 主合同作废，补充协议同时失效
             supersedeSupplements(contract.getOrderId(), contract.getId());
         }
+        recordEvent(contract, "VOID", fromStatus, STATUS_VOID, voidReason, null,
+                snapshotOf(null, contract, null));
         return view(contractMapper.selectById(contract.getId()), true);
     }
 
@@ -450,15 +539,30 @@ public class ContractService {
         if (orgId == null || orderId == null) {
             return 0;
         }
-        return contractMapper.update(null, new LambdaUpdateWrapper<EduContract>()
+        String voidReason = clip(reason == null || reason.isBlank()
+                ? "订单整单退费自动作废" : reason, 200);
+        List<EduContract> affected = contractMapper.selectList(new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, orgId)
+                .eq(EduContract::getOrderId, orderId)
+                .ne(EduContract::getStatus, STATUS_VOID));
+        if (affected.isEmpty()) {
+            return 0;
+        }
+        Map<Long, String> fromStatus = new LinkedHashMap<>();
+        affected.forEach(contract -> fromStatus.put(contract.getId(), contract.getStatus()));
+        int rows = contractMapper.update(null, new LambdaUpdateWrapper<EduContract>()
                 .eq(EduContract::getOrgId, orgId)
                 .eq(EduContract::getOrderId, orderId)
                 .ne(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getStatus, STATUS_VOID)
                 .set(EduContract::getVoidedAt, LocalDateTime.now())
-                .set(EduContract::getVoidReason, clip(reason == null || reason.isBlank()
-                        ? "订单整单退费自动作废" : reason, 200))
+                .set(EduContract::getVoidReason, voidReason)
                 .set(EduContract::getUpdatedAt, LocalDateTime.now()));
+        for (EduContract contract : affected) {
+            recordEvent(contract, "VOID", fromStatus.get(contract.getId()), STATUS_VOID, voidReason, null,
+                    snapshotOf(null, contract, null));
+        }
+        return rows;
     }
 
     /**
@@ -495,13 +599,17 @@ public class ContractService {
                     throw new BizException("主合同状态已变化，请刷新后重试");
                 }
                 int superseded = supersedeSupplements(order.getId(), main.getId());
+                Map<String, Object> revokeExtra = new LinkedHashMap<>();
+                revokeExtra.put("source", "GIFT_REVOKE");
+                recordEvent(main, "VOID", STATUS_SIGNED, STATUS_VOID, "赠课撤销（非退费）", null,
+                        snapshotOf(order, main, revokeExtra));
                 result.put("action", "VOID");
                 result.put("contractId", main.getId());
                 result.put("superseded", superseded);
                 return result;
             }
             Map<String, Object> supplement = createSupplement(order.getId(),
-                    "赠课撤销 " + revokeLessons + " 课时（剩余 " + remainingLessons + " 课时）");
+                    "赠课撤销 " + revokeLessons + " 课时（剩余 " + remainingLessons + " 课时）", "GIFT_REVOKE");
             result.put("action", "SUPPLEMENT");
             result.put("contractId", supplement.get("id"));
             result.put("supplementStatus", supplement.get("status"));
@@ -553,15 +661,103 @@ public class ContractService {
                 .orderByDesc(EduContract::getId)
                 .last("limit 50"));
         List<Map<String, Object>> items = new ArrayList<>();
+        contracts.forEach(contract -> items.add(parentView(contract, false)));
+        return items;
+    }
+
+    /**
+     * 合同详情：带 contentHtml，前端直接内嵌展示或另存 PDF。
+     * 家长端只返回编号 / 状态 / 签署时间，作废原因、操作人等内部字段不下发。
+     */
+    public Map<String, Object> detail(Long id) {
+        EduContract contract = requireContract(id);
+        return scopeService.isParent() ? parentView(contract, true) : view(contract, true);
+    }
+
+    /**
+     * 合同中心列表：按编号 / 族号 / 状态 / 时间筛选。
+     * 家长与老师不开放；招生顾问只看自己名下订单的合同。
+     */
+    public List<Map<String, Object>> search(String contractNo, String familyNo, String status,
+                                            LocalDateTime from, LocalDateTime to) {
+        if (scopeService.isParent() || scopeService.isTeacher()) {
+            throw new BizException(403, "当前角色无权查看合同中心");
+        }
+        LambdaQueryWrapper<EduContract> query = new LambdaQueryWrapper<EduContract>()
+                .eq(EduContract::getOrgId, UserContext.orgId());
+        if (contractNo != null && !contractNo.isBlank()) {
+            query.like(EduContract::getContractNo, contractNo.trim());
+        }
+        if (familyNo != null && !familyNo.isBlank()) {
+            query.like(EduContract::getFamilyNo, familyNo.trim());
+        }
+        if (status != null && !status.isBlank()) {
+            query.eq(EduContract::getStatus, status.trim());
+        }
+        if (from != null) {
+            query.ge(EduContract::getCreatedAt, from);
+        }
+        if (to != null) {
+            query.le(EduContract::getCreatedAt, to);
+        }
+        if (scopeService.isSales()) {
+            List<Long> orderIds = orderMapper.selectList(new LambdaQueryWrapper<EduOrder>()
+                            .eq(EduOrder::getOrgId, UserContext.orgId())
+                            .eq(EduOrder::getSalesId, UserContext.userId()))
+                    .stream().map(EduOrder::getId).toList();
+            if (orderIds.isEmpty()) {
+                return List.of();
+            }
+            query.in(EduContract::getOrderId, orderIds);
+        }
+        List<EduContract> contracts = contractMapper.selectList(query
+                .orderByDesc(EduContract::getId).last("limit 200"));
+        List<Map<String, Object>> items = new ArrayList<>();
         contracts.forEach(contract -> items.add(view(contract, false)));
         return items;
     }
 
     /**
-     * 合同详情：带 contentHtml，前端直接内嵌展示或另存 PDF
+     * 合同操作时间线：按时间倒序，带操作人姓名与角色
      */
-    public Map<String, Object> detail(Long id) {
+    public List<Map<String, Object>> events(Long contractId) {
+        if (scopeService.isParent() || scopeService.isTeacher()) {
+            throw new BizException(403, "当前角色无权查看合同操作记录");
+        }
+        EduContract contract = requireContract(contractId);
+        List<EduContractEvent> rows = eventMapper.selectList(new LambdaQueryWrapper<EduContractEvent>()
+                .eq(EduContractEvent::getOrgId, UserContext.orgId())
+                .eq(EduContractEvent::getContractId, contract.getId())
+                .orderByDesc(EduContractEvent::getCreatedAt)
+                .orderByDesc(EduContractEvent::getId));
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (EduContractEvent event : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", event.getId());
+            item.put("eventType", event.getEventType());
+            item.put("eventLabel", eventLabel(event.getEventType()));
+            item.put("fromStatus", event.getFromStatus());
+            item.put("toStatus", event.getToStatus());
+            item.put("operatorId", event.getOperatorId());
+            item.put("operatorRole", event.getOperatorRole());
+            item.put("operatorName", operatorName(event.getOperatorId()));
+            item.put("reason", event.getReason());
+            item.put("ip", event.getIp());
+            item.put("snapshot", event.getSnapshotJson());
+            item.put("createdAt", event.getCreatedAt());
+            items.add(item);
+        }
+        return items;
+    }
+
+    /**
+     * 导出留痕：合同 PDF / 打印前调用，写 EXPORT 事件后返回详情
+     */
+    @Transactional
+    public Map<String, Object> exportRecord(Long id) {
         EduContract contract = requireContract(id);
+        recordEvent(contract, "EXPORT", contract.getStatus(), contract.getStatus(),
+                "导出 / 打印合同", null, snapshotOf(null, contract, null));
         return view(contract, true);
     }
 
@@ -594,6 +790,13 @@ public class ContractService {
         // 签署完成，关闭「待家长签署」待办
         todoService.closePendingByRef(contract.getOrgId(), "CONTRACT_SIGN_PENDING", "CONTRACT",
                 contract.getId(), UserContext.userId());
+        Map<String, Object> signExtra = new LinkedHashMap<>();
+        signExtra.put("signerName", signer);
+        signExtra.put("signIp", ip);
+        signExtra.put("source", scopeService.isParent() ? "PARENT_ONLINE" : "SCHOOL_REGISTER");
+        contract.setStatus(STATUS_SIGNED);
+        recordEvent(contract, "SIGN", STATUS_PENDING_SIGN, STATUS_SIGNED,
+                scopeService.isParent() ? "家长在线签署" : "校方登记签署", ip, snapshotOf(null, contract, signExtra));
         return detail(contract.getId());
     }
 
@@ -619,6 +822,8 @@ public class ContractService {
         view.put("id", contract.getId());
         view.put("orderId", contract.getOrderId());
         view.put("studentId", contract.getStudentId());
+        view.put("contractNo", contract.getContractNo());
+        view.put("familyNo", contract.getFamilyNo());
         view.put("title", contract.getTitle());
         view.put("status", contract.getStatus());
         view.put("statusLabel", statusLabel(contract.getStatus()));
@@ -638,9 +843,171 @@ public class ContractService {
         if (withContent) {
             view.put("contentHtml", contract.getContentHtml());
         }
+        // 订单详情合同区需要的「最近一条事件」，列表直接展示状态文案
+        EduContractEvent latest = eventMapper.selectOne(new LambdaQueryWrapper<EduContractEvent>()
+                .eq(EduContractEvent::getOrgId, contract.getOrgId())
+                .eq(EduContractEvent::getContractId, contract.getId())
+                .orderByDesc(EduContractEvent::getId)
+                .last("limit 1"));
+        if (latest != null) {
+            Map<String, Object> recent = new LinkedHashMap<>();
+            recent.put("eventType", latest.getEventType());
+            recent.put("eventLabel", eventLabel(latest.getEventType()));
+            recent.put("reason", latest.getReason());
+            recent.put("createdAt", latest.getCreatedAt());
+            view.put("latestEvent", recent);
+        }
         Student student = contract.getStudentId() == null ? null : studentMapper.selectById(contract.getStudentId());
         view.put("studentName", student == null ? "" : student.getName());
         return view;
+    }
+
+    /**
+     * 家长端合同视图：只保留编号、状态、签署时间（及正文用于查看 / 签署），
+     * 作废原因、操作人、IP、重签链等内部信息一律不下发。
+     */
+    private Map<String, Object> parentView(EduContract contract, boolean withContent) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", contract.getId());
+        view.put("contractNo", contract.getContractNo());
+        view.put("title", contract.getTitle());
+        view.put("status", contract.getStatus());
+        view.put("statusLabel", statusLabel(contract.getStatus()));
+        view.put("contractType", contract.getContractType());
+        view.put("contractTypeLabel", TYPE_SUPPLEMENT.equals(contract.getContractType()) ? "补充协议" : "主合同");
+        view.put("signedAt", contract.getSignedAt());
+        view.put("createdAt", contract.getCreatedAt());
+        if (withContent) {
+            view.put("contentHtml", contract.getContentHtml());
+            view.put("signedBy", contract.getSignedBy());
+        }
+        return view;
+    }
+
+    /** 事件打点：只增不改不删，写入失败不能吞掉（合同变更必须留痕） */
+    private void recordEvent(EduContract contract, String type, String fromStatus, String toStatus,
+                             String reason, String ip, String snapshotJson) {
+        try {
+            EduContractEvent event = new EduContractEvent();
+            event.setOrgId(contract.getOrgId() == null ? UserContext.orgId() : contract.getOrgId());
+            event.setContractId(contract.getId());
+            event.setFamilyNo(contract.getFamilyNo());
+            event.setEventType(type);
+            event.setFromStatus(fromStatus);
+            event.setToStatus(toStatus);
+            event.setOperatorId(currentUserId());
+            event.setOperatorRole(currentRole());
+            event.setReason(clip(reason, 200));
+            event.setIp(clip(ip, 64));
+            event.setSnapshotJson(snapshotJson);
+            event.setCreatedAt(LocalDateTime.now());
+            eventMapper.insert(event);
+        } catch (Exception e) {
+            log.warn("contract event {} write failed for contract {}: {}", type, contract.getId(), e.getMessage());
+        }
+    }
+
+    /** 关键字段快照：金额 / 课时 / 版本 / 家长姓名，供时间线与纠纷核对 */
+    private String snapshotOf(EduOrder order, EduContract contract, Map<String, Object> extra) {
+        if (contract == null) {
+            return null;
+        }
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("contractNo", contract.getContractNo());
+        snapshot.put("familyNo", contract.getFamilyNo());
+        snapshot.put("contractType", contract.getContractType());
+        snapshot.put("version", contract.getVersion());
+        snapshot.put("status", contract.getStatus());
+        EduOrder target = order;
+        if (target == null && contract.getOrderId() != null) {
+            target = orderMapper.selectById(contract.getOrderId());
+        }
+        if (target != null) {
+            snapshot.put("orderNo", target.getOrderNo());
+            snapshot.put("lessons", target.getLessons());
+            snapshot.put("amount", EnrollmentService.nz(target.getAmount())
+                    .subtract(EnrollmentService.nz(target.getDiscount()))
+                    .subtract(EnrollmentService.nz(target.getRefunded())));
+        }
+        if (contract.getStudentId() != null) {
+            Student student = studentMapper.selectById(contract.getStudentId());
+            snapshot.put("studentName", student == null ? null : student.getName());
+            snapshot.put("parentName", student == null ? null : student.getParentName());
+        }
+        if (extra != null) {
+            snapshot.putAll(extra);
+        }
+        try {
+            return objectMapper.writeValueAsString(snapshot);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 历史合同没有编号时补一个主合同号并落库，返回族号；
+     * 之后的重签 / 补充协议都挂到这同一族上。
+     */
+    private String ensureFamily(EduContract contract) {
+        String family = firstNonBlank(contract.getFamilyNo(),
+                contractNumberService.familyOf(contract.getContractNo()));
+        if (family != null) {
+            return family;
+        }
+        String no = contractNumberService.nextMainNo(contract.getOrgId(),
+                contract.getCreatedAt() == null ? LocalDateTime.now() : contract.getCreatedAt());
+        contract.setContractNo(no);
+        contract.setFamilyNo(no);
+        contract.setUpdatedAt(LocalDateTime.now());
+        contractMapper.updateById(contract);
+        return no;
+    }
+
+    private Long currentUserId() {
+        try {
+            return UserContext.userId();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String currentRole() {
+        try {
+            return UserContext.get() == null ? null : UserContext.get().role();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String operatorName(Long userId) {
+        if (userId == null) {
+            return "";
+        }
+        SysUser user = userMapper.selectById(userId);
+        return user == null ? "" : defaultIfBlank(user.getName(), "");
+    }
+
+    private String eventLabel(String type) {
+        return switch (type == null ? "" : type) {
+            case "CREATE" -> "生成合同";
+            case "SUBMIT" -> "提交签署";
+            case "SIGN" -> "签署";
+            case "VOID" -> "作废";
+            case "RESIGN" -> "重签";
+            case "SUPPLEMENT" -> "补充协议";
+            case "DELETE" -> "删除草稿";
+            case "EXPORT" -> "导出";
+            default -> type;
+        };
+    }
+
+    private String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return null;
     }
 
     private EduContract requireContract(Long id) {

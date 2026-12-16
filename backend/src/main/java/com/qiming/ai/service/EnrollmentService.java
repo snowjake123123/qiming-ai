@@ -301,8 +301,8 @@ public class EnrollmentService {
      * 只发放课时与顺延有效期，不新建课包（用于激活已有待激活课包）
      */
     private void grantHoursOnly(EduOrder order, Student student, int lessons) {
-        applyHours(student, lessons, hourLogType(order),
-                "订单 " + order.getOrderNo() + " 收款 " + lessons + " 课时", null);
+        applyHours(student, order.getId(), lessons, hourLogType(order),
+                "订单 " + order.getOrderNo() + " 收款 " + lessons + " 课时", null, "ORDER", order.getId());
         LocalDate base = student.getEnrollEndDate() != null
                 && student.getEnrollEndDate().isAfter(LocalDate.now())
                 ? student.getEnrollEndDate() : LocalDate.now();
@@ -470,8 +470,9 @@ public class EnrollmentService {
         }
         Student student = order.getStudentId() == null ? null : studentMapper.selectById(order.getStudentId());
         if (unused > 0 && student != null) {
-            applyHours(student, -unused, "CANCEL",
-                    "取消报名回收未使用课时 " + unused + " 节（订单 " + order.getOrderNo() + "）", null);
+            applyHours(student, order.getId(), -unused, "CANCEL",
+                    "取消报名回收未使用课时 " + unused + " 节（订单 " + order.getOrderNo() + "）", null,
+                    "ORDER", order.getId());
         }
         // 释放班级名额：网报下单时学员已临时入班，取消后要退出班级并刷新人数
         boolean released = false;
@@ -528,6 +529,15 @@ public class EnrollmentService {
      * 统一的课时变更入口：同步 edu_student 余额并写入流水
      */
     public void applyHours(Student student, int delta, String type, String remark, Long lessonId) {
+        applyHours(student, null, delta, type, remark, lessonId, null, null);
+    }
+
+    /**
+     * 带订单与来源的课时流水：历史赠课补发写 order_id + ref_type=GIFT_LEDGER，
+     * 后续按订单核对「已发放课时」时可直接按流水汇总，不依赖课包总量。
+     */
+    public void applyHours(Student student, Long orderId, int delta, String type, String remark,
+                           Long lessonId, String refType, Long refId) {
         int total = Math.max(0, nz(student.getTotalLessons()) + delta);
         int used = nz(student.getUsedLessons());
         if (total - used < 0) {
@@ -541,6 +551,9 @@ public class EnrollmentService {
         log.setOrgId(UserContext.orgId());
         log.setStudentId(student.getId());
         log.setLessonId(lessonId);
+        log.setOrderId(orderId);
+        log.setRefType(refType);
+        log.setRefId(refId);
         log.setType(type);
         log.setHours(delta);
         log.setBalanceAfter(Math.max(0, total - used));
@@ -562,9 +575,10 @@ public class EnrollmentService {
         if (student == null) {
             throw new BizException("赠课学员不存在，无法回收课时");
         }
-        applyHours(student, -lessons, "GIFT_REVOKE",
+        applyHours(student, order.getId(), -lessons, "GIFT_REVOKE",
                 "赠课撤销 " + lessons + " 课时（订单 " + order.getOrderNo() + "）"
-                        + (reason == null || reason.isBlank() ? "" : "：" + reason), null);
+                        + (reason == null || reason.isBlank() ? "" : "：" + reason), null,
+                "ORDER", order.getId());
         HourPackage pkg = packageMapper.selectOne(new LambdaQueryWrapper<HourPackage>()
                 .eq(HourPackage::getOrgId, UserContext.orgId())
                 .eq(HourPackage::getOrderId, order.getId())
@@ -710,8 +724,9 @@ public class EnrollmentService {
         if (lessonsToRevoke > 0 && granted) {
             Student student = studentMapper.selectById(order.getStudentId());
             if (student != null && Objects.equals(student.getOrgId(), UserContext.orgId())) {
-                applyHours(student, -lessonsToRevoke, "REFUND",
-                        "订单 " + order.getOrderNo() + " 退费扣回 " + lessonsToRevoke + " 课时", null);
+                applyHours(student, order.getId(), -lessonsToRevoke, "REFUND",
+                        "订单 " + order.getOrderNo() + " 退费扣回 " + lessonsToRevoke + " 课时", null,
+                        "ORDER", order.getId());
             }
             int used = nz(pkg.getUsedHours());
             int total = Math.max(used, nz(pkg.getTotalHours()) - lessonsToRevoke);

@@ -24,6 +24,11 @@ public class LessonHourLog {
     private Integer hours;
     private Integer balanceAfter;
     private Long packageId;
+    /** 关联订单：补发 / 退费等按订单核对课时时用 */
+    private Long orderId;
+    /** 来源类型：GIFT_LEDGER 表示历史赠课补发 */
+    private String refType;
+    private Long refId;
     private String remark;
     private Long operatorId;
     private LocalDateTime createdAt;
