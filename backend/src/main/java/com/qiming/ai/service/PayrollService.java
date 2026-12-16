@@ -90,6 +90,7 @@ public class PayrollService {
     private final EduMakeupLessonMapper makeupLessonMapper;
     private final ObjectMapper objectMapper;
     private final MonthCloseService monthCloseService;
+    private final MessageService messageService;
 
     /** 规则内容：计费口径、单价、1对1 单价（可空）与生效月份（yyyy-MM） */
     public record Rule(String ruleType, BigDecimal unitPrice, BigDecimal oneOnOneUnitPrice,
@@ -559,6 +560,13 @@ public class PayrollService {
         record.setUpdatedBy(userId);
         record.setUpdatedAt(LocalDateTime.now());
         payrollMapper.updateById(record);
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("month", record.getPayMonth() == null ? "" : record.getPayMonth());
+        vars.put("amount", nz(record.getAmount()).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+        vars.put("lessonCount", String.valueOf(record.getLessonCount() == null ? 0 : record.getLessonCount()));
+        vars.put("teacherName", "");
+        messageService.sendByBiz("PAYROLL_PAID", "PAYROLL", record.getId(), "STAFF",
+                record.getTeacherId(), null, null, vars);
         return rowView(record, userNames(orgId, userIdsOf(record)));
     }
 

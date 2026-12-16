@@ -383,6 +383,18 @@ export const api = {
   mockPayNotify: (payload) => http.post('/pay/mock/notify', payload),
   mockRefundNotify: (payload) => http.post('/pay/mock/refund-notify', payload),
   mockCompensate: () => http.post('/pay/mock/compensate'),
+
+  msgConfig: () => http.get('/msg/config'),
+  saveMsgConfig: (payload) => http.put('/msg/config', payload),
+  msgTemplates: () => http.get('/msg/templates'),
+  updateMsgTemplate: (id, payload) => http.put(`/msg/templates/${id}`, payload),
+  msgLogs: (params) => http.get('/msg/logs', { params }),
+  resendMsg: (id) => http.post(`/msg/logs/${id}/resend`),
+  msgAlerts: () => http.get('/msg/alerts'),
+  msgInbox: (params) => http.get('/msg/inbox', { params }),
+  readMsg: (id) => http.put(`/msg/inbox/${id}/read`),
+  msgInboxSetting: (params) => http.get('/msg/inbox/setting', { params }),
+  saveMsgInboxSetting: (payload) => http.put('/msg/inbox/setting', payload),
   mockBill: (payload) => http.post('/pay/mock/reconcile/bill', payload),
   // 支付对账：批次 / 差异 / 补单 / 冲正 / 忽略 / 重跑 / 关批 / 导出
   payReconcileBatches: () => http.get('/pay/reconcile/batches'),

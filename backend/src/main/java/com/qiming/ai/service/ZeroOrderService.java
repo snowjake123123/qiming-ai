@@ -51,6 +51,7 @@ public class ZeroOrderService {
     private final SysUserMapper userMapper;
     private final EnrollmentService enrollmentService;
     private final TodoService todoService;
+    private final MessageService messageService;
 
     /**
      * 申请转为赠课：只允许未定价、未收款、未发课时的 0 元单发起，进入审批队列
@@ -184,6 +185,11 @@ public class ZeroOrderService {
         }
         insertGiftLedger(order, price, cost);
         closeGiftTodo(order);
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("lessons", String.valueOf(lessons));
+        vars.put("expireDate", student == null || student.getEnrollEndDate() == null
+                ? "以合同为准" : String.valueOf(student.getEnrollEndDate()));
+        messageService.sendToStudent("GIFT_RECEIVED", order.getStudentId(), "ORDER", order.getId(), vars);
         return result(order);
     }
 

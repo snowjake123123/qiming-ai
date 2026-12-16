@@ -65,6 +65,7 @@ public class PayReconcileService {
     private final EnrollmentService enrollmentService;
     private final MonthCloseService monthCloseService;
     private final TodoService todoService;
+    private final MessageService messageService;
     private final JdbcTemplate jdbcTemplate;
 
     /** 账单行：amount / fee 单位元 */
@@ -133,6 +134,14 @@ public class PayReconcileService {
                         "支付对账有 " + diffs.size() + " 笔差异",
                         billDate + " 微信账单与本地支付单存在 " + diffs.size() + " 笔差异，请到财务 → 支付对账处理。",
                         "PAY_BATCH", batch.getId(), financeOf(orgId), LocalDateTime.now().plusDays(2));
+                BigDecimal diffAmount = diffs.stream().map(d -> nz(d.getWechatAmount()))
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                Map<String, String> vars = new LinkedHashMap<>();
+                vars.put("billDate", String.valueOf(billDate));
+                vars.put("diffCount", String.valueOf(diffs.size()));
+                vars.put("diffAmount", diffAmount.toPlainString());
+                messageService.sendByBiz("RECONCILE_DIFF", "PAY_BATCH", batch.getId(), "STAFF", 0L,
+                        null, null, vars);
             }
             return viewBatch(batchMapper.selectById(batch.getId()));
         } catch (Exception e) {

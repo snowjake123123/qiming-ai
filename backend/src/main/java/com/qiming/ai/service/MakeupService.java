@@ -59,6 +59,7 @@ public class MakeupService {
     private final LessonConflictService conflictService;
     private final TodoService todoService;
     private final ScopeService scopeService;
+    private final MessageService messageService;
 
     /**
      * 请假审批通过时调用：同一张请假单只保留一条未完成的补课单
@@ -345,6 +346,12 @@ public class MakeupService {
         makeup.setCreatedBy(UserContext.userId());
         makeup.setCreatedAt(LocalDateTime.now());
         makeupMapper.insert(makeup);
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("makeupDate", String.valueOf(makeup.getMakeupDate()));
+        vars.put("makeupTime", (makeup.getStartTime() == null ? "" : makeup.getStartTime()) + "-"
+                + (makeup.getEndTime() == null ? "" : makeup.getEndTime()));
+        vars.put("className", makeup.getTitle() == null ? "补课" : makeup.getTitle());
+        messageService.sendToStudent("MAKEUP_NOTICE", studentId, "MAKEUP", makeup.getId(), vars);
         return view(makeup);
     }
 

@@ -30,7 +30,7 @@ public class ParentAccessInterceptor implements HandlerInterceptor {
                 || path.startsWith("/api/files/") || path.startsWith("/api/tts/")
                 // P0-4 在线支付 / 电子合同 / 电子发票：服务层按学员归属校验，家长只能操作自己孩子的那一份
                 || path.startsWith("/api/payments") || path.startsWith("/api/contracts")
-                || path.startsWith("/api/invoices")
+                || path.startsWith("/api/invoices") || path.startsWith("/api/msg/inbox")
                 || path.equals("/api/mobile/badges") || path.equals("/api/health")) {
             return true;
         }

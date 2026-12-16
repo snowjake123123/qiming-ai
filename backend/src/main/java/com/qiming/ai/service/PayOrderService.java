@@ -64,6 +64,7 @@ public class PayOrderService {
     private final ShopSeatService shopSeatService;
     private final MonthCloseService monthCloseService;
     private final NotificationService notificationService;
+    private final MessageService messageService;
     private final ObjectMapper objectMapper;
 
     // ==================== 预下单 ====================
@@ -325,6 +326,14 @@ public class PayOrderService {
                     "报名成功", "订单 " + order.getOrderNo() + " 已支付 " + incoming.setScale(2,
                             java.math.RoundingMode.HALF_UP).toPlainString() + " 元，课时已到账。",
                     "ORDER", order.getId());
+            // 报名成功通知：微信 → 短信 → 站内信，失败只落日志，不影响入账
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("courseName", order.getCourseName() == null ? "课程" : order.getCourseName());
+            vars.put("lessons", String.valueOf(order.getLessons() == null ? 0 : order.getLessons()));
+            vars.put("amount", incoming.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+            vars.put("campusName", "");
+            vars.put("teacherName", "");
+            messageService.sendToStudent("ENROLL_SUCCESS", order.getStudentId(), "ORDER", order.getId(), vars);
         }
         log.info("pay success applied outTradeNo={} order={} amount={} source={}",
                 payOrder.getOutTradeNo(), order.getId(), incoming, source);

@@ -93,6 +93,7 @@ public class ContractService {
     private final TodoService todoService;
     private final ContractNumberService contractNumberService;
     private final EduContractEventMapper eventMapper;
+    private final MessageService messageService;
     private final ObjectMapper objectMapper;
 
     /**
@@ -192,6 +193,11 @@ public class ContractService {
         contract.setUpdatedAt(LocalDateTime.now());
         contractMapper.updateById(contract);
         recordEvent(contract, "SUBMIT", STATUS_DRAFT, STATUS_PENDING_SIGN, "提交家长签署", null, snapshotOf(null, contract, null));
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("contractNo", contract.getContractNo() == null ? "" : contract.getContractNo());
+        vars.put("signUrl", "/m/child/contracts");
+        vars.put("expireTip", "30 天内有效");
+        messageService.sendToStudent("CONTRACT_SIGN", contract.getStudentId(), "CONTRACT", contract.getId(), vars);
         return detail(contract.getId());
     }
 

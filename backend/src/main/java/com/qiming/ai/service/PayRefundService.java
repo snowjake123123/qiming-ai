@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -68,6 +69,7 @@ public class PayRefundService {
     private final InvoiceService invoiceService;
     private final TodoService todoService;
     private final PayAlertService payAlertService;
+    private final MessageService messageService;
     private final ObjectMapper objectMapper;
 
     /** 执行退款所需的退费单校验结果 */
@@ -313,6 +315,13 @@ public class PayRefundService {
             }
             todoService.closePendingByRef(payRefund.getOrgId(), "PAY_REFUND_FAILED", "REFUND",
                     refund.getId(), UserContext.userId());
+            Map<String, String> vars = new LinkedHashMap<>();
+            vars.put("refundAmount", amount.setScale(2, RoundingMode.HALF_UP).toPlainString());
+            vars.put("refundDate", LocalDate.now().toString());
+            vars.put("remainAmount", EnrollmentService.nz(latest == null ? null : latest.getAmount())
+                    .subtract(EnrollmentService.nz(latest == null ? null : latest.getRefunded()))
+                    .max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP).toPlainString());
+            messageService.sendToStudent("REFUND_DONE", refund.getStudentId(), "REFUND", refund.getId(), vars);
             log.info("refund success applied refundId={} order={} amount={}", refund.getId(),
                     order.getId(), amount);
             return null;
@@ -339,6 +348,12 @@ public class PayRefundService {
                 "退款单 " + payRefund.getOutRefundNo() + " 失败：" + reason
                         + "。课时与合同均未变更，可在退费台账重试或改为线下退款。",
                 "REFUND", payRefund.getRefundId(), financeOf(payRefund.getOrgId()), now.plusDays(2));
+        Map<String, String> failVars = new LinkedHashMap<>();
+        failVars.put("orderNo", refund == null ? payRefund.getOutRefundNo() : String.valueOf(refund.getOrderNo()));
+        failVars.put("amount", EnrollmentService.nz(payRefund.getAmount()).toPlainString());
+        failVars.put("failReason", reason == null ? "渠道返回失败" : reason);
+        messageService.sendByBiz("REFUND_FAILED", "REFUND", payRefund.getRefundId(), "STAFF", 0L,
+                null, null, failVars);
         log.warn("refund failed outRefundNo={} reason={}", payRefund.getOutRefundNo(), reason);
     }
 

@@ -59,6 +59,7 @@ const routes = [
       // 月结：财务只读，锁定 / 解锁按钮在页面内按角色隐藏
       { path: 'month-close', component: () => import('../views/pc/MonthClose.vue'), meta: { title: '月结锁定', sub: '锁定月快照 · 调整期入账 · 操作日志', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'pay-reconcile', component: () => import('../views/pc/PayReconcile.vue'), meta: { title: '支付对账', sub: 'T-1 微信账单 · 五类差异 · 补单冲正', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
+      { path: 'message-center', component: () => import('../views/pc/MessageCenter.vue'), meta: { title: '消息中心', sub: '渠道配置 · 模板 · 发送日志 · 站内信', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
       { path: 'payroll', component: () => import('../views/pc/Payroll.vue'), meta: { title: '教师课酬', sub: '课时 / 课消 / 人次规则 · 月度生成与复核', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'tv', component: () => import('../views/pc/TvBoard.vue'), meta: { title: '数据大屏', sub: '投屏用 · 多指标轮播', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'materials', component: () => import('../views/pc/Materials.vue'), meta: { title: '教材 · 图文课 · 测验', sub: 'AI 识别教材，生成图文课与课后测验', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
@@ -114,6 +115,7 @@ const routes = [
       // 移动端月结只读：能看快照、预检与日志，锁定 / 解锁引导到电脑端
       { path: 'month-close', component: () => import('../views/mobile/MobileMonthClose.vue'), meta: { title: '月结快照', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'notices', component: () => import('../views/mobile/Notices.vue'), meta: { title: '提醒中心', roles: TEACHING_ROLES } },
+      { path: 'messages', component: () => import('../views/mobile/MobileMessages.vue'), meta: { title: '站内信', roles: STAFF_ROLES } },
       { path: 'leaves', component: () => import('../views/mobile/Leaves.vue'), meta: { title: '请假审批', roles: TEACHING_ROLES } },
       { path: 'album', component: () => import('../views/mobile/Album.vue'), meta: { title: '课堂相册', roles: TEACHING_ROLES } },
       { path: 'homework', component: () => import('../views/mobile/Homework.vue'), meta: { title: '作业批改', roles: TEACHING_ROLES } },
@@ -128,6 +130,7 @@ const routes = [
       { path: 'platform', component: () => import('../views/mobile/Platform.vue'), meta: { title: '平台管理', platformOnly: true, roles: STAFF_ROLES } },
       { path: 'child', component: () => import('../views/mobile/child/ChildHome.vue'), meta: { title: '我的孩子', roles: ['PARENT'] } },
       { path: 'child/me', component: () => import('../views/mobile/child/ChildMe.vue'), meta: { title: '我的', roles: ['PARENT'] } },
+      { path: 'child/messages', component: () => import('../views/mobile/MobileMessages.vue'), meta: { title: '站内信', roles: ['PARENT'] } },
       { path: 'child/checkin', component: () => import('../views/mobile/child/ChildCheckin.vue'), meta: { title: '打卡', roles: ['PARENT'] } },
       { path: 'child/schedule', component: () => import('../views/mobile/child/ChildSchedule.vue'), meta: { title: '课表与请假', roles: ['PARENT'] } },
       { path: 'child/courses', component: () => import('../views/mobile/child/ChildCourses.vue'), meta: { title: '图文课程', roles: ['PARENT'] } },

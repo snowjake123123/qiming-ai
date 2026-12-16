@@ -57,6 +57,11 @@
         <div><b>成长档案</b><span>查看孩子六维能力变化</span></div>
         <Icon name="arrow" :size="15" />
       </router-link>
+      <router-link to="/m/child/messages" class="acc-item">
+        <Icon name="bell" :size="17" />
+        <div><b>站内信</b><span>报名、退费、合同与上课通知</span></div>
+        <Icon name="arrow" :size="15" />
+      </router-link>
     </div>
 
     <!-- 我的积分：打卡 / 作业自动加分，可兑换礼品；兑换后提示剩余积分 -->

@@ -60,6 +60,11 @@
               <div><b>电脑版工作台</b><span>手机也能打开 PC 全部功能</span></div>
               <Icon name="arrow" :size="15" />
             </router-link>
+            <router-link to="/m/messages" class="acc-item" @click="closeAccount">
+              <Icon name="bell" :size="17" />
+              <div><b>站内信</b><span>系统通知与业务提醒</span></div>
+              <Icon name="arrow" :size="15" />
+            </router-link>
             <button class="acc-item" @click="pwdOpen = !pwdOpen">
               <Icon name="user" :size="17" />
               <div><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
