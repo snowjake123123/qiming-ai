@@ -67,6 +67,7 @@ public class AcademicController {
     private final com.qiming.ai.mapper.EduGiftRevokeMapper giftRevokeMapper;
     private final com.qiming.ai.service.MonthCloseService monthCloseService;
     private final com.qiming.ai.service.ShopSeatService shopSeatService;
+    private final com.qiming.ai.service.PayRefundService payRefundService;
 
     private static final Map<String, String> HOUR_LABELS = Map.of(
             "ENROLL", "报名",
@@ -597,6 +598,8 @@ public class AcademicController {
         if ("REFUNDED".equals(order.getStatus()) || "CANCELLED".equals(order.getStatus())) {
             throw new BizException("该订单已退费或已取消，不能再收款");
         }
+        // 锁定月禁止登记收款（线下），与线上支付、回调同一口径
+        monthCloseService.assertCollectable(order);
         // 收款时补选优惠方案：订单还没有优惠时按方案折算应收，并留一条使用记录
         if (request.promotionId() != null) {
             if (nzMoney(order.getDiscount()).compareTo(BigDecimal.ZERO) > 0) {
@@ -776,11 +779,34 @@ public class AcademicController {
         if (!List.of("DONE", "REJECTED").contains(status)) {
             throw new BizException("审批结果不合法");
         }
-        return Result.ok(approvalCenterService.reviewRefund(id, status, request.refundMethod(),
-                request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark()));
+        Map<String, Object> result = approvalCenterService.reviewRefund(id, status, request.refundMethod(),
+                request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark());
+        // 微信原路退回：审批只锁单，这里紧接着发起退款；失败不撤销审批，退费单置 FAILED 可重试
+        if (Boolean.TRUE.equals(result.get("refundPending"))) {
+            try {
+                Map<String, Object> payRefund = payRefundService.execute(id);
+                result.put("payRefund", payRefund);
+                result.put("refundStatus", payRefund.get("status"));
+                result.put("status", payRefund.get("status"));
+            } catch (BizException e) {
+                result.put("refundError", e.getMessage());
+            }
+        }
+        return Result.ok(result);
     }
 
     public record RefundBackfillRequest(String refundMethod, String refundNo) {
+    }
+
+    /**
+     * 发起 / 重试微信原路退款（规格 1.4.3）：审批通过后自动调用，失败也可在退费台账手工重试。
+     * 幂等：同一退费单只有一张 pay_refund，已 SUCCESS / PROCESSING 直接返回既有结果。
+     */
+    @RequireAction("refund.approve")
+    @PostMapping("/refunds/{id}/execute")
+    public Result<Map<String, Object>> executeRefund(@PathVariable Long id) {
+        requireManager("发起退款");
+        return Result.ok(payRefundService.execute(id));
     }
 
     /**
@@ -1894,9 +1920,13 @@ public class AcademicController {
         String fromMonth = java.time.YearMonth.from(start).toString();
         String toMonth = java.time.YearMonth.from(end).toString();
         // 锁定月报表读快照，未锁月实时计算；调整期单独一列，不混进本期业务净营收
+        // 锁定月快照没有校区维度：只有全机构口径（campus == null，即 ORG 范围）读快照；
+        // 本校区 / 本人范围统一读实时数据（锁定月写操作已禁，数据稳定），页面、CSV、PDF 三处同口径
         Map<String, EduMonthClose> lockedMonths = new LinkedHashMap<>();
-        for (EduMonthClose close : monthCloseService.lockedBetween(fromMonth, toMonth)) {
-            lockedMonths.put(close.getMonth(), close);
+        if (campus == null) {
+            for (EduMonthClose close : monthCloseService.lockedBetween(fromMonth, toMonth)) {
+                lockedMonths.put(close.getMonth(), close);
+            }
         }
 
         List<EduOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<EduOrder>()
@@ -1963,7 +1993,10 @@ public class AcademicController {
                 received = received.add(orderReceived);
             }
             if (!"REFUNDED".equals(order.getStatus())) {
-                orderCount++;
+                // 锁定月的有效订单数走快照，避免实时 + 快照重复计数
+                if (!monthLocked) {
+                    orderCount++;
+                }
                 receivable = receivable.add(net);
                 unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
                 if (nzMoney(order.getDiscount()).compareTo(BigDecimal.ZERO) > 0) {
@@ -1978,6 +2011,32 @@ public class AcademicController {
             refunded = refunded.add(nzMoney(close.getRefunded()));
             received = received.add(nzMoney(close.getNetReceived()));
             orderCount += close.getOrderCount() == null ? 0 : close.getOrderCount();
+        }
+        // 快照与实时校验：锁定月数据稳定，出现差异说明有人绕过了锁定写库，必须告警
+        List<String> snapshotWarnings = new ArrayList<>();
+        if (!lockedMonths.isEmpty()) {
+            Map<String, BigDecimal> realtimeGross = new HashMap<>();
+            for (EduOrder order : orders) {
+                if ("CANCELLED".equals(order.getStatus())) {
+                    continue;
+                }
+                String month = com.qiming.ai.service.MonthCloseService.monthOf(order.getCreatedAt());
+                if (lockedMonths.containsKey(month)) {
+                    realtimeGross.merge(month, nzMoney(order.getPaid()), BigDecimal::add);
+                }
+            }
+            for (EduMonthClose close : lockedMonths.values()) {
+                BigDecimal realtime = realtimeGross.getOrDefault(close.getMonth(), BigDecimal.ZERO);
+                BigDecimal snapshot = nzMoney(close.getGrossReceived());
+                if (realtime.subtract(snapshot).abs().compareTo(new BigDecimal("0.01")) > 0) {
+                    String message = close.getMonth() + " 锁定月快照与实时数据不一致：快照实收 "
+                            + snapshot.toPlainString() + "，实时实收 " + realtime.toPlainString()
+                            + "，请财务核对是否有绕过锁定的收款";
+                    snapshotWarnings.add(message);
+                    log.warn("academic report snapshot mismatch org={} month={} snapshot={} realtime={}",
+                            UserContext.orgId(), close.getMonth(), snapshot, realtime);
+                }
+            }
         }
         BigDecimal businessReceived = received;
         BigDecimal adjustmentTotal = adjustmentRefundTotal.negate();
@@ -2129,6 +2188,7 @@ public class AcademicController {
         result.put("teacherRank", teacherRank);
         result.put("renewal", Map.of("total", renewals.size(), "done", renewalDone, "rate", renewalRate));
         result.put("warnings", warnings);
+        result.put("snapshotWarnings", snapshotWarnings);
         return Result.ok(result);
     }
 

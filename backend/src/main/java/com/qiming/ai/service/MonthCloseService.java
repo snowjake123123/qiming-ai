@@ -10,12 +10,14 @@ import com.qiming.ai.entity.EduMonthCloseLog;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.EduRefund;
 import com.qiming.ai.entity.EduTeacherPayroll;
+import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.EduContractMapper;
 import com.qiming.ai.mapper.EduMonthCloseLogMapper;
 import com.qiming.ai.mapper.EduMonthCloseMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.mapper.EduRefundMapper;
 import com.qiming.ai.mapper.EduTeacherPayrollMapper;
+import com.qiming.ai.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -50,6 +52,15 @@ public class MonthCloseService {
     private final EduRefundMapper refundMapper;
     private final EduTeacherPayrollMapper payrollMapper;
     private final EduContractMapper contractMapper;
+    private final SysUserMapper userMapper;
+
+    private String userName(Long userId) {
+        if (userId == null || userId <= 0) {
+            return "系统";
+        }
+        SysUser user = userMapper.selectById(userId);
+        return user == null || user.getName() == null ? "未知用户" : user.getName();
+    }
 
     public record RefundAttribution(String entryMonth, String sourceMonth, boolean adjustment) {
     }
@@ -220,6 +231,8 @@ public class MonthCloseService {
             item.put("month", row.getMonth());
             item.put("action", row.getAction());
             item.put("operatorId", row.getOperatorId());
+            // 日志给姓名，前端不再暴露用户 ID
+            item.put("operatorName", userName(row.getOperatorId()));
             item.put("reason", row.getReason());
             item.put("snapshotJson", row.getSnapshotJson());
             item.put("createdAt", row.getCreatedAt());
@@ -262,6 +275,18 @@ public class MonthCloseService {
         String month = monthOf(order == null ? null : order.getCreatedAt());
         if (isLocked(UserContext.orgId(), month)) {
             throw new BizException(400, "该订单归属月已锁定，请先解锁或由财务在调整期登记");
+        }
+    }
+
+    /**
+     * 收款前校验：锁定月订单不能再登记收款（线上 / 线下同一口径），
+     * 避免锁定月实收被改动，导致快照与实时数据不一致。
+     */
+    public void assertCollectable(EduOrder order) {
+        String month = monthOf(order == null ? null : order.getCreatedAt());
+        if (isLocked(UserContext.orgId(), month)) {
+            throw new BizException(400, "该订单归属月（" + month
+                    + "）已锁定，不能再登记收款；如确需入账请先解锁或由财务在调整期登记");
         }
     }
 

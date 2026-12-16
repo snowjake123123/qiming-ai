@@ -223,8 +223,16 @@ public class PaymentController {
      */
     private Map<String, String> parseXml(String xml) {
         Map<String, String> params = new LinkedHashMap<>();
+        // 微信报文根节点就是 <xml>，正则会把整包当成一个参数，必须先剥掉根节点再逐项解析
+        String content = xml == null ? "" : xml.trim();
+        if (content.startsWith("<xml>")) {
+            content = content.substring("<xml>".length());
+        }
+        if (content.endsWith("</xml>")) {
+            content = content.substring(0, content.length() - "</xml>".length());
+        }
         Matcher matcher = Pattern.compile("<([A-Za-z0-9_]+)>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</\\1>",
-                Pattern.DOTALL).matcher(xml);
+                Pattern.DOTALL).matcher(content);
         while (matcher.find()) {
             params.put(matcher.group(1), matcher.group(2).trim());
         }

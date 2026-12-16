@@ -162,11 +162,13 @@ public class ReportPdfDataService {
                 continue;
             }
             BigDecimal recorded = normalRefundByOrder.getOrDefault(order.getId(), BigDecimal.ZERO);
-            if (!locked.containsKey(RevenueMath.monthOf(order.getCreatedAt()))) {
+            boolean monthLocked = locked.containsKey(RevenueMath.monthOf(order.getCreatedAt()));
+            if (!monthLocked) {
                 gross = gross.add(nz(order.getPaid()));
                 net = net.add(RevenueMath.receivedOf(order, recorded));
             }
-            if (!"REFUNDED".equals(order.getStatus())) {
+            if (!"REFUNDED".equals(order.getStatus()) && !monthLocked) {
+                // 锁定月有效订单数用快照，避免实时 + 快照重复计数
                 orderCount++;
             }
         }
@@ -941,6 +943,10 @@ public class ReportPdfDataService {
     }
 
     private Map<String, EduMonthClose> lockedMonths(DataRequest request) {
+        // 快照没有校区维度：只有全机构口径读快照，本校区 / 本人范围读实时（与页面、CSV 同口径）
+        if (request.campusId() != null) {
+            return new LinkedHashMap<>();
+        }
         String fromMonth = YearMonth.from(request.start()).toString();
         String toMonth = YearMonth.from(request.end()).toString();
         return monthCloseMapper.selectList(new LambdaQueryWrapper<EduMonthClose>()

@@ -586,12 +586,7 @@ public class ShopSeatService {
         if (order == null || order.getId() == null) {
             return;
         }
-        int sold = seatMapper.update(null, new LambdaUpdateWrapper<EduShopSeat>()
-                .eq(EduShopSeat::getOrderId, order.getId())
-                .eq(EduShopSeat::getStatus, EduShopSeat.STATUS_LOCKED)
-                .set(EduShopSeat::getStatus, EduShopSeat.STATUS_SOLD)
-                .set(EduShopSeat::getLockExpireAt, null)
-                .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
+        int sold = holdSoldSeats(order.getId());
         if (sold > 0) {
             log.info("shop seats sold order={} count={}", order.getOrderNo(), sold);
         }
@@ -620,6 +615,23 @@ public class ShopSeatService {
             // 收款已入账，合同自动生成失败不能回滚资金，留日志由运营在后台补生成
             log.warn("shop auto contract failed order={} reason={}", order.getOrderNo(), e.getMessage());
         }
+    }
+
+    /**
+     * 把订单仍处于 LOCKED 的座位置 SOLD（条件更新，幂等）。
+     * 锁定月收到支付时也用它先占住座位，避免释放任务把已付款订单改回 CANCELLED。
+     */
+    @Transactional
+    public int holdSoldSeats(Long orderId) {
+        if (orderId == null) {
+            return 0;
+        }
+        return seatMapper.update(null, new LambdaUpdateWrapper<EduShopSeat>()
+                .eq(EduShopSeat::getOrderId, orderId)
+                .eq(EduShopSeat::getStatus, EduShopSeat.STATUS_LOCKED)
+                .set(EduShopSeat::getStatus, EduShopSeat.STATUS_SOLD)
+                .set(EduShopSeat::getLockExpireAt, null)
+                .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
     }
 
     private void ensureSignTodo(EduOrder order, Long contractId, Map<String, Object> contract) {
@@ -729,11 +741,17 @@ public class ShopSeatService {
         } catch (Exception e) {
             log.warn("cancel unpaid shop order {} failed: {}", order.getOrderNo(), e.getMessage());
             try {
-                orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
+                // 兜底取消也必须带状态 / 实收条件：已支付订单不能被改回 CANCELLED
+                int rows = orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
                         .eq(EduOrder::getId, order.getId())
                         .eq(EduOrder::getOrgId, order.getOrgId())
+                        .eq(EduOrder::getPaid, 0)
+                        .notIn(EduOrder::getStatus, List.of("PAID", "CANCELLED", "REFUNDED"))
                         .set(EduOrder::getStatus, "CANCELLED"));
-                return true;
+                if (rows == 0) {
+                    log.info("force cancel skipped, order already paid or closed: {}", order.getOrderNo());
+                }
+                return rows > 0;
             } catch (Exception inner) {
                 log.warn("force cancel order {} failed: {}", order.getOrderNo(), inner.getMessage());
                 return false;
@@ -805,8 +823,10 @@ public class ShopSeatService {
                     .set(EduShopSeat::getLockExpireAt, null)
                     .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
         }
-        // 订单备注同步新班期标记，后续退费 / 再改期可追溯
+        // 订单备注同步新班期标记、班期名与座位号，避免改期后详情仍显示原班期 / 原座位
         String remark = replaceSessionMarker(order.getRemark(), newSessionId);
+        remark = replaceSessionName(remark, oldSession.getName(), newSession.getName());
+        remark = replaceSeatText(remark, newSeats.stream().map(EduShopSeat::getSeatNo).toList());
         BigDecimal oldPrice = EnrollmentService.nz(oldSession.getPrice());
         BigDecimal newPrice = EnrollmentService.nz(newSession.getPrice());
         BigDecimal diff = newPrice.subtract(oldPrice);
@@ -969,6 +989,24 @@ public class ShopSeatService {
         return matcher.find() ? Long.valueOf(matcher.group(1)) : null;
     }
 
+    /**
+     * 改期后备注里的班期名同步为新班期：兼容「班期「X」」与裸名称两种历史写法。
+     */
+    public static String replaceSessionName(String remark, String oldName, String newName) {
+        String text = remark == null ? "" : remark;
+        if (newName == null || newName.isBlank()) {
+            return text;
+        }
+        String replaced = text.replace("班期「" + (oldName == null ? "" : oldName) + "」", "班期「" + newName + "」");
+        if (!replaced.equals(text)) {
+            return replaced;
+        }
+        if (oldName != null && !oldName.isBlank() && text.contains(oldName)) {
+            return text.replaceFirst(Pattern.quote(oldName), Matcher.quoteReplacement(newName));
+        }
+        return text.contains(newName) ? text : text + " 班期「" + newName + "」";
+    }
+
     public static String replaceSessionMarker(String remark, Long sessionId) {
         String marker = "#s" + sessionId + "#";
         String text = remark == null ? "" : remark;
@@ -977,6 +1015,26 @@ public class ShopSeatService {
             return matcher.replaceFirst(marker);
         }
         return text.isEmpty() ? marker : text + " " + marker;
+    }
+
+    /** 备注里的座位文本「座位 A01、A02」：历史备注可能有多段（退款追加文案等），全部替换 */
+    private static final Pattern SEAT_TEXT = Pattern.compile("座位\\s*[A-Za-z0-9、]+");
+
+    /**
+     * 改期后备注里的座位号同步为新座位：替换所有「座位 xxx」片段，
+     * 历史备注没有座位文本时按报名格式补在末尾。
+     */
+    public static String replaceSeatText(String remark, List<String> seatNos) {
+        String text = remark == null ? "" : remark;
+        if (seatNos == null || seatNos.isEmpty()) {
+            return text;
+        }
+        String seatText = "座位 " + String.join("、", seatNos.stream().sorted().toList());
+        Matcher matcher = SEAT_TEXT.matcher(text);
+        if (matcher.find()) {
+            return matcher.replaceAll(Matcher.quoteReplacement(seatText));
+        }
+        return text.isEmpty() ? seatText : text + " " + seatText;
     }
 
     private EduShopSession requireSession(Long orgId, Long id) {

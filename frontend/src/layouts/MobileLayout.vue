@@ -60,6 +60,11 @@
               <div><b>电脑版工作台</b><span>手机也能打开 PC 全部功能</span></div>
               <Icon name="arrow" :size="15" />
             </router-link>
+            <router-link to="/m/messages" class="acc-item" @click="closeAccount">
+              <Icon name="bell" :size="17" />
+              <div><b>站内信</b><span>系统通知与业务提醒</span></div>
+              <Icon name="arrow" :size="15" />
+            </router-link>
             <button class="acc-item" @click="pwdOpen = !pwdOpen">
               <Icon name="user" :size="17" />
               <div><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
@@ -150,6 +155,12 @@ const roleTabs = {
     { path: '/m/review', label: '点评', icon: 'checkin', badgeKey: 'checkinPending' },
     { path: '/m/feedback', label: '反馈', icon: 'feedback' },
     // 「我的」气泡只显示待办总数，与「我的」页待办中心数字一致，不再叠加作业 / 请假
+    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+  ],
+  FINANCE: [
+    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/reports', label: '报表', icon: 'chart' },
+    { path: '/m/month-close', label: '月结', icon: 'wallet' },
     { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
   ],
   SALES: [

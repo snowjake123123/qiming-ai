@@ -4,7 +4,7 @@
       <div>
         <div class="page-title">学员档案</div>
         <div class="page-sub">
-          共 {{ visibleItems.length }} 名学员<template v-if="statusFilter === 'LOST'">（已流失 {{ lostCount }} 人）</template><template v-else>（在读 {{ activeCount }}<template v-if="lostCount > 0">，含流失 {{ lostCount }} 人</template>）</template>
+          共 {{ visibleItems.length }} 名学员<template v-if="statusSummary">（{{ statusSummary }}）</template>
         </div>
       </div>
       <div class="page-actions">
@@ -15,6 +15,9 @@
         <select v-model="statusFilter" class="select" style="width: 150px">
           <option value="">全部状态（含流失）</option>
           <option value="ACTIVE">只看在读</option>
+          <option value="RISK">只看续费风险</option>
+          <option value="LEAVE_SCHOOL">只看休学</option>
+          <option value="GRADUATED">只看结业</option>
           <option value="LOST">只看已流失</option>
         </select>
         <button class="btn btn-sm" :class="{ 'btn-pine': unassignedOnly }"
@@ -501,11 +504,14 @@ const visibleItems = computed(() => {
   if (bindFilter.value === 'UNBOUND') return list.filter((s) => !s.bound)
   return list
 })
-// 列表包含已流失学员，页头必须区分「全部学员」与「在读」：
-// 在读只统计 ACTIVE，LOST 等状态不再混进在读人数
-const activeCount = computed(() => visibleItems.value.filter((s) => s.status === 'ACTIVE').length)
-// 列表默认包含已流失学员：页头单独标出流失人数，避免「在读」被误读成全部
-const lostCount = computed(() => visibleItems.value.filter((s) => s.status === 'LOST').length)
+// 页头按状态分项计数，各项相加等于「共 N 名」：在读不再被误读为全部，
+// 续费风险 / 休学 / 结业 也不再用单一「在读」概括，避免与列表条数对不上
+const STATUS_ORDER = ['ACTIVE', 'RISK', 'LEAVE_SCHOOL', 'GRADUATED', 'LOST']
+const statusSummary = computed(() => STATUS_ORDER
+  .map((code) => ({ code, count: visibleItems.value.filter((s) => (s.status || 'ACTIVE') === code).length }))
+  .filter((item) => item.count > 0)
+  .map((item) => `${statusLabel(item.code)} ${item.count}`)
+  .join(' · '))
 const openFlag = ref(false)
 const detail = ref(null)
 const parentText = ref('')

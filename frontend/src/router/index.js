@@ -1,7 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 // 移动端路由复用的角色组合：与电脑端同名页面的 roles 保持一致，避免两端口径漂移
-const STAFF_ROLES = ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN']
+// FINANCE 也属于员工端：工作台 / 我的 / 待办是他们唯一可达的落脚页，不能漏
+const STAFF_ROLES = ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN']
 const TEACHING_ROLES = ['BOSS', 'TEACHER', 'PLATFORM_ADMIN']
 const FINANCE_ROLES = ['BOSS', 'PLATFORM_ADMIN']
 
@@ -57,6 +58,8 @@ const routes = [
       { path: 'reports', component: () => import('../views/pc/Reports.vue'), meta: { title: '教务报表', sub: '营收、课耗、出勤与教师课时', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
       // 月结：财务只读，锁定 / 解锁按钮在页面内按角色隐藏
       { path: 'month-close', component: () => import('../views/pc/MonthClose.vue'), meta: { title: '月结锁定', sub: '锁定月快照 · 调整期入账 · 操作日志', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
+      { path: 'pay-reconcile', component: () => import('../views/pc/PayReconcile.vue'), meta: { title: '支付对账', sub: 'T-1 微信账单 · 五类差异 · 补单冲正', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
+      { path: 'message-center', component: () => import('../views/pc/MessageCenter.vue'), meta: { title: '消息中心', sub: '渠道配置 · 模板 · 发送日志 · 站内信', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
       { path: 'payroll', component: () => import('../views/pc/Payroll.vue'), meta: { title: '教师课酬', sub: '课时 / 课消 / 人次规则 · 月度生成与复核', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'tv', component: () => import('../views/pc/TvBoard.vue'), meta: { title: '数据大屏', sub: '投屏用 · 多指标轮播', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'materials', component: () => import('../views/pc/Materials.vue'), meta: { title: '教材 · 图文课 · 测验', sub: 'AI 识别教材，生成图文课与课后测验', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
@@ -108,10 +111,11 @@ const routes = [
       { path: 'schedule', component: () => import('../views/mobile/Schedule.vue'), meta: { title: '我的课表', roles: TEACHING_ROLES } },
       { path: 'lesson/:id', component: () => import('../views/mobile/LessonDetail.vue'), meta: { title: '课堂点名', roles: TEACHING_ROLES } },
       { path: 'trials', component: () => import('../views/mobile/Trials.vue'), meta: { title: '试听跟进', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] } },
-      { path: 'reports', component: () => import('../views/mobile/Reports.vue'), meta: { title: '经营报表', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'reports', component: () => import('../views/mobile/Reports.vue'), meta: { title: '经营报表', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       // 移动端月结只读：能看快照、预检与日志，锁定 / 解锁引导到电脑端
       { path: 'month-close', component: () => import('../views/mobile/MobileMonthClose.vue'), meta: { title: '月结快照', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'notices', component: () => import('../views/mobile/Notices.vue'), meta: { title: '提醒中心', roles: TEACHING_ROLES } },
+      { path: 'messages', component: () => import('../views/mobile/MobileMessages.vue'), meta: { title: '站内信', roles: STAFF_ROLES } },
       { path: 'leaves', component: () => import('../views/mobile/Leaves.vue'), meta: { title: '请假审批', roles: TEACHING_ROLES } },
       { path: 'album', component: () => import('../views/mobile/Album.vue'), meta: { title: '课堂相册', roles: TEACHING_ROLES } },
       { path: 'homework', component: () => import('../views/mobile/Homework.vue'), meta: { title: '作业批改', roles: TEACHING_ROLES } },
@@ -126,6 +130,7 @@ const routes = [
       { path: 'platform', component: () => import('../views/mobile/Platform.vue'), meta: { title: '平台管理', platformOnly: true, roles: STAFF_ROLES } },
       { path: 'child', component: () => import('../views/mobile/child/ChildHome.vue'), meta: { title: '我的孩子', roles: ['PARENT'] } },
       { path: 'child/me', component: () => import('../views/mobile/child/ChildMe.vue'), meta: { title: '我的', roles: ['PARENT'] } },
+      { path: 'child/messages', component: () => import('../views/mobile/MobileMessages.vue'), meta: { title: '站内信', roles: ['PARENT'] } },
       { path: 'child/checkin', component: () => import('../views/mobile/child/ChildCheckin.vue'), meta: { title: '打卡', roles: ['PARENT'] } },
       { path: 'child/schedule', component: () => import('../views/mobile/child/ChildSchedule.vue'), meta: { title: '课表与请假', roles: ['PARENT'] } },
       { path: 'child/courses', component: () => import('../views/mobile/child/ChildCourses.vue'), meta: { title: '图文课程', roles: ['PARENT'] } },
@@ -285,7 +290,12 @@ router.beforeEach((to) => {
   // 移动端回移动工作台：回 /pc/dashboard 会跳到电脑版布局，手机上体验断裂
   if (to.meta.roles && !to.meta.roles.includes(role)) {
     flashDenied('当前账号无权访问该页面，已返回工作台')
-    return { path: to.path.startsWith('/m') ? '/m/home' : '/pc/dashboard' }
+    const home = to.path.startsWith('/m') ? '/m/home' : '/pc/dashboard'
+    // 兜底：角色连工作台都不可达时不再自我重定向（否则白屏），改去「我的」或明确无权限页
+    if (to.path === home) {
+      return { path: to.path.startsWith('/m') ? '/m/more' : '/pc/dashboard' }
+    }
+    return { path: home }
   }
   if (to.path === '/login' && token) {
     if (role === 'PARENT') return { path: '/m/child' }

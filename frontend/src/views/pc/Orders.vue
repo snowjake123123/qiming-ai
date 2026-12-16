@@ -518,6 +518,28 @@
           <span class="spacer"></span>
           <button class="btn btn-primary" :disabled="saving" @click="submitPay">{{ saving ? '提交中…' : '确认收款' }}</button>
         </div>
+        <!-- 微信 Native 扫码收款：仅配置了 APIv3 后显示，家长扫码后本页自动刷新 -->
+        <div v-if="payChannels.wechatNative" style="margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 12px">
+          <div class="row">
+            <b class="small">微信扫码收款</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm" :disabled="onlinePaying" @click="startNativePay">
+              {{ onlinePaying ? '生成中…' : '生成收款二维码' }}
+            </button>
+            <button v-if="payChannels.mock && onlinePay" class="btn btn-sm btn-ghost" :disabled="onlinePaying"
+                    @click="mockOnlinePay">模拟支付成功</button>
+          </div>
+          <div v-if="onlinePay" style="margin-top: 10px">
+            <img v-if="onlinePay.qrImage" :src="onlinePay.qrImage" alt="微信收款二维码"
+                 style="width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 8px" />
+            <div class="small muted" style="margin-top: 6px">
+              支付单 {{ onlinePay.outTradeNo }} · {{ onlinePay.status === 'PREPAID' ? '等待家长扫码' : onlinePay.status }}
+            </div>
+          </div>
+          <div v-else class="small muted" style="margin-top: 6px">
+            在线收款会按订单欠费金额生成微信二维码，付款成功后自动发放课时并生成合同。
+          </div>
+        </div>
       </div>
     </Drawer>
 
@@ -569,7 +591,7 @@
           <div class="field">
             <label>退款方式</label>
             <select v-model="reviewForm.refundMethod" class="select">
-              <option v-for="m in payMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
+              <option v-for="m in refundMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
             </select>
           </div>
           <div class="field"><label>退款流水号</label><input v-model="reviewForm.refundNo" class="input" placeholder="财务凭证号" /></div>
@@ -799,9 +821,9 @@
             <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
             <button v-if="canRevokeGift && detailOrder.status === 'PAID' && !pendingRevoke"
                     class="btn btn-sm" v-action="'gift.revoke'" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
-            <button v-if="canCreateOrder && detailOrder.status === 'PAID'" class="btn btn-sm"
-                    :disabled="saving" @click="backfillGift">补发课时</button>
-            <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
+            <button v-if="canCreateOrder && detailOrder.status === 'PAID' && !pendingRevoke"
+                    class="btn btn-sm" :disabled="saving" @click="backfillGift">补发课时</button>
+            <span v-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
           </div>
           <div v-if="orderRevokes.length" style="margin-top: 8px">
             <div v-for="r in orderRevokes" :key="r.id" class="row" style="padding: 4px 0">
@@ -810,7 +832,7 @@
                 <div class="small muted">
                   {{ (r.appliedAt || '').replace('T', ' ').slice(0, 16) }} 发起 · {{ r.reason }}
                   <template v-if="r.reviewedAt">
-                    · 审批 {{ (r.reviewedAt || '').replace('T', ' ').slice(0, 16) }}（{{ r.reviewedBy }}）
+                    · 审批 {{ (r.reviewedAt || '').replace('T', ' ').slice(0, 16) }}（{{ r.reviewedByName || r.reviewedBy }}）
                   </template>
                 </div>
               </div>
@@ -923,7 +945,7 @@
   </div>
 </template>
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, downloadCsv } from '../../api'
 import { promotionApi } from '../../api/promotion'
@@ -1025,6 +1047,70 @@ const payTarget = ref(null)
 const payForm = reactive({ amount: 0, payMethod: 'WECHAT', promotionId: null })
 const payPreview = ref([])
 const payPreviewHint = ref('')
+
+// ===== 微信 Native 在线收款（APIv3）：未配置时不显示入口 =====
+const payChannels = ref({})
+const onlinePay = ref(null)
+const onlinePaying = ref(false)
+let onlinePayTimer = null
+const stopOnlinePoll = () => {
+  if (onlinePayTimer) {
+    clearInterval(onlinePayTimer)
+    onlinePayTimer = null
+  }
+}
+const pollOnlinePay = async () => {
+  stopOnlinePoll()
+  const outTradeNo = onlinePay.value?.outTradeNo
+  if (!outTradeNo) return
+  let times = 0
+  onlinePayTimer = setInterval(async () => {
+    times += 1
+    if (times > 80) {
+      stopOnlinePoll()
+      return
+    }
+    try {
+      const data = await api.payStatus(outTradeNo)
+      if (data) onlinePay.value = data
+      if (data?.status === 'SUCCESS') {
+        stopOnlinePoll()
+        notify('微信支付成功，课时已发放')
+        payOpen.value = false
+        onlinePay.value = null
+        await Promise.all([loadOrders(), loadRefunds(), loadStudents()])
+      } else if (['CLOSED', 'FAILED'].includes(data?.status)) {
+        stopOnlinePoll()
+      }
+    } catch (e) { /* 轮询失败不打断，下一轮继续 */ }
+  }, 3000)
+}
+const startNativePay = async () => {
+  if (!payTarget.value) return
+  onlinePaying.value = true
+  try {
+    onlinePay.value = await api.prepay({ orderId: payTarget.value.id, channel: 'NATIVE', scene: 'PC' })
+    pollOnlinePay()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    onlinePaying.value = false
+  }
+}
+// 本地 mock：标记微信侧已付款并立即回调，走与真实回调一致的发课时链路
+const mockOnlinePay = async () => {
+  if (!onlinePay.value) return
+  onlinePaying.value = true
+  try {
+    await api.mockPay({ outTradeNo: onlinePay.value.outTradeNo })
+    await api.mockPayNotify({ outTradeNo: onlinePay.value.outTradeNo })
+    await pollOnlinePay()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    onlinePaying.value = false
+  }
+}
 
 const refundOpen = ref(false)
 const refundTarget = ref(null)
@@ -1490,6 +1576,8 @@ const payMethods = [
   { value: 'CARD', label: '刷卡' },
   { value: 'TRANSFER', label: '银行转账' }
 ]
+// 退费审批多一个「微信原路退回」：审批只锁单，退款成功回调才回收课时 / 处理合同
+const refundMethods = [...payMethods, { value: 'WECHAT_ONLINE', label: '微信原路退回' }]
 
 const filteredStudents = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -1784,6 +1872,9 @@ const openPay = (order) => {
   payPreview.value = []
   payPreviewHint.value = ''
   payOpen.value = true
+  // 每次打开收款抽屉重置上一笔扫码单，避免拿旧二维码继续收款
+  stopOnlinePoll()
+  onlinePay.value = null
   loadPayPreview()
 }
 
@@ -1875,7 +1966,7 @@ const submitRefund = async () => {
   }
 }
 
-const methodLabel = (m) => (payMethods.find((x) => x.value === m) || {}).label || m
+const methodLabel = (m) => ((refundMethods.find((x) => x.value === m) || {}).label || m)
 
 // 历史退费单缺退款方式 / 凭证号：财务在这里回填后才允许日结
 const REFUND_METHODS = [
@@ -2011,10 +2102,13 @@ onMounted(async () => {
     range.from = from.toISOString().slice(0, 10)
   }
   await Promise.all([loadOrders(), loadStudents(), canCreateOrder.value ? loadRefunds() : Promise.resolve()])
+  api.payChannels().then((data) => { payChannels.value = data || {} }).catch(() => {})
   try {
     courses.value = await api.courses()
   } catch (e) { /* ignore */ }
 })
+
+onUnmounted(stopOnlinePoll)
 </script>
 
 <style scoped>

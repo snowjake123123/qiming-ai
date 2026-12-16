@@ -12,6 +12,7 @@ import com.qiming.ai.entity.Course;
 import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.EduPayment;
+import com.qiming.ai.entity.PayOrder;
 import com.qiming.ai.entity.EduShopSession;
 import com.qiming.ai.entity.HourPackage;
 import com.qiming.ai.entity.Lead;
@@ -99,6 +100,8 @@ public class ShopService {
     private final EnrollmentService enrollmentService;
     private final com.qiming.ai.service.ZeroOrderService zeroOrderService;
     private final PaymentService paymentService;
+    private final PayConfigService payConfigService;
+    private final PayOrderService payOrderService;
     private final ShopSeatService shopSeatService;
     private final ParentAccountService parentAccountService;
     private final ObjectMapper objectMapper;
@@ -116,9 +119,10 @@ public class ShopService {
     public record ShopConfig(String notice, boolean enrollEnabled, List<CourseItem> courses) {
     }
 
-    /** 自助报名入参：studentId / promotionId / channel 都可空 */
+    /** 自助报名入参：studentId / promotionId / channel 都可空；openid 由公众号授权后带上（JSAPI 用） */
     public record EnrollRequest(Long classId, String childName, String parentName, String phone,
-                                Long studentId, Long promotionId, String channel, String clientType) {
+                                Long studentId, Long promotionId, String channel, String clientType,
+                                String openid) {
     }
 
     /**
@@ -126,7 +130,7 @@ public class ShopService {
      */
     public record SeatEnrollRequest(Long sessionId, List<String> seatNos, String childName, String parentName,
                                     String phone, Long studentId, Long promotionId, String channel,
-                                    String clientType) {
+                                    String clientType, String openid) {
     }
 
     /** 订单事务提交后的结果；支付在事务外继续使用 orderId / payable */
@@ -335,7 +339,7 @@ public class ShopService {
         view.put("lockMinutes", seatConfig.lockMinutes());
         view.put("maxPerOrder", seatConfig.maxPerOrder());
         view.put("courses", items);
-        view.put("payChannels", paymentService.channels(orgId));
+        view.put("payChannels", payConfigService.channels(orgId));
         return view;
     }
 
@@ -753,44 +757,31 @@ public class ShopService {
             view.put("classId", clazz.getId());
             view.put("className", clazz.getName());
             view.put("courseName", course.getName());
-            view.put("payment", latestPaymentView(orgId, order.getId()));
+            view.put("payment", latestPayView(orgId, order.getId()));
             view.put("tip", "您刚刚已提交过该班级的报名，无需重复提交。订单号 "
                     + order.getOrderNo() + "，校区老师会尽快与您确认。");
             return view;
         }
         BigDecimal payable = created.payable();
 
-        // 支付：按家长选择的渠道下单，通道未配置时降级为线下收款登记，仍然返回订单号与指引
-        String payError = null;
-        PaymentService.PayResult pay = null;
-        if (payable.compareTo(BigDecimal.ZERO) > 0) {
-            String wanted = channel;
-            try {
-                pay = asSystem(orgId, () -> paymentService.create(order.getId(), wanted, clientType));
-            } catch (BizException e) {
-                payError = e.getMessage();
-                try {
-                    pay = asSystem(orgId, () -> paymentService.create(order.getId(),
-                            PaymentService.CHANNEL_OFFLINE, clientType));
-                } catch (BizException offlineError) {
-                    log.warn("shop offline payment register failed order={} reason={}",
-                            order.getId(), offlineError.getMessage());
-                }
-            }
-        }
+        // 支付：优先微信 APIv3（JSAPI / H5 / Native），未配置或失败时降级线下收款登记，仍然返回订单号与指引
+        PaymentAttempt attempt = startPayment(orgId, order.getId(), channel, clientType,
+                request.openid(), payable);
+        Map<String, Object> pay = attempt.view();
+        String payError = attempt.error();
 
         Map<String, Object> view = orderView(order);
         view.put("duplicate", false);
         view.put("classId", clazz.getId());
         view.put("className", clazz.getName());
         view.put("courseName", course.getName());
-        view.put("payment", pay == null ? null : payView(pay));
+        view.put("payment", pay);
         view.put("payError", payError);
         String tip;
         if (payError != null) {
             tip = "在线支付暂不可用：" + payError + "；已为您登记线下收款，校区老师会尽快与您联系确认缴费";
         } else if (pay != null) {
-            tip = pay.tip();
+            tip = pay.get("tip") == null ? "请尽快完成支付" : String.valueOf(pay.get("tip"));
         } else if (payable.compareTo(BigDecimal.ZERO) <= 0) {
             tip = "本单无需在线支付，校区老师会尽快与您联系确认报名与金额";
         } else {
@@ -928,23 +919,10 @@ public class ShopService {
         BigDecimal payable = created.payable();
 
         // 支付与旧入口一致：通道不可用时降级线下收款登记，不把已锁座订单丢掉
-        String payError = null;
-        PaymentService.PayResult pay = null;
-        if (payable.compareTo(BigDecimal.ZERO) > 0) {
-            try {
-                String wanted = channel;
-                pay = asSystem(orgId, () -> paymentService.create(order.getId(), wanted, clientType));
-            } catch (BizException e) {
-                payError = e.getMessage();
-                try {
-                    pay = asSystem(orgId, () -> paymentService.create(order.getId(),
-                            PaymentService.CHANNEL_OFFLINE, clientType));
-                } catch (BizException offlineError) {
-                    log.warn("shop seat offline payment register failed order={} reason={}",
-                            order.getId(), offlineError.getMessage());
-                }
-            }
-        }
+        PaymentAttempt attempt = startPayment(orgId, order.getId(), channel, clientType,
+                request.openid(), payable);
+        Map<String, Object> pay = attempt.view();
+        String payError = attempt.error();
         LocalDateTime lockExpireAt = created.seats().stream()
                 .map(com.qiming.ai.entity.EduShopSeat::getLockExpireAt)
                 .filter(Objects::nonNull).max(LocalDateTime::compareTo).orElse(null);
@@ -957,7 +935,7 @@ public class ShopService {
         view.put("seats", created.seats().stream().map(com.qiming.ai.entity.EduShopSeat::getSeatNo).sorted().toList());
         view.put("lockExpireAt", lockExpireAt);
         view.put("lockMinutes", seatConfig.lockMinutes());
-        view.put("payment", pay == null ? null : payView(pay));
+        view.put("payment", pay);
         view.put("payError", payError);
         view.put("duplicate", false);
         String tip;
@@ -965,8 +943,7 @@ public class ShopService {
             tip = "在线支付暂不可用：" + payError + "；已为您登记线下收款，座位保留 "
                     + seatConfig.lockMinutes() + " 分钟，请尽快完成缴费";
         } else if (pay != null) {
-            tip = "座位已为您锁定 " + seatConfig.lockMinutes() + " 分钟，请尽快完成支付；超时未支付座位将自动释放";
-        } else {
+            tip = "座位已为您锁定 " + seatConfig.lockMinutes() + " 分钟，请尽快完成支付；超时未支付座位将自动释放";        } else {
             tip = "报名已提交，校区老师会尽快与您联系确认";
         }
         view.put("tip", tip);
@@ -1122,6 +1099,15 @@ public class ShopService {
                 .eq(EduPayment::getOutTradeNo, key)
                 .last("limit 1"));
         EduOrder order = payment == null ? null : orderMapper.selectById(payment.getOrderId());
+        // 新支付单（pay_order）也要能被「订单号 + 手机号后 4 位」查到，否则家长付款后刷不出已支付
+        PayOrder payOrder = null;
+        if (order == null && payment == null) {
+            PayOrder found = payOrderService.findByOutTradeNo(key);
+            if (found != null && Objects.equals(found.getOrgId(), orgId)) {
+                payOrder = found;
+                order = orderMapper.selectById(found.getOrderId());
+            }
+        }
         if (order == null) {
             order = orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
                     .eq(EduOrder::getOrgId, orgId)
@@ -1144,7 +1130,8 @@ public class ShopService {
         Map<String, Object> view = orderView(order);
         view.put("studentName", student.getName());
         view.put("phoneMasked", mask(parentPhone));
-        view.put("payment", payment == null ? null : paymentView(payment));
+        view.put("payment", payOrder != null ? payOrderService.view(payOrder, false)
+                : (payment == null ? null : paymentView(payment)));
         return view;
     }
 
@@ -1423,6 +1410,50 @@ public class ShopService {
         view.put("h5Url", h5Url);
         view.put("tip", tip == null ? statusTip(payment) : tip);
         return view;
+    }
+
+    private Map<String, Object> latestPayView(Long orgId, Long orderId) {
+        PayOrder latest = payOrderService.latestOfOrder(orgId, orderId);
+        if (latest != null) {
+            return payOrderService.view(latest, false);
+        }
+        return latestPaymentView(orgId, orderId);
+    }
+
+    /**
+     * 统一发起支付：优先微信 APIv3（JSAPI / H5 / Native），未配置或发起失败时降级线下收款登记。
+     * 返回的 view 供前端渲染二维码 / 跳转按钮 / 线下指引。
+     */
+    private PaymentAttempt startPayment(Long orgId, Long orderId, String channel, String clientType,
+                                        String openid, BigDecimal payable) {
+        if (payable.compareTo(BigDecimal.ZERO) <= 0) {
+            return new PaymentAttempt(null, null);
+        }
+        String payError = null;
+        if (payOrderService.onlineReady(orgId)) {
+            try {
+                Map<String, Object> online = asSystem(orgId, () -> payOrderService.prepayForShop(
+                        orgId, orderId, clientType, openid, null));
+                return new PaymentAttempt(online, null);
+            } catch (BizException e) {
+                payError = e.getMessage();
+                log.warn("shop online pay failed order={} reason={}", orderId, e.getMessage());
+            }
+        } else {
+            payError = "在线支付未开通";
+        }
+        Map<String, Object> offline = null;
+        try {
+            PaymentService.PayResult pay = asSystem(orgId, () -> paymentService.create(orderId,
+                    PaymentService.CHANNEL_OFFLINE, clientType));
+            offline = payView(pay);
+        } catch (BizException e) {
+            log.warn("shop offline payment register failed order={} reason={}", orderId, e.getMessage());
+        }
+        return new PaymentAttempt(offline, payError);
+    }
+
+    private record PaymentAttempt(Map<String, Object> view, String error) {
     }
 
     private Map<String, Object> latestPaymentView(Long orgId, Long orderId) {

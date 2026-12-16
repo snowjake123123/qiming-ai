@@ -90,6 +90,7 @@ public class PayrollService {
     private final EduMakeupLessonMapper makeupLessonMapper;
     private final ObjectMapper objectMapper;
     private final MonthCloseService monthCloseService;
+    private final MessageService messageService;
 
     /** 规则内容：计费口径、单价、1对1 单价（可空）与生效月份（yyyy-MM） */
     public record Rule(String ruleType, BigDecimal unitPrice, BigDecimal oneOnOneUnitPrice,
@@ -421,6 +422,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
+        // 锁定月禁止删除：删除后重新生成会改变已锁定月的课酬口径
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "删除课酬");
         if (!List.of(STATUS_DRAFT, STATUS_VOID).contains(record.getStatus())) {
             throw new BizException("只有待提交或已作废的课酬记录可以删除，已确认 / 已发放请先作废或冲正");
         }
@@ -439,6 +442,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
+        // 任何写操作都先过锁定月校验：金额 / 备注改动同样会改变财务口径
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "修改课酬");
         Map<String, Object> data = body == null ? Map.of() : body;
         if (!List.of(STATUS_DRAFT, STATUS_PENDING_REVIEW).contains(record.getStatus())) {
             boolean amountChanged = data.containsKey("amount")
@@ -522,6 +527,8 @@ public class PayrollService {
         if (record == null || !Objects.equals(record.getOrgId(), orgId)) {
             throw new BizException(404, "课酬记录不存在");
         }
+        // 锁定月禁止撤回：撤回会把已锁定月课酬改成 VOID，导致快照与明细不一致
+        monthCloseService.assertPayrollWritable(record.getPayMonth(), "撤回课酬");
         if (!STATUS_CONFIRMED.equals(record.getStatus())) {
             throw new BizException(400, "只有已确认的课酬可以撤回作废；已发放请走冲正 + 补发");
         }
@@ -553,6 +560,13 @@ public class PayrollService {
         record.setUpdatedBy(userId);
         record.setUpdatedAt(LocalDateTime.now());
         payrollMapper.updateById(record);
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("month", record.getPayMonth() == null ? "" : record.getPayMonth());
+        vars.put("amount", nz(record.getAmount()).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+        vars.put("lessonCount", String.valueOf(record.getLessonCount() == null ? 0 : record.getLessonCount()));
+        vars.put("teacherName", "");
+        messageService.sendByBiz("PAYROLL_PAID", "PAYROLL", record.getId(), "STAFF",
+                record.getTeacherId(), null, null, vars);
         return rowView(record, userNames(orgId, userIdsOf(record)));
     }
 

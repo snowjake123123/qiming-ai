@@ -37,8 +37,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -77,11 +79,24 @@ public class ReportPdfExportService {
     @Value("${qiming.report.pdf.retention-days:7}")
     private int retentionDays;
 
-    private final ExecutorService executor = Executors.newFixedThreadPool(2, runnable -> {
-        Thread thread = new Thread(runnable, "report-pdf-" + THREAD_SEQ.incrementAndGet());
-        thread.setDaemon(true);
-        return thread;
-    });
+    /** 同时渲染上限：PDFBox 单个文档内存占用高，并发必须封顶 */
+    private static final int RENDER_CONCURRENCY = 2;
+    /** 异步任务排队上限：满了直接拒绝，避免任务对象（含整张报表数据）无限堆积 */
+    private static final int MAX_PENDING_TASKS = 8;
+    private static final long RENDER_WAIT_SECONDS = 8L;
+    private static final long ASYNC_RENDER_WAIT_SECONDS = 60L;
+
+    private final Semaphore renderPermits = new Semaphore(RENDER_CONCURRENCY);
+
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(
+            RENDER_CONCURRENCY, RENDER_CONCURRENCY, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(MAX_PENDING_TASKS),
+            runnable -> {
+                Thread thread = new Thread(runnable, "report-pdf-" + THREAD_SEQ.incrementAndGet());
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
 
     public record ExportRequest(String from, String to, Long campusId, Map<String, Object> filters) {
     }
@@ -137,13 +152,18 @@ public class ReportPdfExportService {
             String taskId = UUID.randomUUID().toString().replace("-", "");
             insertLog(taskId, orgId, report, start, end, campusId, campusName, "PENDING", 0,
                     rowCount, exporter, userId, ip);
-            executor.submit(() -> renderAsync(taskId, report, meta, orgId, userId, exporter, fileName));
+            try {
+                executor.execute(() -> renderAsync(taskId, report, meta, orgId, userId, exporter, fileName));
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                updateLog(taskId, "FAILED", 0, rowCount, 0, null, null, "导出队列已满");
+                throw new BizException(429, "报表导出任务排队已满（最多 " + MAX_PENDING_TASKS + " 个待处理），请稍后重试");
+            }
             return new ExportResponse(true, taskId, fileName, rowCount, null);
         }
 
         String taskId = UUID.randomUUID().toString().replace("-", "");
         try {
-            byte[] content = renderer.render(report, meta);
+            byte[] content = renderWithPermit(report, meta, RENDER_WAIT_SECONDS);
             Path path = writeFile(taskId, content);
             insertLog(taskId, orgId, report, start, end, campusId, campusName, "SUCCESS", 100,
                     rowCount, exporter, userId, ip);
@@ -158,12 +178,35 @@ public class ReportPdfExportService {
         }
     }
 
+    /**
+     * 渲染闸门：同一时刻最多 RENDER_CONCURRENCY 个 PDF 在渲染，
+     * 拿不到许可直接快速失败（429），把内存压力挡在队列之前。
+     */
+    private byte[] renderWithPermit(Report report, ReportPdfRenderer.PdfMeta meta, long waitSeconds)
+            throws IOException {
+        boolean acquired;
+        try {
+            acquired = renderPermits.tryAcquire(waitSeconds, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException(503, "报表生成被中断，请重试");
+        }
+        if (!acquired) {
+            throw new BizException(429, "当前报表生成任务较多，请稍后重试");
+        }
+        try {
+            return renderer.render(report, meta);
+        } finally {
+            renderPermits.release();
+        }
+    }
+
     private void renderAsync(String taskId, Report report, ReportPdfRenderer.PdfMeta meta,
                              Long orgId, Long userId, String exporter, String fileName) {
         // 异步线程没有登录态，数据已在请求线程组装完成，这里只做渲染与落盘
         updateProgress(taskId, "RUNNING", 30);
         try {
-            byte[] content = renderer.render(report, meta);
+            byte[] content = renderWithPermit(report, meta, ASYNC_RENDER_WAIT_SECONDS);
             updateProgress(taskId, "RUNNING", 80);
             Path path = writeFile(taskId, content);
             updateLog(taskId, "SUCCESS", 100, report.rows().size(), content.length, fileName,

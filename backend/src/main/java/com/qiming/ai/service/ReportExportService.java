@@ -7,6 +7,7 @@ import com.qiming.ai.entity.Attendance;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.Checkin;
 import com.qiming.ai.entity.EduClass;
+import com.qiming.ai.entity.EduMonthClose;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.EduRefund;
 import com.qiming.ai.entity.Feedback;
@@ -23,6 +24,7 @@ import com.qiming.ai.mapper.AttendanceMapper;
 import com.qiming.ai.mapper.CampusMapper;
 import com.qiming.ai.mapper.CheckinMapper;
 import com.qiming.ai.mapper.EduClassMapper;
+import com.qiming.ai.mapper.EduMonthCloseMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.mapper.EduRefundMapper;
 import com.qiming.ai.mapper.FeedbackMapper;
@@ -85,6 +87,7 @@ public class ReportExportService {
     private final SysUserMapper userMapper;
     private final MktChannelMapper channelMapper;
     private final MktChannelScanMapper scanMapper;
+    private final EduMonthCloseMapper monthCloseMapper;
 
     private record Range(LocalDate start, LocalDate end) {
     }
@@ -154,23 +157,44 @@ public class ReportExportService {
         BigDecimal received = BigDecimal.ZERO;
         BigDecimal unpaid = BigDecimal.ZERO;
         int orderCount = 0;
+        // 锁定月快照没有校区维度：仅全机构口径（campusId == null）读快照，本校区读实时，与页面 / PDF 同口径
+        Map<String, EduMonthClose> lockedMonths = new java.util.LinkedHashMap<>();
+        if (campusId == null) {
+            for (EduMonthClose close : monthCloseMapper.selectList(new LambdaQueryWrapper<EduMonthClose>()
+                    .eq(EduMonthClose::getOrgId, orgId)
+                    .eq(EduMonthClose::getStatus, "LOCKED")
+                    .ge(EduMonthClose::getMonth, fromMonth)
+                    .le(EduMonthClose::getMonth, toMonth))) {
+                lockedMonths.put(close.getMonth(), close);
+            }
+        }
         for (EduOrder order : orders) {
             BigDecimal orderRefunded = RevenueMath.refundedOf(order, recordedRefund.get(order.getId()));
             // 应收 = 原价 − 优惠 − 退费，实收为退款后净额，应收 − 实收 = 欠费
             BigDecimal net = nz(order.getAmount()).subtract(nz(order.getDiscount()))
                     .subtract(orderRefunded).max(BigDecimal.ZERO);
+            boolean monthLocked = lockedMonths.containsKey(
+                    com.qiming.ai.service.MonthCloseService.monthOf(order.getCreatedAt()));
             if ("REFUNDED".equals(order.getStatus())) {
                 // 历史数据可能只有订单状态没有退费单，避免漏统计
-                if (!refundedOrderIds.contains(order.getId())) {
+                if (!refundedOrderIds.contains(order.getId()) && !monthLocked) {
                     refunded = refunded.add(net);
                 }
             } else if (!"CANCELLED".equals(order.getStatus())) {
                 BigDecimal orderReceived = RevenueMath.receivedOf(order, recordedRefund.get(order.getId()));
-                orderCount++;
+                if (!monthLocked) {
+                    orderCount++;
+                    received = received.add(orderReceived);
+                }
                 receivable = receivable.add(net);
-                received = received.add(orderReceived);
                 unpaid = unpaid.add(net.subtract(orderReceived).max(BigDecimal.ZERO));
             }
+        }
+        // 锁定月以快照为准：实收、退费、有效订单数都不再用实时值
+        for (EduMonthClose close : lockedMonths.values()) {
+            refunded = refunded.add(nz(close.getRefunded()));
+            received = received.add(nz(close.getNetReceived()));
+            orderCount += close.getOrderCount() == null ? 0 : close.getOrderCount();
         }
 
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()

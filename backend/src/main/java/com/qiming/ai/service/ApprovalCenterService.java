@@ -13,6 +13,7 @@ import com.qiming.ai.entity.EduRefund;
 import com.qiming.ai.entity.EduStudentChange;
 import com.qiming.ai.entity.LeaveRequest;
 import com.qiming.ai.entity.Lesson;
+import com.qiming.ai.entity.PayOrder;
 import com.qiming.ai.entity.Student;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.AttendanceMapper;
@@ -23,6 +24,7 @@ import com.qiming.ai.mapper.EduRefundMapper;
 import com.qiming.ai.mapper.EduStudentChangeMapper;
 import com.qiming.ai.mapper.LeaveRequestMapper;
 import com.qiming.ai.mapper.LessonMapper;
+import com.qiming.ai.mapper.PayOrderMapper;
 import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
@@ -59,7 +61,7 @@ public class ApprovalCenterService {
 
     private static final List<String> PENDING = List.of("PENDING");
     private static final List<String> LEAVE_DONE = List.of("APPROVED", "REJECTED");
-    private static final List<String> REFUND_DONE = List.of("DONE", "REJECTED");
+    private static final List<String> REFUND_DONE = List.of("DONE", "REJECTED", "APPROVED", "PROCESSING", "FAILED");
     private static final List<String> CHANGE_DONE = List.of("APPROVED", "REJECTED");
     private static final Map<String, String> CHANGE_LABELS = Map.of(
             "TRANSFER", "转班",
@@ -90,6 +92,7 @@ public class ApprovalCenterService {
     private final ContractService contractService;
     private final ShopSeatService shopSeatService;
     private final MonthCloseService monthCloseService;
+    private final PayOrderMapper payOrderMapper;
 
     // ==================== 列表 ====================
 
@@ -347,7 +350,8 @@ public class ApprovalCenterService {
             if (finalMethod.isBlank()) {
                 throw new BizException("请登记退款方式后再完成退费");
             }
-            if (!"CASH".equals(finalMethod) && finalNo.isBlank()) {
+            // 微信原路退回由支付通道生成退款单号，无需人工填凭证号
+            if (!"CASH".equals(finalMethod) && !"WECHAT_ONLINE".equals(finalMethod) && finalNo.isBlank()) {
                 throw new BizException("退款方式为 " + finalMethod + " 时，必须填写退款凭证号 / 流水号");
             }
         }
@@ -375,6 +379,46 @@ public class ApprovalCenterService {
         validateRefundAmountWithLessons(refundableLessons, finalLessons, remainingPaid, finalAmount);
         // 归属期在审批时最终确认：申请后该月可能已月结，审批时改走调整期入账
         MonthCloseService.RefundAttribution attribution = monthCloseService.resolveRefundAttribution(order);
+        // 微信原路退回：审批只锁单（APPROVED），课时回收 / 合同 / 座位放到退款成功回调里执行；
+        // 退款失败不改变任何业务状态，退费单置 FAILED 可重试
+        if ("WECHAT_ONLINE".equals(finalMethod)) {
+            PayOrder successPay = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
+                    .eq(PayOrder::getOrgId, order.getOrgId())
+                    .eq(PayOrder::getOrderId, order.getId())
+                    .eq(PayOrder::getStatus, "SUCCESS")
+                    .orderByDesc(PayOrder::getId).last("limit 1"));
+            if (successPay == null) {
+                throw new BizException(400, "该订单没有成功的微信支付记录，不能原路退回，请选择线下退款方式");
+            }
+            int approved = refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
+                    .eq(EduRefund::getId, refund.getId())
+                    .eq(EduRefund::getOrgId, UserContext.orgId())
+                    .eq(EduRefund::getStatus, "PENDING")
+                    .set(EduRefund::getStatus, "APPROVED")
+                    .set(EduRefund::getReviewerId, UserContext.userId())
+                    .set(EduRefund::getReviewedAt, LocalDateTime.now())
+                    .set(EduRefund::getReviewRemark, reviewRemark)
+                    .set(EduRefund::getSourceMonth, attribution.sourceMonth())
+                    .set(EduRefund::getEntryMonth, attribution.entryMonth())
+                    .set(EduRefund::getIsAdjustment, attribution.adjustment() ? 1 : 0)
+                    .set(EduRefund::getRefundMethod, finalMethod)
+                    .set(EduRefund::getAppliedAmount,
+                            refund.getAppliedAmount() == null ? nzMoney(refund.getAmount()) : refund.getAppliedAmount())
+                    .set(EduRefund::getAmount, finalAmount)
+                    .set(EduRefund::getApprovedAmount, finalAmount)
+                    .set(EduRefund::getLessons, finalLessons));
+            if (approved == 0) {
+                throw new BizException("该退费申请已处理");
+            }
+            Map<String, Object> pending = new LinkedHashMap<>();
+            pending.put("id", refund.getId());
+            pending.put("status", "APPROVED");
+            pending.put("refundPending", true);
+            pending.put("amount", finalAmount);
+            pending.put("lessons", finalLessons);
+            pending.put("orderStatus", order.getStatus());
+            return pending;
+        }
         // 条件更新退费单：状态必须仍是 PENDING，影响行数 0 说明已被其他请求处理，直接返回不再执行退款
         int updated = refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
                 .eq(EduRefund::getId, refund.getId())

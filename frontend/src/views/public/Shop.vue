@@ -389,6 +389,16 @@ const load = async () => {
   }
 }
 
+// 报名成功后余位已被占用：重新拉课程与班期，课程卡余位立即从 12 变 11，家长不用手动刷新
+const refreshAvailability = async () => {
+  await load()
+  if (!selected.classId) return
+  const course = courses.value.find((c) => c.courseId === selected.courseId)
+  const clazz = course?.classes?.find((c) => c.classId === selected.classId)
+  if (clazz?.sessions) selected.sessions = clazz.sessions
+  if (selected.sessionId) await loadSessionSeats()
+}
+
 const stopPoll = () => {
   if (timer) {
     clearInterval(timer)
@@ -414,6 +424,7 @@ const startPoll = () => {
         paid.value = true
         result.value.statusText = data.statusText
         stopPoll()
+        refreshAvailability()
       }
     } catch (e) {
       // 查单失败不打断家长操作，下一轮继续
@@ -461,6 +472,8 @@ const submit = async () => {
     qrImage.value = data?.payment?.qrImage || ''
     h5Url.value = data?.payment?.h5Url || ''
     if (!result.value.tip) result.value.tip = '报名已提交，校区老师会尽快与您确认'
+    // 提交成功即占位（线下待收款锁座 / 在线支付待付），课程卡余位要立刻刷新
+    refreshAvailability()
     if (!paid.value && Number(result.value.payable) > 0) startPoll()
   } catch (e) {
     alertTip(e.message)
@@ -606,8 +619,9 @@ onBeforeUnmount(() => {
 .seat-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .seat-item { font-size: 11px; padding: 7px 0; border-radius: 8px; border: 1px solid #9CC3A6; background: #EAF4EC; color: var(--pine-deep, #123D37); }
 .seat-item.on { background: var(--pine, #17524A); border-color: var(--pine, #17524A); color: #F7EDDD; font-weight: 600; }
-.seat-item.sold, .seat-item.locked, .seat-item.disabled { border-color: #DCD6C9; background: #EFEBE2; color: #A39C8C; }
-.seat-item.disabled { text-decoration: line-through; }
+.seat-item.sold { border-color: #C6BFB1; background: #E7E3DA; color: #8C8474; }
+.seat-item.locked { border-color: #D9B271; background: #F6E7C8; color: #9A7326; }
+.seat-item.disabled { border-color: #D9A79B; background: #F3DCD7; color: #A85A4A; text-decoration: line-through; }
 .lock-countdown { margin: 8px 0 0; font-size: 11.5px; color: var(--cinnabar, #C0452F); background: #FBEAE4; border: 1px solid #EAC9BE; border-radius: 10px; padding: 7px 10px; text-align: center; }
 .lock-countdown.urgent { animation: pulse 1.2s infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }

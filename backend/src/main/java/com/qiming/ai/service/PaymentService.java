@@ -98,6 +98,8 @@ public class PaymentService {
     private final ScopeService scopeService;
     private final QrCodeService qrCodeService;
     private final ObjectMapper objectMapper;
+    private final MonthCloseService monthCloseService;
+    private final TodoService todoService;
 
     /** 微信支付配置：appId + 商户号 + API 密钥（v2）齐全才算可用 */
     public record WechatConfig(boolean enabled, String appId, String mchId, String apiKey, String notifyUrl) {
@@ -247,6 +249,8 @@ public class PaymentService {
                 throw new BizException("该订单已退费或已取消，不能再支付");
             }
         }
+        // 锁定月禁止再发起收款（线上 / 线下同一口径）
+        monthCloseService.assertCollectable(order);
         BigDecimal unpaid = unpaidOf(order);
         if (unpaid.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BizException("该订单已收清，无需再支付");
@@ -682,6 +686,29 @@ public class PaymentService {
         BigDecimal alreadyPaid = EnrollmentService.nz(order.getPaid());
         BigDecimal remaining = net.subtract(alreadyPaid).max(BigDecimal.ZERO);
         BigDecimal incoming = EnrollmentService.nz(current.getAmount());
+        // 锁定月：钱已经到渠道，但不能计入锁定月实收，记录异常 + 待办，等财务退款或调整期入账
+        String orderMonth = MonthCloseService.monthOf(order.getCreatedAt());
+        if (monthCloseService.isLocked(order.getOrgId(), orderMonth)) {
+            String message = "锁定月收到支付：订单归属月 " + orderMonth + " 已锁定，本次 "
+                    + incoming.toPlainString() + " 元未计入实收，请人工对账（原路退款或调整期入账）";
+            log.error("payment on locked month outTradeNo={} order={} org={} month={} incoming={}",
+                    current.getOutTradeNo(), order.getId(), order.getOrgId(), orderMonth, incoming);
+            int marked = paymentMapper.update(null, new LambdaUpdateWrapper<EduPayment>()
+                    .eq(EduPayment::getId, current.getId())
+                    .eq(EduPayment::getStatus, STATUS_PENDING)
+                    .set(EduPayment::getStatus, STATUS_EXCEPTION)
+                    .set(EduPayment::getTradeNo, tradeNo)
+                    .set(EduPayment::getUpdatedAt, now)
+                    .set(EduPayment::getRemark, clipRemark(current.getRemark(), message)));
+            if (marked > 0) {
+                // 钱已到账，先把座位占住（LOCKED → SOLD），避免释放任务把已付款订单取消
+                shopSeatService.holdSoldSeats(order.getId());
+                todoService.createIfAbsent(order.getOrgId(), order.getCampusId(), "PAYMENT_LOCKED_MONTH",
+                        "锁定月收到支付：" + order.getOrderNo(), message,
+                        "ORDER", order.getId(), operatorOf(payment), now.plusDays(3));
+            }
+            return;
+        }
         if (incoming.compareTo(BigDecimal.ZERO) <= 0 || incoming.compareTo(remaining) > 0) {
             String message = "支付回调金额异常：本次 " + incoming.toPlainString()
                     + " 元，订单剩余应收 " + remaining.toPlainString()

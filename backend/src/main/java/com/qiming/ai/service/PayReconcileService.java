@@ -1,0 +1,714 @@
+package com.qiming.ai.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.UserContext;
+import com.qiming.ai.entity.EduOrder;
+import com.qiming.ai.entity.PayOrder;
+import com.qiming.ai.entity.PayReconcileBatch;
+import com.qiming.ai.entity.PayReconcileDiff;
+import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.EduOrderMapper;
+import com.qiming.ai.mapper.PayOrderMapper;
+import com.qiming.ai.mapper.PayReconcileBatchMapper;
+import com.qiming.ai.mapper.PayReconcileDiffMapper;
+import com.qiming.ai.mapper.SysUserMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 日结对账（规格 1.8）：拉 T-1 账单 → 五类差异 → 补单 / 冲正 / 忽略 → 差异清零才能关批。
+ *
+ * <p>差异分类：LONG 微信有本地无、SHORT 本地有微信无、ONE_SIDE 本地 PREPAID 微信 SUCCESS、
+ * AMOUNT 金额不符、FEE 手续费差异。AMOUNT 禁止自动改金额，FEE 只能忽略；
+ * 补单与冲正都写 {@code sys_action_log}（动作编码 pay.reconcile），锁定月补单记入调整期。</p>
+ *
+ * <p>本地 mock：账单由本地支付单生成，另可通过 mock 接口注入「微信侧才有的」账单行，
+ * 用来复现长款 / 单边账 / 金额不符。</p>
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class PayReconcileService {
+
+    public static final String STATUS_DOWNLOADED = "DOWNLOADED";
+    public static final String STATUS_PARSED = "PARSED";
+    public static final String STATUS_CLOSED = "CLOSED";
+    public static final String STATUS_FAILED = "FAILED";
+
+    private final PayReconcileBatchMapper batchMapper;
+    private final PayReconcileDiffMapper diffMapper;
+    private final PayOrderMapper payOrderMapper;
+    private final EduOrderMapper orderMapper;
+    private final SysUserMapper userMapper;
+    private final PayConfigService payConfigService;
+    private final WechatPayV3Client client;
+    private final PayOrderService payOrderService;
+    private final EnrollmentService enrollmentService;
+    private final MonthCloseService monthCloseService;
+    private final TodoService todoService;
+    private final MessageService messageService;
+    private final JdbcTemplate jdbcTemplate;
+
+    /** 账单行：amount / fee 单位元 */
+    public record BillRow(String outTradeNo, String transactionId, String state, BigDecimal amount,
+                          BigDecimal fee, Long orderId) {
+    }
+
+    /** mock 注入的额外账单行（仅测试用） */
+    private static final Map<String, List<BillRow>> MOCK_ROWS = new ConcurrentHashMap<>();
+
+    // ==================== 下载 / 解析 ====================
+
+    /**
+     * 生成（或重跑）对账批次：下载 T-1 账单 → 逐笔比对 → 写差异 → 有差异生成待办。
+     * 已关闭批次不允许重跑；PARSED / FAILED 可重新对账（保留已处理差异，只重算 OPEN）。
+     */
+    public Map<String, Object> run(Long orgId, LocalDate billDate, String billType) {
+        if (billDate == null) {
+            throw new BizException(400, "请选择账单日期");
+        }
+        String type = billType == null || billType.isBlank() ? "ALL" : billType.trim().toUpperCase();
+        PayReconcileBatch batch = batchMapper.selectOne(new LambdaQueryWrapper<PayReconcileBatch>()
+                .eq(PayReconcileBatch::getOrgId, orgId)
+                .eq(PayReconcileBatch::getBillDate, billDate)
+                .eq(PayReconcileBatch::getBillType, type).last("limit 1"));
+        if (batch != null && STATUS_CLOSED.equals(batch.getStatus())) {
+            throw new BizException(400, "该批次已关闭，不能重新对账");
+        }
+        if (batch == null) {
+            batch = new PayReconcileBatch();
+            batch.setOrgId(orgId);
+            batch.setBillDate(billDate);
+            batch.setBillType(type);
+            batch.setTotalCount(0);
+            batch.setTotalAmount(BigDecimal.ZERO);
+            batch.setLocalCount(0);
+            batch.setDiffCount(0);
+            batch.setStatus(STATUS_DOWNLOADED);
+            batch.setCreatedAt(LocalDateTime.now());
+            batchMapper.insert(batch);
+        } else {
+            batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
+                    .eq(PayReconcileBatch::getId, batch.getId())
+                    .set(PayReconcileBatch::getStatus, STATUS_DOWNLOADED));
+        }
+        try {
+            List<BillRow> billRows = loadBill(orgId, billDate, type);
+            // 重跑：只清掉未处理的差异，已处理 / 已忽略的历史保留
+            diffMapper.delete(new LambdaQueryWrapper<PayReconcileDiff>()
+                    .eq(PayReconcileDiff::getBatchId, batch.getId())
+                    .eq(PayReconcileDiff::getStatus, "OPEN"));
+            List<PayOrder> localOrders = localOrders(orgId, billDate);
+            List<PayReconcileDiff> diffs = compare(orgId, batch.getId(), billRows, localOrders);
+            BigDecimal totalAmount = billRows.stream().map(row -> nz(row.amount()))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
+                    .eq(PayReconcileBatch::getId, batch.getId())
+                    .set(PayReconcileBatch::getTotalCount, billRows.size())
+                    .set(PayReconcileBatch::getTotalAmount, totalAmount)
+                    .set(PayReconcileBatch::getLocalCount, localOrders.size())
+                    .set(PayReconcileBatch::getDiffCount, diffs.size())
+                    .set(PayReconcileBatch::getStatus, STATUS_PARSED)
+                    .set(PayReconcileBatch::getFilePath, "bill_" + orgId + "_" + billDate + "_" + type + ".csv"));
+            if (!diffs.isEmpty()) {
+                todoService.createIfAbsent(orgId, null, "PAY_RECONCILE_DIFF",
+                        "支付对账有 " + diffs.size() + " 笔差异",
+                        billDate + " 微信账单与本地支付单存在 " + diffs.size() + " 笔差异，请到财务 → 支付对账处理。",
+                        "PAY_BATCH", batch.getId(), financeOf(orgId), LocalDateTime.now().plusDays(2));
+                BigDecimal diffAmount = diffs.stream().map(d -> nz(d.getWechatAmount()))
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                Map<String, String> vars = new LinkedHashMap<>();
+                vars.put("billDate", String.valueOf(billDate));
+                vars.put("diffCount", String.valueOf(diffs.size()));
+                vars.put("diffAmount", diffAmount.toPlainString());
+                messageService.sendByBiz("RECONCILE_DIFF", "PAY_BATCH", batch.getId(), "STAFF", 0L,
+                        null, null, vars);
+            }
+            return viewBatch(batchMapper.selectById(batch.getId()));
+        } catch (Exception e) {
+            batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
+                    .eq(PayReconcileBatch::getId, batch.getId())
+                    .set(PayReconcileBatch::getStatus, STATUS_FAILED));
+            if (e instanceof BizException biz) {
+                throw biz;
+            }
+            throw new BizException(500, "对账失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 拉账单：真实环境走微信「申请交易账单」，mock 环境用本地支付单 + 注入行拼出 CSV 行集
+     */
+    private List<BillRow> loadBill(Long orgId, LocalDate billDate, String billType) {
+        PayConfigService.PayConfig cfg = payConfigService.config(orgId);
+        if (cfg.mockEnabled()) {
+            List<BillRow> rows = new ArrayList<>();
+            for (PayOrder payOrder : localOrders(orgId, billDate)) {
+                boolean paid = PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())
+                        || client.isMockPaid(payOrder.getOutTradeNo());
+                if (!paid) {
+                    continue;
+                }
+                BigDecimal amount = PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())
+                        ? EnrollmentService.nz(payOrder.getAmount())
+                        : client.queryOrder(cfg, payOrder.getOutTradeNo()).amount();
+                rows.add(new BillRow(payOrder.getOutTradeNo(),
+                        payOrder.getTransactionId() == null ? "MOCKTXN" + payOrder.getOutTradeNo()
+                                : payOrder.getTransactionId(), "SUCCESS", amount, BigDecimal.ZERO,
+                        payOrder.getOrderId()));
+            }
+            rows.addAll(MOCK_ROWS.getOrDefault(mockKey(orgId, billDate), List.of()));
+            return rows;
+        }
+        String csv = client.downloadBill(cfg, billDate, billType);
+        if (csv == null || csv.isBlank()) {
+            throw new BizException(400, "微信账单尚未生成，请稍后再试");
+        }
+        return parseBill(csv, orgId);
+    }
+
+    /**
+     * 解析微信账单 CSV：按表头定位列，金额单位元；支付行为交易状态 SUCCESS 且微信订单号非空
+     */
+    private List<BillRow> parseBill(String csv, Long orgId) {
+        List<BillRow> rows = new ArrayList<>();
+        String[] lines = csv.split("\\r?\\n");
+        if (lines.length == 0) {
+            return rows;
+        }
+        Map<String, Integer> index = new LinkedHashMap<>();
+        int headerIndex = -1;
+        for (int i = 0; i < Math.min(lines.length, 5); i++) {
+            if (lines[i].contains("商户订单号")) {
+                headerIndex = i;
+                String[] headers = lines[i].split(",", -1);
+                for (int j = 0; j < headers.length; j++) {
+                    index.put(headers[j].replace("\uFEFF", "").replace("`", "").trim(), j);
+                }
+                break;
+            }
+        }
+        if (headerIndex < 0) {
+            log.warn("wechat bill header not found org={}", orgId);
+            return rows;
+        }
+        for (int i = headerIndex + 1; i < lines.length; i++) {
+            String line = lines[i];
+            if (line == null || line.isBlank() || line.startsWith("总交易单数")) {
+                continue;
+            }
+            String[] cells = line.split(",", -1);
+            String outTradeNo = cell(cells, index, "商户订单号");
+            String transactionId = cell(cells, index, "微信订单号");
+            String state = cell(cells, index, "交易状态");
+            if (outTradeNo.isBlank() || transactionId.isBlank()) {
+                continue;
+            }
+            BigDecimal amount = money(cell(cells, index, "订单金额"));
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+                amount = money(cell(cells, index, "应结订单金额"));
+            }
+            BigDecimal fee = money(cell(cells, index, "手续费"));
+            rows.add(new BillRow(outTradeNo, transactionId, state, amount, fee, null));
+        }
+        return rows;
+    }
+
+    /**
+     * 五类差异比对（规格 1.8.2）
+     */
+    private List<PayReconcileDiff> compare(Long orgId, Long batchId, List<BillRow> billRows,
+                                           List<PayOrder> localOrders) {
+        Map<String, PayOrder> local = new LinkedHashMap<>();
+        for (PayOrder payOrder : localOrders) {
+            local.put(payOrder.getOutTradeNo(), payOrder);
+        }
+        Set<String> seen = new HashSet<>();
+        List<PayReconcileDiff> diffs = new ArrayList<>();
+        for (BillRow row : billRows) {
+            if (!"SUCCESS".equalsIgnoreCase(row.state())) {
+                continue;
+            }
+            seen.add(row.outTradeNo());
+            PayOrder payOrder = local.get(row.outTradeNo());
+            if (payOrder == null) {
+                diffs.add(diff(orgId, batchId, "LONG", row.outTradeNo(), row.transactionId(),
+                        row.orderId(), row.amount(), null, "微信有、本地无：补单或挂无主收款待办"));
+                continue;
+            }
+            if (!PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())) {
+                diffs.add(diff(orgId, batchId, "ONE_SIDE", row.outTradeNo(), row.transactionId(),
+                        payOrder.getOrderId(), row.amount(), EnrollmentService.nz(payOrder.getAmount()),
+                        "本地 " + payOrder.getStatus() + "、微信已 SUCCESS，补单补齐业务状态"));
+                continue;
+            }
+            if (row.amount().compareTo(EnrollmentService.nz(payOrder.getAmount())) != 0) {
+                diffs.add(diff(orgId, batchId, "AMOUNT", row.outTradeNo(), row.transactionId(),
+                        payOrder.getOrderId(), row.amount(), EnrollmentService.nz(payOrder.getAmount()),
+                        "单号一致、金额不一致：必须人工核对，禁止自动改金额"));
+            }
+            if (row.fee() != null && row.fee().compareTo(BigDecimal.ZERO) > 0
+                    && row.amount().subtract(row.fee()).compareTo(EnrollmentService.nz(payOrder.getAmount())) != 0) {
+                diffs.add(diff(orgId, batchId, "FEE", row.outTradeNo(), row.transactionId(),
+                        payOrder.getOrderId(), row.amount().subtract(row.fee()),
+                        EnrollmentService.nz(payOrder.getAmount()), "结算金额减手续费与应收不一致，财务核对"));
+            }
+        }
+        for (PayOrder payOrder : localOrders) {
+            if (seen.contains(payOrder.getOutTradeNo())) {
+                continue;
+            }
+            if (PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())) {
+                diffs.add(diff(orgId, batchId, "SHORT", payOrder.getOutTradeNo(), payOrder.getTransactionId(),
+                        payOrder.getOrderId(), null, EnrollmentService.nz(payOrder.getAmount()),
+                        "本地已成功、微信账单无：先查单，确认无则冲正"));
+            }
+        }
+        for (PayReconcileDiff item : diffs) {
+            diffMapper.insert(item);
+        }
+        return diffs;
+    }
+
+    private PayReconcileDiff diff(Long orgId, Long batchId, String type, String outTradeNo,
+                                  String transactionId, Long orderId, BigDecimal wechatAmount,
+                                  BigDecimal localAmount, String remark) {
+        PayReconcileDiff diff = new PayReconcileDiff();
+        diff.setBatchId(batchId);
+        diff.setOrgId(orgId);
+        diff.setDiffType(type);
+        diff.setOutTradeNo(outTradeNo);
+        diff.setTransactionId(transactionId);
+        diff.setOrderId(orderId);
+        diff.setWechatAmount(wechatAmount);
+        diff.setLocalAmount(localAmount);
+        diff.setStatus("OPEN");
+        diff.setRemark(remark);
+        diff.setCreatedAt(LocalDateTime.now());
+        return diff;
+    }
+
+    private List<PayOrder> localOrders(Long orgId, LocalDate billDate) {
+        LocalDateTime start = billDate.atStartOfDay();
+        LocalDateTime end = billDate.plusDays(1).atStartOfDay();
+        List<PayOrder> rows = new ArrayList<>(payOrderMapper.selectList(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getOrgId, orgId)
+                .and(w -> w.between(PayOrder::getCreatedAt, start, end)
+                        .or().between(PayOrder::getPaidAt, start, end))));
+        rows.sort(Comparator.comparing(PayOrder::getId));
+        return rows;
+    }
+
+    // ==================== 差异处理 ====================
+
+    /**
+     * 补单：LONG 按账单创建支付单并回填订单；ONE_SIDE 走与回调一致的入账链路（不会重复发课时）。
+     * 锁定月补单记入调整期，锁定月快照不变（W14）。
+     */
+    @Transactional
+    public Map<String, Object> supplement(Long diffId, Long orderId, String remark) {
+        PayReconcileDiff diff = requireOpenDiff(diffId);
+        if (!List.of("LONG", "ONE_SIDE").contains(diff.getDiffType())) {
+            throw new BizException(400, diff.getDiffType() + " 差异不支持补单，请人工核对或冲正");
+        }
+        PayOrder payOrder = payOrderService.findByOutTradeNo(diff.getOutTradeNo());
+        Long targetOrderId = orderId != null ? orderId : (payOrder != null ? payOrder.getOrderId() : diff.getOrderId());
+        if (targetOrderId == null) {
+            todoService.createIfAbsent(diff.getOrgId(), null, "PAY_UNCLAIMED",
+                    "无主收款待认领：" + diff.getOutTradeNo(),
+                    "对账发现微信侧收款 " + nz(diff.getWechatAmount()).toPlainString()
+                            + " 元（单号 " + diff.getOutTradeNo() + "），本地找不到订单，请认领。",
+                    "PAY_DIFF", diff.getId(), financeOf(diff.getOrgId()), LocalDateTime.now().plusDays(3));
+            return Map.of("handled", false, "message", "未指定订单，已生成「无主收款」待办");
+        }
+        EduOrder order = orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
+                .eq(EduOrder::getId, targetOrderId).eq(EduOrder::getOrgId, diff.getOrgId()).last("limit 1"));
+        if (order == null) {
+            throw new BizException(404, "补单目标订单不存在");
+        }
+        boolean lockedMonth = monthCloseService.isLocked(diff.getOrgId(),
+                MonthCloseService.monthOf(order.getCreatedAt()));
+        if (payOrder == null) {
+            PayOrder created = new PayOrder();
+            created.setOrgId(diff.getOrgId());
+            created.setOrderId(order.getId());
+            created.setOutTradeNo(diff.getOutTradeNo());
+            created.setTransactionId(diff.getTransactionId());
+            created.setChannel(PayOrderService.CHANNEL_NATIVE);
+            created.setScene("PC");
+            created.setAmount(diff.getWechatAmount());
+            // 先建 PREPAID 再走统一入账，保证状态条件更新与业务联动只执行一次
+            created.setStatus(PayOrderService.STATUS_PREPAID);
+            created.setPrepayId("RECONCILE");
+            created.setPaidAt(LocalDateTime.now());
+            created.setCreatedAt(LocalDateTime.now());
+            created.setUpdatedAt(LocalDateTime.now());
+            created.setRawNotify("{\"source\":\"RECONCILE_SUPPLEMENT\"}");
+            payOrderMapper.insert(created);
+            payOrder = created;
+        }
+        payOrderService.handlePaidSuccess(payOrder.getOutTradeNo(), diff.getTransactionId(),
+                nz(diff.getWechatAmount()), null, "RECONCILE_SUPPLEMENT");
+        markHandled(diff, "SUPPLEMENT", remark == null || remark.isBlank()
+                ? "对账补单" + (lockedMonth ? "（调整期入账）" : "") : remark);
+        writeActionLog(diff, "SUPPLEMENT", remark);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("handled", true);
+        result.put("diffId", diff.getId());
+        result.put("orderId", order.getId());
+        result.put("adjustment", lockedMonth);
+        result.put("adjustmentMonth", lockedMonth ? monthCloseService.openEntryMonth() : null);
+        result.put("orderStatus", orderMapper.selectById(order.getId()).getStatus());
+        return result;
+    }
+
+    /**
+     * 冲正：本地成功但微信账单无（SHORT），反向撤销业务：撤课时、释放座位、订单回 UNPAID / CANCELLED。
+     * 必须填原因，仅 BOSS / FINANCE 可操作（权限在控制器校验）。
+     */
+    @Transactional
+    public Map<String, Object> reverse(Long diffId, String reason) {
+        if (reason == null || reason.trim().length() < 5) {
+            throw new BizException(400, "冲正必须填写原因（不少于 5 个字）");
+        }
+        PayReconcileDiff diff = requireOpenDiff(diffId);
+        if (!"SHORT".equals(diff.getDiffType())) {
+            throw new BizException(400, "只有短款（本地成功、微信无）才能冲正");
+        }
+        PayOrder payOrder = payOrderService.findByOutTradeNo(diff.getOutTradeNo());
+        if (payOrder == null) {
+            throw new BizException(404, "支付单不存在，无法冲正");
+        }
+        EduOrder order = orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
+                .eq(EduOrder::getId, payOrder.getOrderId())
+                .eq(EduOrder::getOrgId, diff.getOrgId()).last("for update"));
+        if (order == null) {
+            throw new BizException(404, "订单不存在，无法冲正");
+        }
+        BigDecimal amount = EnrollmentService.nz(payOrder.getAmount());
+        BigDecimal paidBefore = EnrollmentService.nz(order.getPaid());
+        BigDecimal paidAfter = paidBefore.subtract(amount).max(BigDecimal.ZERO);
+        int lessons = EnrollmentService.nz(order.getLessons());
+        orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
+                .eq(EduOrder::getId, order.getId())
+                .eq(EduOrder::getPaid, paidBefore)
+                .set(EduOrder::getPaid, paidAfter)
+                .set(EduOrder::getStatus, paidAfter.compareTo(BigDecimal.ZERO) == 0 ? "UNPAID" : "PARTIAL"));
+        payOrderMapper.update(null, new LambdaUpdateWrapper<PayOrder>()
+                .eq(PayOrder::getId, payOrder.getId())
+                .set(PayOrder::getStatus, PayOrderService.STATUS_FAILED)
+                .set(PayOrder::getCloseReason, "RECONCILE_REVERSE")
+                .set(PayOrder::getUpdatedAt, LocalDateTime.now()));
+        if (paidAfter.compareTo(BigDecimal.ZERO) == 0) {
+            if (lessons > 0) {
+                enrollmentService.revokeGrantedHours(order, lessons, "REVERSE",
+                        "对账冲正回收课时：" + reason);
+            }
+            shopSeatServiceRelease(order);
+        }
+        markHandled(diff, "REVERSE", reason);
+        writeActionLog(diff, "REVERSE", reason);
+        return Map.of("handled", true, "diffId", diff.getId(), "orderStatus",
+                orderMapper.selectById(order.getId()).getStatus(), "revokedLessons",
+                paidAfter.compareTo(BigDecimal.ZERO) == 0 ? lessons : 0);
+    }
+
+    /**
+     * 忽略：仅手续费差异，必须填原因
+     */
+    public Map<String, Object> ignore(Long diffId, String reason) {
+        PayReconcileDiff diff = requireOpenDiff(diffId);
+        if (!"FEE".equals(diff.getDiffType())) {
+            throw new BizException(400, "只有手续费差异允许忽略");
+        }
+        if (reason == null || reason.trim().length() < 3) {
+            throw new BizException(400, "忽略差异必须填写原因");
+        }
+        markHandled(diff, "IGNORE", reason);
+        writeActionLog(diff, "IGNORE", reason);
+        return Map.of("handled", true, "diffId", diff.getId());
+    }
+
+    /**
+     * 关批：OPEN 差异必须清零（规格 1.8.3）
+     */
+    public Map<String, Object> close(Long batchId) {
+        PayReconcileBatch batch = batchMapper.selectById(batchId);
+        if (batch == null || !Objects.equals(batch.getOrgId(), UserContext.orgId())) {
+            throw new BizException(404, "对账批次不存在");
+        }
+        Long open = diffMapper.selectCount(new LambdaQueryWrapper<PayReconcileDiff>()
+                .eq(PayReconcileDiff::getBatchId, batchId)
+                .eq(PayReconcileDiff::getStatus, "OPEN"));
+        if (open != null && open > 0) {
+            throw new BizException(400, "还有 " + open + " 笔差异未处理，清零后才能关闭批次");
+        }
+        batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
+                .eq(PayReconcileBatch::getId, batchId)
+                .set(PayReconcileBatch::getStatus, STATUS_CLOSED));
+        return viewBatch(batchMapper.selectById(batchId));
+    }
+
+    // ==================== 查询 / 导出 ====================
+
+    public List<Map<String, Object>> batches(Long orgId) {
+        List<PayReconcileBatch> rows = batchMapper.selectList(new LambdaQueryWrapper<PayReconcileBatch>()
+                .eq(PayReconcileBatch::getOrgId, orgId)
+                .orderByDesc(PayReconcileBatch::getBillDate)
+                .orderByDesc(PayReconcileBatch::getId));
+        List<Map<String, Object>> items = new ArrayList<>();
+        rows.forEach(row -> items.add(viewBatch(row)));
+        return items;
+    }
+
+    public List<Map<String, Object>> diffs(Long orgId, Long batchId, String status) {
+        LambdaQueryWrapper<PayReconcileDiff> query = new LambdaQueryWrapper<PayReconcileDiff>()
+                .eq(PayReconcileDiff::getOrgId, orgId)
+                .orderByDesc(PayReconcileDiff::getId);
+        if (batchId != null) {
+            query.eq(PayReconcileDiff::getBatchId, batchId);
+        }
+        if (status != null && !status.isBlank()) {
+            query.eq(PayReconcileDiff::getStatus, status.trim().toUpperCase());
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (PayReconcileDiff diff : diffMapper.selectList(query.last("limit 500"))) {
+            items.add(viewDiff(diff));
+        }
+        return items;
+    }
+
+    /**
+     * 差异 CSV 导出：财务留档用，字段与页面一致
+     */
+    public String exportCsv(Long orgId, Long batchId) {
+        StringBuilder sb = new StringBuilder("差异类型,商户单号,微信单号,订单ID,微信金额,本地金额,状态,处理方式,备注,创建时间\n");
+        for (Map<String, Object> item : diffs(orgId, batchId, null)) {
+            sb.append(csv(item.get("diffType"))).append(',')
+                    .append(csv(item.get("outTradeNo"))).append(',')
+                    .append(csv(item.get("transactionId"))).append(',')
+                    .append(csv(item.get("orderId"))).append(',')
+                    .append(csv(item.get("wechatAmount"))).append(',')
+                    .append(csv(item.get("localAmount"))).append(',')
+                    .append(csv(item.get("status"))).append(',')
+                    .append(csv(item.get("handleType"))).append(',')
+                    .append(csv(item.get("remark"))).append(',')
+                    .append(csv(item.get("createdAt"))).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private Map<String, Object> viewBatch(PayReconcileBatch batch) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", batch.getId());
+        view.put("billDate", batch.getBillDate());
+        view.put("billType", batch.getBillType());
+        view.put("totalCount", batch.getTotalCount());
+        view.put("totalAmount", nz(batch.getTotalAmount()));
+        view.put("localCount", batch.getLocalCount());
+        view.put("diffCount", batch.getDiffCount());
+        view.put("status", batch.getStatus());
+        view.put("statusLabel", switch (batch.getStatus() == null ? "" : batch.getStatus()) {
+            case STATUS_DOWNLOADED -> "已下载";
+            case STATUS_PARSED -> "已解析";
+            case STATUS_CLOSED -> "已关闭";
+            case STATUS_FAILED -> "失败";
+            default -> batch.getStatus();
+        });
+        view.put("createdAt", batch.getCreatedAt());
+        return view;
+    }
+
+    private Map<String, Object> viewDiff(PayReconcileDiff diff) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", diff.getId());
+        view.put("batchId", diff.getBatchId());
+        view.put("diffType", diff.getDiffType());
+        view.put("diffTypeLabel", switch (diff.getDiffType() == null ? "" : diff.getDiffType()) {
+            case "LONG" -> "长款";
+            case "SHORT" -> "短款";
+            case "ONE_SIDE" -> "单边账";
+            case "AMOUNT" -> "金额不符";
+            case "FEE" -> "手续费差异";
+            default -> diff.getDiffType();
+        });
+        view.put("outTradeNo", diff.getOutTradeNo());
+        view.put("transactionId", diff.getTransactionId());
+        view.put("orderId", diff.getOrderId());
+        view.put("orderNo", orderNo(diff.getOrderId()));
+        view.put("wechatAmount", diff.getWechatAmount());
+        view.put("localAmount", diff.getLocalAmount());
+        view.put("status", diff.getStatus());
+        view.put("handleType", diff.getHandleType());
+        view.put("remark", diff.getRemark());
+        view.put("handledAt", diff.getHandledAt());
+        view.put("createdAt", diff.getCreatedAt());
+        return view;
+    }
+
+    private String orderNo(Long orderId) {
+        if (orderId == null) {
+            return null;
+        }
+        EduOrder order = orderMapper.selectById(orderId);
+        return order == null ? null : order.getOrderNo();
+    }
+
+    // ==================== 内部工具 ====================
+
+    private PayReconcileDiff requireOpenDiff(Long diffId) {
+        PayReconcileDiff diff = diffId == null ? null : diffMapper.selectById(diffId);
+        if (diff == null || !Objects.equals(diff.getOrgId(), UserContext.orgId())) {
+            throw new BizException(404, "差异记录不存在");
+        }
+        if (!"OPEN".equals(diff.getStatus())) {
+            throw new BizException(400, "该差异已处理，不能重复操作");
+        }
+        return diff;
+    }
+
+    private void markHandled(PayReconcileDiff diff, String handleType, String remark) {
+        diffMapper.update(null, new LambdaUpdateWrapper<PayReconcileDiff>()
+                .eq(PayReconcileDiff::getId, diff.getId())
+                .eq(PayReconcileDiff::getStatus, "OPEN")
+                .set(PayReconcileDiff::getStatus, "IGNORE".equals(handleType) ? "IGNORED" : "HANDLED")
+                .set(PayReconcileDiff::getHandleType, handleType)
+                .set(PayReconcileDiff::getHandleBy, UserContext.userId())
+                .set(PayReconcileDiff::getHandledAt, LocalDateTime.now())
+                .set(PayReconcileDiff::getRemark,
+                        remark != null && remark.length() > 200 ? remark.substring(0, 200) : remark));
+        Long open = diffMapper.selectCount(new LambdaQueryWrapper<PayReconcileDiff>()
+                .eq(PayReconcileDiff::getBatchId, diff.getBatchId())
+                .eq(PayReconcileDiff::getStatus, "OPEN"));
+        batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
+                .eq(PayReconcileBatch::getId, diff.getBatchId())
+                .set(PayReconcileBatch::getDiffCount, open == null ? 0 : open));
+    }
+
+    /**
+     * 补单 / 冲正写动作日志（动作编码 pay.reconcile），便于审计追责
+     */
+    private void writeActionLog(PayReconcileDiff diff, String handleType, String reason) {
+        try {
+            String role = UserContext.get().role();
+            jdbcTemplate.update("INSERT INTO sys_action_log (org_id, user_id, role, action_code, target_type, "
+                            + "target_id, allowed, reason, detail_json, ip, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    diff.getOrgId(), UserContext.userId(), role == null ? "" : role, "pay.reconcile",
+                    "PAY_DIFF", diff.getId(), 1, clip(reason, 200),
+                    "{\"handleType\":\"" + handleType + "\",\"diffType\":\"" + diff.getDiffType()
+                            + "\",\"outTradeNo\":\"" + diff.getOutTradeNo() + "\"}", null, LocalDateTime.now());
+        } catch (Exception e) {
+            log.warn("pay reconcile action log failed: {}", e.getMessage());
+        }
+    }
+
+    private void shopSeatServiceRelease(EduOrder order) {
+        try {
+            jdbcTemplate.update("UPDATE edu_shop_seat SET status = 'FREE', order_id = NULL, student_id = NULL, "
+                    + "lock_expire_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE order_id = ?", order.getId());
+        } catch (Exception e) {
+            log.warn("reconcile reverse release seat failed order={}: {}", order.getId(), e.getMessage());
+        }
+    }
+
+    private Long financeOf(Long orgId) {
+        SysUser finance = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId).eq(SysUser::getRole, "FINANCE")
+                .orderByAsc(SysUser::getId).last("limit 1"));
+        if (finance != null) {
+            return finance.getId();
+        }
+        SysUser boss = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId).eq(SysUser::getRole, "BOSS")
+                .orderByAsc(SysUser::getId).last("limit 1"));
+        return boss == null ? null : boss.getId();
+    }
+
+    private static String mockKey(Long orgId, LocalDate date) {
+        return orgId + "|" + date;
+    }
+
+    /** mock：注入一条「微信侧才有的」账单行（仅本地测试） */
+    public void injectMockBillRow(Long orgId, LocalDate date, BillRow row) {
+        MOCK_ROWS.computeIfAbsent(mockKey(orgId, date), key -> new ArrayList<>()).add(row);
+    }
+
+    private static String cell(String[] cells, Map<String, Integer> index, String column) {
+        Integer at = index.get(column);
+        if (at == null || at >= cells.length) {
+            return "";
+        }
+        return cells[at].replace("`", "").trim();
+    }
+
+    private static BigDecimal money(String text) {
+        if (text == null || text.isBlank()) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            return new BigDecimal(text.replace("¥", "").replace(",", "").trim());
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
+    }
+
+    private static int nz(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private static String csv(Object value) {
+        if (value == null) {
+            return "";
+        }
+        String text = String.valueOf(value);
+        return text.contains(",") || text.contains("\"") || text.contains("\n")
+                ? "\"" + text.replace("\"", "\"\"") + "\"" : text;
+    }
+
+    private static String clip(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= max ? text : text.substring(0, max);
+    }
+
+    /** 供日结定时任务读取：最近一个可对账日期（T-1） */
+    public LocalDate yesterday() {
+        return LocalDate.now().minusDays(1);
+    }
+
+    /** 供看板展示：存在未处理差异的批次数 */
+    public long openDiffCount(Long orgId) {
+        Long count = diffMapper.selectCount(new LambdaQueryWrapper<PayReconcileDiff>()
+                .eq(PayReconcileDiff::getOrgId, orgId).eq(PayReconcileDiff::getStatus, "OPEN"));
+        return count == null ? 0 : count;
+    }
+
+    /** 账单金额展示保留 2 位（导出与页面同一口径） */
+    public static BigDecimal scale(BigDecimal value) {
+        return nz(value).setScale(2, RoundingMode.HALF_UP);
+    }
+}

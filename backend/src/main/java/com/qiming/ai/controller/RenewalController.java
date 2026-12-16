@@ -245,7 +245,11 @@ public class RenewalController {
         view.put("reason", reason);
         view.put("suggestion", r.getSuggestion());
         view.put("status", r.getStatus());
-        view.put("dueDate", r.getDueDate());
+        // 到期日与剩余天数同口径：都取学员当前报名有效期，任务里的旧快照只在学员缺失时兜底
+        LocalDate dueDate = student != null && student.getEnrollEndDate() != null
+                ? student.getEnrollEndDate() : r.getDueDate();
+        view.put("dueDate", dueDate);
+        view.put("enrollEndDate", student == null ? null : student.getEnrollEndDate());
         view.put("doneLessons", r.getDoneLessons());
         view.put("orderId", r.getOrderId());
         EduOrder order = r.getOrderId() == null ? null : orderMapper.selectById(r.getOrderId());

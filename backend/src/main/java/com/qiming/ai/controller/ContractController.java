@@ -42,6 +42,7 @@ public class ContractController {
     private final ActionPermissionService actionPermissionService;
     private final EduOrderMapper orderMapper;
     private final EduContractMapper contractMapper;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
     /**
      * 按订单生成合同：已有未签合同会按最新模板刷新，已签的不能重新生成
@@ -115,22 +116,32 @@ public class ContractController {
         return Result.ok(contractService.detail(id));
     }
 
-    public record SignRequest(String signerName) {
+    public record SignRequest(String signerName, String reason) {
     }
 
     /**
-     * 家长签署：只允许家长账号签署自己孩子的合同，记录签署人、时间与 IP。
-     * 校方代签走 {@link #counterSign}，两者权限与留痕口径不同。
+     * 签署：家长账号签自己孩子的合同走原路径；内部角色调用同一路径时自动转成「校方代签」语义，
+     * 校验 {@code contract.sign} 动作并要求原因（≥5 字），不再直接 403，兼容旧前端与旧脚本。
      */
     @PostMapping("/{id}/sign")
     public Result<Map<String, Object>> sign(@PathVariable Long id,
                                             @RequestBody(required = false) SignRequest request,
                                             HttpServletRequest servletRequest) {
+        String signer = request == null || request.signerName() == null || request.signerName().isBlank()
+                ? null : request.signerName().trim();
         if (!scopeService.isParent()) {
-            throw new BizException(403, "家长签署入口仅供家长账号使用，校方请使用「代签登记」");
+            // 旧签署入口转代签：与 /counter-sign 同一套动作权限与原因留痕
+            requireSchoolSide();
+            requireContractAccess(id);
+            String reason = servletRequest.getParameter("reason");
+            if ((reason == null || reason.isBlank()) && request != null) {
+                reason = request.reason();
+            }
+            actionPermissionService.enforce("contract.sign", reason, "contract", id, "旧签署入口转校方代签");
+            String schoolSigner = signer == null ? UserContext.get().name() : signer;
+            return Result.ok(contractService.sign(id, schoolSigner, clientIp(servletRequest)));
         }
         requireContractAccess(id);
-        String signer = request == null ? null : request.signerName();
         return Result.ok(contractService.sign(id, signer, clientIp(servletRequest)));
     }
 
@@ -177,18 +188,39 @@ public class ContractController {
     }
 
     /**
-     * 作废：保留合同与审计字段，不物理删除
+     * 作废：保留合同与审计字段，不物理删除。
+     * 原因优先取 query（前端动作权限拦截器也读 query 的 reason）；
+     * 兼容历史调用仍以 JSON body 提交 reason 的情况，但不再声明 @RequestBody，
+     * 避免 form-urlencoded / 空 body 被 Spring 当作必须解析的请求体而报错。
      */
     @RequireAction("contract.void")
     @PostMapping("/{id}/void")
     public Result<Map<String, Object>> voidPost(@PathVariable Long id,
                                                 @RequestParam(required = false) String reason,
-                                                @RequestBody(required = false) Map<String, Object> body) {
+                                                HttpServletRequest request) {
         requireContractManager("作废合同");
         requireContractAccess(id);
-        String text = reason != null && !reason.isBlank() ? reason
-                : (body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason")));
+        String text = reason != null && !reason.isBlank() ? reason : jsonReason(request);
+        // contract.void 的原因校验从拦截器下放到这里：query 与 JSON body 两种形态统一校验
+        if (text == null || text.trim().length() < 5) {
+            throw new BizException(4001, "请填写操作原因（不少于 5 个字）");
+        }
         return Result.ok(contractService.voidContract(id, text));
+    }
+
+    /** 历史调用兼容：仅当请求体是 JSON 时尝试读取 reason，读不到按未传处理 */
+    private String jsonReason(HttpServletRequest request) {
+        String contentType = request.getContentType() == null ? "" : request.getContentType().toLowerCase();
+        if (!contentType.contains("application/json")) {
+            return null;
+        }
+        try (java.io.InputStream in = request.getInputStream()) {
+            Map<?, ?> body = objectMapper.readValue(in, Map.class);
+            Object value = body == null ? null : body.get("reason");
+            return value == null ? null : String.valueOf(value);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
