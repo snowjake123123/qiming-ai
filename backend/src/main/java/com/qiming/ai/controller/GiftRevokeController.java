@@ -2,6 +2,7 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.EduOrder;
@@ -39,6 +40,7 @@ public class GiftRevokeController {
     public record ReviewRequest(Boolean approved, String remark) {
     }
 
+    @RequireAction("gift.revoke")
     @PostMapping("/orders/{orderId}/gift-revoke-apply")
     public Result<Map<String, Object>> apply(@PathVariable Long orderId,
                                              @RequestBody(required = false) ApplyRequest request) {
@@ -47,6 +49,7 @@ public class GiftRevokeController {
         return Result.ok(giftRevokeService.apply(orderId, req.lessons(), req.reason()));
     }
 
+    @RequireAction("gift.revokeApprove")
     @PostMapping("/gift-revokes/{id}/review")
     public Result<Map<String, Object>> review(@PathVariable Long id,
                                               @RequestBody(required = false) ReviewRequest request) {

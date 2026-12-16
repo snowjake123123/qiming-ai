@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.auth.PasswordUtil;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
@@ -98,6 +99,7 @@ public class StaffController {
     /**
      * 新增员工：默认落到当前校区（校长在系统设置里就是自己的校区），平台管理员可指定校区
      */
+    @RequireAction("staff.create")
     @PostMapping("/staff")
     public Result<Map<String, Object>> create(@RequestBody StaffRequest request) {
         requireManager();
@@ -134,6 +136,7 @@ public class StaffController {
         return Result.ok(view(user, campusNames(orgId)));
     }
 
+    @RequireAction("staff.role")
     @PutMapping("/staff/{id}")
     public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody StaffRequest request) {
         requireManager();
@@ -182,6 +185,7 @@ public class StaffController {
         return Result.ok(view(user, campusNames(orgId)));
     }
 
+    @RequireAction("staff.role")
     @DeleteMapping("/staff/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireManager();

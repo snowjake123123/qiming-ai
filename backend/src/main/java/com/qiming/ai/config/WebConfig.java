@@ -14,6 +14,7 @@ public class WebConfig implements WebMvcConfigurer {
     private final com.qiming.ai.config.WecomAccessInterceptor wecomAccessInterceptor;
     private final com.qiming.ai.config.ParentAccessInterceptor parentAccessInterceptor;
     private final com.qiming.ai.config.OperationLogInterceptor operationLogInterceptor;
+    private final ActionInterceptor actionInterceptor;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
@@ -23,6 +24,11 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         // 支付回调由第三方发起，没有登录态，靠验签保证安全
                         "/api/payments/notify/**");
+        // 动作权限在认证之后执行，只拦截带 @RequireAction 的接口
+        registry.addInterceptor(actionInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                        "/api/wecom/callback", "/api/wecom/callback/**", "/api/payments/notify/**");
         registry.addInterceptor(parentAccessInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",

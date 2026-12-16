@@ -28,6 +28,7 @@ public class AuthController {
     private final OrgMapper orgMapper;
     private final StudentMapper studentMapper;
     private final JwtUtil jwtUtil;
+    private final com.qiming.ai.service.ActionPermissionService actionPermissionService;
 
     /** 校验文案写中文，避免前端直接显示英文默认提示 */
     public record LoginRequest(@NotBlank(message = "请填写账号") String username,
@@ -104,6 +105,8 @@ public class AuthController {
         view.put("orgName", org == null ? "" : org.getName());
         view.put("platformAdmin", "PLATFORM_ADMIN".equals(user.getRole()));
         view.put("studentId", user.getStudentId());
+        // 操作级权限：前端按钮显隐只做展示，后端 @RequireAction 才是唯一事实源
+        view.put("actions", actionPermissionService.actionsFor(orgId, user.getRole()));
         if (user.getStudentId() != null) {
             var student = studentMapper.selectById(user.getStudentId());
             view.put("studentName", student == null ? "" : student.getName());

@@ -1,6 +1,7 @@
 package com.qiming.ai.controller;
 
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.service.MonthCloseService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,6 +42,7 @@ public class MonthCloseController {
         return Result.ok(monthCloseService.precheck(month));
     }
 
+    @RequireAction("monthClose.lock")
     @PostMapping("/{month}/lock")
     public Result<Map<String, Object>> lock(@PathVariable String month,
                                             @RequestBody(required = false) LockRequest request) {
@@ -48,6 +50,7 @@ public class MonthCloseController {
         return Result.ok(monthCloseService.lock(month, Boolean.TRUE.equals(req.force()), req.reason()));
     }
 
+    @RequireAction("monthClose.unlock")
     @PostMapping("/{month}/unlock")
     public Result<Map<String, Object>> unlock(@PathVariable String month,
                                               @RequestBody(required = false) UnlockRequest request) {

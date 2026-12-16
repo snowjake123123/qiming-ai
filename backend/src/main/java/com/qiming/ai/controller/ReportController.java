@@ -5,6 +5,7 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.RevenueMath;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.*;
@@ -636,6 +637,7 @@ public class ReportController {
      * 报表导出：教务概览 / 校区对比 / 教师绩效 / 班级进度 / 渠道 ROI / 渠道触点，
      * 返回 UTF-8 BOM 的 CSV（中文表头 + 合计行），时间区间与校区维度都按参数生效
      */
+    @RequireAction("report.export")
     @GetMapping("/export")
     public ResponseEntity<byte[]> export(@RequestParam(required = false) String type,
                                          @RequestParam(required = false) String from,

@@ -565,6 +565,71 @@
 
     <div class="card" style="margin-top: 16px">
       <div class="row">
+        <div class="card-title" style="margin: 0">操作权限（动作级）</div>
+        <span class="spacer"></span>
+        <span class="tag" :class="actionMatrix.enforce === 'DENY' ? 'tag-cinnabar' : 'tag-amber'">
+          {{ actionMatrix.enforce === 'DENY' ? 'DENY 拦截中' : 'LOG 只记录' }}
+        </span>
+      </div>
+      <div class="small muted" style="margin-top: 4px">
+        按动作控制到角色：不勾选时按钮隐藏、接口返回 4031。校长与平台管理员默认豁免，可按动作关闭；
+        「改权限配置」与「改角色」不能对校长关闭，避免把机构锁死。
+      </div>
+
+      <div class="seg" style="margin-top: 12px">
+        <button v-for="role in actionMatrix.roles" :key="role"
+                :class="{ on: actionRole === role }" @click="pickActionRole(role)">
+          {{ (actionMatrix.roleLabels || {})[role] || role }}
+        </button>
+      </div>
+
+      <div class="row" style="margin-top: 12px; gap: 8px; flex-wrap: wrap">
+        <span class="small muted">灰度模式</span>
+        <div class="seg">
+          <button :class="{ on: actionMatrix.enforce === 'LOG' }" @click="actionMatrix.enforce = 'LOG'">LOG 只记录</button>
+          <button :class="{ on: actionMatrix.enforce === 'DENY' }" @click="actionMatrix.enforce = 'DENY'">DENY 拦截</button>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm btn-ghost" :disabled="actionSaving" @click="loadActionLogs">最近动作日志</button>
+        <button class="btn btn-sm btn-primary" :disabled="actionSaving" @click="saveActionPerms">
+          {{ actionSaving ? '保存中…' : '保存动作权限' }}
+        </button>
+      </div>
+
+      <div v-for="group in actionGroups" :key="group.module" style="margin-top: 14px">
+        <div class="small" style="font-weight: 600">{{ group.module }}</div>
+        <div class="perm-menus">
+          <label v-for="action in group.items" :key="action.code" class="perm-menu-item">
+            <input type="checkbox" :checked="actionDraft[action.code] === true"
+                   @change="actionDraft[action.code] = $event.target.checked" />
+            <span>{{ action.name }}</span>
+            <span class="tag" :class="riskTone(action.riskLevel)">{{ riskLabel(action.riskLevel) }}</span>
+            <span v-if="action.needReason" class="tag tag-plain">需原因</span>
+          </label>
+        </div>
+      </div>
+
+      <div v-if="actionLogs.length" class="table-wrap" style="margin-top: 14px">
+        <table class="table">
+          <thead>
+            <tr><th>时间</th><th>动作</th><th>角色</th><th>结果</th><th>拒绝原因</th><th>IP</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="log in actionLogs" :key="log.id">
+              <td class="small muted">{{ (log.createdAt || '').replace('T', ' ').slice(0, 16) }}</td>
+              <td class="small">{{ log.actionName }}</td>
+              <td class="small">{{ log.role }}</td>
+              <td><span class="tag" :class="log.allowed ? 'tag-jade' : 'tag-cinnabar'">{{ log.allowed ? '允许' : '拒绝' }}</span></td>
+              <td class="small muted">{{ log.deniedReason || '—' }}</td>
+              <td class="small muted">{{ log.ip || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px">
+      <div class="row">
         <div class="card-title" style="margin: 0">语音识别（豆包）</div>
         <span class="spacer"></span>
         <span v-if="asr" class="tag" :class="asr.ok ? 'tag-jade' : 'tag-cinnabar'">{{ asr.ok ? '可用' : '未连通' }}</span>
@@ -612,6 +677,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { permissionApi } from '../../api/permission'
+import { actionPermApi } from '../../api/actionPermission'
+import { useAuthStore } from '../../stores/auth'
 import { pointsApi } from '../../api/points'
 import { tvShareApi } from '../../api/tvShare'
 import { paymentAdminApi } from '../../api/paymentAdmin'
@@ -621,6 +688,7 @@ import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 
 const router = useRouter()
+const auth = useAuthStore()
 const form = reactive({
   claimDailyLimit: 10,
   releaseCooldownDays: 7,
@@ -1206,6 +1274,7 @@ onMounted(async () => {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }
   await loadPermissions()
+  await loadActionPerms()
 })
 
 // ===== 角色与权限：菜单可见性、导出开关与家长手机号脱敏 =====
@@ -1317,6 +1386,74 @@ const removeRole = async () => {
     notify(e.message)
   } finally {
     permSaving.value = false
+  }
+}
+// ===== 操作权限（动作级）：按模块分组的动作矩阵 + LOG/DENY 灰度 =====
+const actionMatrix = ref({ actions: [], roles: [], roleLabels: {}, enforce: 'LOG' })
+const actionRole = ref('SALES')
+const actionDraft = reactive({})
+const actionSaving = ref(false)
+const actionLogs = ref([])
+
+const actionGroups = computed(() => {
+  const groups = new Map()
+  for (const action of actionMatrix.value.actions || []) {
+    if (!groups.has(action.module)) groups.set(action.module, [])
+    groups.get(action.module).push(action)
+  }
+  return [...groups.entries()].map(([module, items]) => ({ module, items }))
+})
+
+const riskLabel = (level) => ({ LOW: '低', MID: '中', HIGH: '高', CRITICAL: '极高' }[level] || level || '中')
+const riskTone = (level) => (level === 'CRITICAL' ? 'tag-cinnabar' : (level === 'HIGH' ? 'tag-amber' : 'tag-plain'))
+
+const applyActionRole = () => {
+  for (const code of Object.keys(actionDraft)) delete actionDraft[code]
+  for (const action of actionMatrix.value.actions || []) {
+    actionDraft[action.code] = Boolean((action.roles || {})[actionRole.value])
+  }
+}
+
+const pickActionRole = (role) => {
+  actionRole.value = role
+  applyActionRole()
+}
+
+const loadActionPerms = async () => {
+  try {
+    const data = await actionPermApi.get()
+    if (!data || !data.actions) return
+    actionMatrix.value = { ...actionMatrix.value, ...data }
+    const roles = data.roles || []
+    if (!roles.includes(actionRole.value)) actionRole.value = roles[0] || 'SALES'
+    applyActionRole()
+  } catch (e) { /* 动作权限接口异常时不影响其他设置项 */ }
+}
+
+const saveActionPerms = async () => {
+  actionSaving.value = true
+  try {
+    const data = await actionPermApi.save({
+      role: actionRole.value,
+      enforce: actionMatrix.value.enforce,
+      actions: { ...actionDraft }
+    })
+    actionMatrix.value = { ...actionMatrix.value, ...data }
+    applyActionRole()
+    await auth.refresh()
+    notify(`动作权限已保存（${actionMatrix.value.enforce === 'DENY' ? 'DENY 拦截' : 'LOG 只记录'}），刷新后按钮显隐同步`)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    actionSaving.value = false
+  }
+}
+
+const loadActionLogs = async () => {
+  try {
+    actionLogs.value = await actionPermApi.logs(20)
+  } catch (e) {
+    notify(e.message)
   }
 }
 </script>

@@ -43,7 +43,7 @@
     <div class="row report-toolbar">
       <span class="small muted">{{ range.from }} 至 {{ range.to }} · 营收 / 课耗 / 出勤 / 续费</span>
       <span class="spacer"></span>
-      <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('overview')">
+      <button class="btn btn-sm" :disabled="exporting" v-action="'report.export'" @click="exportCsv('overview')">
         {{ exporting ? '导出中…' : '导出' }}
       </button>
     </div>

@@ -1,7 +1,8 @@
-import { createApp } from 'vue'
+import { createApp, watchEffect } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router, { isChunkLoadError, showChunkLoadErrorOverlay } from './router'
+import { useAuthStore } from './stores/auth'
 import './styles/global.css'
 
 // 全局兜底：并非所有懒加载失败都会经过 router.onError（例如非路由触发的动态 import、
@@ -22,6 +23,27 @@ window.addEventListener('error', (event) => {
 }, true)
 
 const app = createApp(App).use(createPinia()).use(router)
+
+// v-action：无动作权限时不渲染按钮（后端 @RequireAction 才是唯一事实源）。
+// 用 watchEffect 跟随 /auth/me 的异步刷新，避免首屏先渲染再永久隐藏。
+const applyAction = (el, binding) => {
+  const auth = useAuthStore()
+  el.__qmActionStop?.()
+  el.__qmActionStop = watchEffect(() => {
+    const codes = Array.isArray(binding.value) ? binding.value : [binding.value]
+    const ok = codes.some((code) => (auth.user?.actions || []).includes(code))
+    el.style.display = ok ? '' : 'none'
+  })
+}
+
+app.directive('action', {
+  mounted: applyAction,
+  updated: applyAction,
+  unmounted(el) {
+    el.__qmActionStop?.()
+    delete el.__qmActionStop
+  }
+})
 
 try {
   app.mount('#app')

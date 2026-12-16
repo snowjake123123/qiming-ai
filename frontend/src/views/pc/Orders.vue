@@ -743,9 +743,9 @@
               <button v-if="canCreateOrder && c.status === 'DRAFT'" class="btn btn-sm btn-primary"
                       :disabled="saving" @click="submitContract(c)">提交签署</button>
               <button v-if="canCreateOrder && c.status !== 'VOID' && c.status !== 'DRAFT'" class="btn btn-sm"
-                      :disabled="saving" @click="openResign(c)">重签</button>
+                      :disabled="saving" v-action="'contract.resign'" @click="openResign(c)">重签</button>
               <button v-if="canCreateOrder && c.status !== 'VOID'" class="btn btn-sm"
-                      :disabled="saving" @click="voidContract(c)">作废</button>
+                      :disabled="saving" v-action="'contract.void'" @click="voidContract(c)">作废</button>
             </div>
           </div>
           <div v-else class="empty">合同由校方生成后家长在线签署</div>
@@ -757,7 +757,7 @@
             <span class="spacer"></span>
             <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
             <button v-if="canRevokeGift && detailOrder.status === 'PAID' && !pendingRevoke"
-                    class="btn btn-sm" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
+                    class="btn btn-sm" v-action="'gift.revoke'" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
             <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
           </div>
           <div v-if="orderRevokes.length" style="margin-top: 8px">
@@ -772,8 +772,8 @@
                 </div>
               </div>
               <template v-if="canApproveRevoke && r.status === 'PENDING'">
-                <button class="btn btn-sm btn-primary" :disabled="saving" @click="reviewRevoke(r, true)">通过</button>
-                <button class="btn btn-sm btn-ghost" :disabled="saving" @click="reviewRevoke(r, false)">驳回</button>
+                <button class="btn btn-sm btn-primary" v-action="'gift.revokeApprove'" :disabled="saving" @click="reviewRevoke(r, true)">通过</button>
+                <button class="btn btn-sm btn-ghost" v-action="'gift.revokeApprove'" :disabled="saving" @click="reviewRevoke(r, false)">驳回</button>
               </template>
             </div>
           </div>

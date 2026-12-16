@@ -2,6 +2,7 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.PayrollService;
@@ -52,6 +53,7 @@ public class PayrollController {
         return Result.ok(payrollService.rules(UserContext.orgId(), teacherId));
     }
 
+    @RequireAction("payroll.rule")
     @PutMapping("/rules")
     public Result<Map<String, Object>> saveRules(@RequestParam(required = false) Long teacherId,
                                                  @RequestBody Map<String, Object> body) {
@@ -62,6 +64,7 @@ public class PayrollController {
     /**
      * 按月生成课酬表：重复生成覆盖待复核，已确认的跳过
      */
+    @RequireAction("payroll.generate")
     @PostMapping("/generate")
     public Result<Map<String, Object>> generate(@RequestParam(required = false) String month) {
         requireManager();
@@ -80,6 +83,7 @@ public class PayrollController {
     /**
      * 撤回已确认课酬为待复核：独立接口，避免 PUT 同时承担确认与撤回两种状态迁移
      */
+    @RequireAction("payroll.void")
     @PostMapping("/{id}/reset")
     public Result<Map<String, Object>> reset(@PathVariable Long id) {
         requireManager();
@@ -89,6 +93,7 @@ public class PayrollController {
     /**
      * 删除待复核的课酬记录（误生成 / 测试数据清理）
      */
+    @RequireAction("payroll.void")
     @DeleteMapping("/{id}")
     public Result<Map<String, Object>> delete(@PathVariable Long id) {
         requireManager();
@@ -98,6 +103,7 @@ public class PayrollController {
     /**
      * 复核：改金额 / 备注 / 确认状态
      */
+    @RequireAction("payroll.confirm")
     @PutMapping("/{id}")
     public Result<Map<String, Object>> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         requireManager();
@@ -119,6 +125,7 @@ public class PayrollController {
     /**
      * 确认发放：CONFIRMED → PAID
      */
+    @RequireAction("payroll.pay")
     @PostMapping("/{id}/pay")
     public Result<Map<String, Object>> pay(@PathVariable Long id) {
         requireManager();
@@ -128,6 +135,7 @@ public class PayrollController {
     /**
      * 已发放课酬冲正 + 补发：生成负数冲正单和一张待确认补发单
      */
+    @RequireAction("payroll.reverse")
     @PostMapping("/{id}/reverse")
     public Result<Map<String, Object>> reverse(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
         requireManager();
@@ -138,6 +146,7 @@ public class PayrollController {
     /**
      * 跨月补发：在发现月生成补发单，sourceMonth 引用原结算月份
      */
+    @RequireAction("payroll.supplement")
     @PostMapping("/supplement")
     public Result<Map<String, Object>> supplement(@RequestBody Map<String, Object> body) {
         requireManager();

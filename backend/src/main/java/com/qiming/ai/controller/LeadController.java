@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qiming.ai.ai.AiService;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.PageResult;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
@@ -489,6 +490,7 @@ public class LeadController {
     /**
      * 释放到公海：离职、请假或跟进不动时把客户放回公共池，其他顾问可认领
      */
+    @RequireAction("lead.release")
     @PostMapping("/leads/{id}/release")
     public Result<Map<String, Object>> release(@PathVariable Long id,
                                                @RequestBody(required = false) Map<String, Object> body) {

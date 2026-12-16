@@ -33,9 +33,9 @@ public class GlobalExceptionHandler {
 
     private HttpStatus toHttpStatus(int code) {
         switch (code) {
-            case 401:
+            case 401, 4010:
                 return HttpStatus.UNAUTHORIZED;
-            case 403:
+            case 403, 4030, 4031, 4032:
                 return HttpStatus.FORBIDDEN;
             case 404:
                 return HttpStatus.NOT_FOUND;

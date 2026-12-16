@@ -8,7 +8,7 @@
       <div class="page-actions">
         <input v-model="month" type="month" class="input" style="width: 150px" />
         <button class="btn btn-sm" :disabled="loading" @click="runPrecheck">预检</button>
-        <button v-if="canLock" class="btn btn-sm btn-primary" :disabled="loading" @click="openLock">
+        <button v-if="canLock" v-action="'monthClose.lock'" class="btn btn-sm btn-primary" :disabled="loading" @click="openLock">
           锁定该月
         </button>
       </div>
@@ -86,9 +86,9 @@
                 <div class="row" style="gap: 4px">
                   <button class="btn btn-sm btn-ghost" @click="viewLogs(row.month)">日志</button>
                   <button v-if="canLock && row.status === 'LOCKED'" class="btn btn-sm"
-                          :disabled="loading" @click="openUnlock(row)">解锁</button>
+                          :disabled="loading" v-action="'monthClose.unlock'" @click="openUnlock(row)">解锁</button>
                   <button v-if="canLock && row.status === 'OPEN'" class="btn btn-sm btn-primary"
-                          :disabled="loading" @click="relock(row)">重新锁定</button>
+                          :disabled="loading" v-action="'monthClose.lock'" @click="relock(row)">重新锁定</button>
                 </div>
               </td>
             </tr>

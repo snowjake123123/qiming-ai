@@ -2,6 +2,7 @@ package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.entity.EduContract;
 import com.qiming.ai.entity.EduOrder;
@@ -41,6 +42,7 @@ public class ContractController {
     /**
      * 按订单生成合同：已有未签合同会按最新模板刷新，已签的不能重新生成
      */
+    @RequireAction("contract.generate")
     @PostMapping("/generate")
     public Result<Map<String, Object>> generate(@RequestParam Long orderId) {
         // 合同由校方生成，家长只负责查看与签署
@@ -89,6 +91,7 @@ public class ContractController {
     /**
      * 提交签署：DRAFT → PENDING_SIGN
      */
+    @RequireAction("contract.submit")
     @PostMapping("/{id}/submit")
     public Result<Map<String, Object>> submit(@PathVariable Long id) {
         requireContractManager("提交合同签署");
@@ -99,6 +102,7 @@ public class ContractController {
     /**
      * 重签：旧版 VOID + 新版 v+1，parentContractId 串版本链
      */
+    @RequireAction("contract.resign")
     @PostMapping("/{id}/resign")
     public Result<Map<String, Object>> resign(@PathVariable Long id,
                                               @RequestBody(required = false) Map<String, Object> body) {
@@ -111,6 +115,7 @@ public class ContractController {
     /**
      * 作废：保留合同与审计字段，不物理删除
      */
+    @RequireAction("contract.void")
     @PostMapping("/{id}/void")
     public Result<Map<String, Object>> voidPost(@PathVariable Long id) {
         requireContractManager("作废合同");
@@ -121,6 +126,7 @@ public class ContractController {
     /**
      * 生成补充协议：部分退费 / 转班 / 改课包时主合同保持不动
      */
+    @RequireAction("contract.supplement")
     @PostMapping("/supplement")
     public Result<Map<String, Object>> supplement(@RequestParam Long orderId,
                                                   @RequestBody(required = false) Map<String, Object> body) {

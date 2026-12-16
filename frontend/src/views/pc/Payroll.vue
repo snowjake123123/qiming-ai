@@ -182,7 +182,7 @@
                 <button v-if="row.status === 'PENDING_REVIEW'" class="btn btn-sm btn-primary" @click="toggleStatus(row)">确认</button>
                 <button v-if="row.status === 'CONFIRMED'" class="btn btn-sm btn-primary" @click="payRow(row)">发放</button>
                 <button v-if="row.status === 'CONFIRMED'" class="btn btn-sm btn-ghost" @click="toggleStatus(row)">撤回作废</button>
-                <button v-if="row.status === 'PAID'" class="btn btn-sm btn-ghost" @click="reverseRow(row)">冲正补发</button>
+                <button v-if="row.status === 'PAID'" class="btn btn-sm btn-ghost" v-action="'payroll.reverse'" @click="reverseRow(row)">冲正补发</button>
                 <button v-if="['CONFIRMED', 'PAID'].includes(row.status)" class="btn btn-sm btn-ghost" @click="supplementRow(row)">跨月补发</button>
                 <button v-if="['DRAFT', 'VOID'].includes(row.status)" class="btn btn-sm btn-ghost" @click="removeRow(row)">
                   删除

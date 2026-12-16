@@ -3,6 +3,7 @@ package com.qiming.ai.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.RequireAction;
 import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
@@ -543,6 +544,7 @@ public class AcademicController {
      * 提交退费申请：不再一步退费，必须经审批后由财务登记退款流水
      */
     @Transactional
+    @RequireAction("refund.apply")
     @PostMapping("/orders/{id}/refund")
     public Result<Map<String, Object>> applyRefund(@PathVariable Long id, @RequestBody RefundApplyRequest request) {
         requireFinanceRight("提交退费申请");
@@ -632,6 +634,7 @@ public class AcademicController {
      * 退费审批：通过时登记退款方式与流水号，并扣回课时；驳回则订单保持原状
      */
     @Transactional
+    @RequireAction("refund.approve")
     @PutMapping("/refunds/{id}/review")
     public Result<Map<String, Object>> reviewRefund(@PathVariable Long id, @RequestBody RefundReviewRequest request) {
         requireManager("退费审批");
@@ -650,6 +653,7 @@ public class AcademicController {
      * 退费台账回填：历史已完成但退款方式 / 凭证号缺失的退费单，
      * 补齐后才能参与日结，回填动作走审批中心服务统一校验。
      */
+    @RequireAction("refund.backfill")
     @PutMapping("/refunds/{id}/backfill")
     public Result<Map<String, Object>> backfillRefund(@PathVariable Long id,
                                                       @RequestBody RefundBackfillRequest request) {
@@ -1146,6 +1150,7 @@ public class AcademicController {
     }
 
     /** 变更为赠课：进入审批，通过后才发课时 */
+    @RequireAction("gift.apply")
     @PostMapping("/orders/{id}/gift-apply")
     public Result<Map<String, Object>> applyGift(@PathVariable Long id, @RequestBody(required = false) GiftApplyRequest request) {
         requireFinanceRight("申请赠课");
@@ -1154,6 +1159,7 @@ public class AcademicController {
     }
 
     /** 赠课审批：校长 / 财务通过或驳回 */
+    @RequireAction("gift.approve")
     @PostMapping("/orders/{id}/gift-review")
     public Result<Map<String, Object>> reviewGift(@PathVariable Long id, @RequestBody GiftReviewRequest request) {
         requireManager("赠课审批");
