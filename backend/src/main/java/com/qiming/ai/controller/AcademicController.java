@@ -302,6 +302,10 @@ public class AcademicController {
             @RequestParam(required = false) String to) {
         requireFeeViewRight();
         permissionService.requireExport(UserContext.orgId(), UserContext.get().role(), "订单");
+        // 越数据范围统一 4032：顾问导出别人的订单不返回空文件，直接明确拒绝
+        if (studentId != null && !scopeService.canAccessBusinessStudent(studentId)) {
+            throw new BizException(4032, "该学员不在你的负责范围内");
+        }
         LambdaQueryWrapper<EduOrder> query = new LambdaQueryWrapper<EduOrder>()
                 .eq(EduOrder::getOrgId, UserContext.orgId());
         Long campus = scopeService.campusFilter();
@@ -1877,16 +1881,16 @@ public class AcademicController {
     public Result<Map<String, Object>> academicReport(@RequestParam(required = false) String from,
                                                       @RequestParam(required = false) String to,
                                                       @RequestParam(required = false) String entryMode) {
-        requireManager("查看教务报表");
+        scopeService.requireReportView();
         LocalDate start = parseDate(from, LocalDate.now().withDayOfMonth(1));
         LocalDate end = parseDate(to, LocalDate.now());
         String mode = entryMode == null || entryMode.isBlank() ? "PERIOD" : entryMode.trim().toUpperCase();
         if (!List.of("PERIOD", "ADJUSTMENT").contains(mode)) {
             throw new BizException(400, "entryMode 只支持 PERIOD / ADJUSTMENT");
         }
-        // 教务报表与列表同口径：切到某个校区只看该校区数据
-        Long campus = scopeService.campusFilter();
-        List<Long> scopedStudents = scopeService.visibleStudentIds();
+        // 教务报表与页面、导出同口径：无「跨校区看数」只看本校区，销售等本人角色按本人学员收窄
+        Long campus = scopeService.reportCampusFilter(null);
+        List<Long> scopedStudents = scopeService.reportVisibleStudentIds();
         String fromMonth = java.time.YearMonth.from(start).toString();
         String toMonth = java.time.YearMonth.from(end).toString();
         // 锁定月报表读快照，未锁月实时计算；调整期单独一列，不混进本期业务净营收
@@ -2064,9 +2068,11 @@ public class AcademicController {
                 .eq(Student::getOrgId, UserContext.orgId())
                 .eq(campus != null, Student::getCampusId, campus)
                 .ne(Student::getStatus, "LOST"));
-        // 字段级权限：角色配置 fields.studentPhone=false 时预警名单里的家长手机号同样脱敏
+        // 字段级权限：角色配置 fields.studentPhone=false 时预警名单里的家长手机号同样脱敏；
+        // 报表口径再叠加「跨校区看数」：只有本校区范围时手机号一律脱敏
         boolean phoneVisible = permissionService.canSeeField(UserContext.orgId(),
-                UserContext.get().role(), PermissionService.FIELD_STUDENT_PHONE);
+                UserContext.get().role(), PermissionService.FIELD_STUDENT_PHONE)
+                && scopeService.canViewAllReports();
         List<Map<String, Object>> warnings = students.stream()
                 .map(s -> {
                     int remaining = Math.max(0, nz(s.getTotalLessons()) - nz(s.getUsedLessons()));

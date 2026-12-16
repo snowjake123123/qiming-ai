@@ -105,6 +105,8 @@ public class AuthController {
         view.put("orgName", org == null ? "" : org.getName());
         view.put("platformAdmin", "PLATFORM_ADMIN".equals(user.getRole()));
         view.put("studentId", user.getStudentId());
+        // 员工所属校区：无「跨校区看数」时前端校区下拉默认锁定在这里，不提供「全部校区」
+        view.put("campusId", user.getCampusId());
         // 操作级权限：前端按钮显隐只做展示，后端 @RequireAction 才是唯一事实源
         view.put("actions", actionPermissionService.actionsFor(orgId, user.getRole()));
         if (user.getStudentId() != null) {

@@ -1,8 +1,6 @@
 package com.qiming.ai.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.qiming.ai.common.BizException;
-import com.qiming.ai.common.CampusContext;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.RevenueMath;
 import com.qiming.ai.common.RequireAction;
@@ -74,16 +72,22 @@ public class ReportController {
     @GetMapping("/campus-compare")
     public Result<Map<String, Object>> campusCompare(@RequestParam(required = false) String from,
                                                      @RequestParam(required = false) String to) {
-        requireManager();
+        scopeService.requireReportView();
         Range range = range(from, to);
         Long orgId = UserContext.orgId();
+        // 数据范围：无「跨校区看数」时只看本校区，多校区对比退化为单校区汇总
+        Long campus = scopeService.reportCampusFilter(null);
         List<Campus> campuses = campusMapper.selectList(new LambdaQueryWrapper<Campus>()
-                .eq(Campus::getOrgId, orgId).orderByAsc(Campus::getSortNo).orderByAsc(Campus::getId));
+                .eq(Campus::getOrgId, orgId)
+                .eq(campus != null, Campus::getId, campus)
+                .orderByAsc(Campus::getSortNo).orderByAsc(Campus::getId));
         Map<Long, String> campusNames = campuses.stream()
                 .collect(Collectors.toMap(Campus::getId, Campus::getName, (a, b) -> a));
 
         List<Student> students = studentMapper.selectList(new LambdaQueryWrapper<Student>()
-                .eq(Student::getOrgId, orgId).ne(Student::getStatus, "LOST"));
+                .eq(Student::getOrgId, orgId)
+                .eq(campus != null, Student::getCampusId, campus)
+                .ne(Student::getStatus, "LOST"));
         Map<Long, Long> studentCount = students.stream()
                 .filter(s -> s.getCampusId() != null)
                 .collect(Collectors.groupingBy(Student::getCampusId, Collectors.counting()));
@@ -93,6 +97,7 @@ public class ReportController {
 
         List<Lead> leads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
+                .eq(campus != null, Lead::getCampusId, campus)
                 .ge(Lead::getCreatedAt, range.start().atStartOfDay())
                 .le(Lead::getCreatedAt, range.end().atTime(23, 59, 59)));
         Map<Long, Long> leadCount = leads.stream()
@@ -101,6 +106,7 @@ public class ReportController {
 
         List<Trial> trials = trialMapper.selectList(new LambdaQueryWrapper<Trial>()
                 .eq(Trial::getOrgId, orgId)
+                .eq(campus != null, Trial::getCampusId, campus)
                 .between(Trial::getTrialDate, range.start(), range.end()));
         Map<Long, Long> trialCount = trials.stream()
                 .filter(t -> t.getCampusId() != null)
@@ -108,6 +114,7 @@ public class ReportController {
 
         List<EduOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<EduOrder>()
                 .eq(EduOrder::getOrgId, orgId)
+                .eq(campus != null, EduOrder::getCampusId, campus)
                 .ge(EduOrder::getCreatedAt, range.start().atStartOfDay())
                 .le(EduOrder::getCreatedAt, range.end().atTime(23, 59, 59)));
         List<Long> orderIds = orders.stream().map(EduOrder::getId).toList();
@@ -120,6 +127,23 @@ public class ReportController {
                 .eq(EduRefund::getStatus, "DONE")
                 .ge(EduRefund::getEntryMonth, fromMonth)
                 .le(EduRefund::getEntryMonth, toMonth));
+        // 本校区范围：调整期退费只统计本校区订单，避免把其他校区的退费算进合计
+        if (campus != null) {
+            Set<Long> rangeOrderIds = orders.stream().map(EduOrder::getId).collect(Collectors.toSet());
+            Set<Long> missing = doneRefunds.stream().map(EduRefund::getOrderId)
+                    .filter(id -> id != null && !rangeOrderIds.contains(id)).collect(Collectors.toSet());
+            Map<Long, Long> campusOfOrder = new HashMap<>();
+            for (EduOrder order : orders) {
+                campusOfOrder.put(order.getId(), order.getCampusId() != null ? order.getCampusId()
+                        : studentCampus.get(order.getStudentId()));
+            }
+            if (!missing.isEmpty()) {
+                orderMapper.selectBatchIds(missing).forEach(order -> campusOfOrder.put(order.getId(),
+                        order.getCampusId() != null ? order.getCampusId() : studentCampus.get(order.getStudentId())));
+            }
+            doneRefunds = doneRefunds.stream()
+                    .filter(refund -> Objects.equals(campusOfOrder.get(refund.getOrderId()), campus)).toList();
+        }
         Map<Long, BigDecimal> refundByOrder = new HashMap<>();
         Map<Long, BigDecimal> adjustmentByOrder = new HashMap<>();
         BigDecimal adjustmentTotal = BigDecimal.ZERO;
@@ -186,6 +210,7 @@ public class ReportController {
 
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                 .eq(Lesson::getOrgId, orgId)
+                .eq(campus != null, Lesson::getCampusId, campus)
                 .between(Lesson::getLessonDate, range.start(), range.end()));
         Map<Long, Long> lessonCampus = lessons.stream()
                 .filter(l -> l.getCampusId() != null)
@@ -224,13 +249,13 @@ public class ReportController {
         }
 
         List<Map<String, Object>> rows = new ArrayList<>();
-        for (Campus campus : campuses) {
-            Long id = campus.getId();
+        for (Campus item : campuses) {
+            Long id = item.getId();
             int[] attendance = attendanceByCampus.getOrDefault(id, new int[2]);
             long[] renewal = renewalByCampus.getOrDefault(id, new long[2]);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("campusId", id);
-            row.put("campusName", campus.getName());
+            row.put("campusName", item.getName());
             row.put("students", studentCount.getOrDefault(id, 0L));
             row.put("newLeads", leadCount.getOrDefault(id, 0L));
             row.put("trials", trialCount.getOrDefault(id, 0L));
@@ -307,13 +332,17 @@ public class ReportController {
     @GetMapping("/channel-roi")
     public Result<Map<String, Object>> channelRoi(@RequestParam(required = false) String from,
                                                   @RequestParam(required = false) String to) {
-        requireManager();
+        scopeService.requireReportView();
         Range range = range(from, to);
         Long orgId = UserContext.orgId();
+        Long campus = scopeService.reportCampusFilter(null);
         List<MktChannel> channels = channelMapper.selectList(new LambdaQueryWrapper<MktChannel>()
-                .eq(MktChannel::getOrgId, orgId).orderByAsc(MktChannel::getId));
+                .eq(MktChannel::getOrgId, orgId)
+                .eq(campus != null, MktChannel::getCampusId, campus)
+                .orderByAsc(MktChannel::getId));
         List<Lead> leads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
+                .eq(campus != null, Lead::getCampusId, campus)
                 .ge(Lead::getCreatedAt, range.start().atStartOfDay())
                 .le(Lead::getCreatedAt, range.end().atTime(23, 59, 59)));
         Map<String, List<Lead>> leadsByCode = leads.stream()
@@ -324,6 +353,7 @@ public class ReportController {
         Map<String, Set<Long>> studentsByCode = new HashMap<>();
         for (Lead lead : leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
+                .eq(campus != null, Lead::getCampusId, campus)
                 .isNotNull(Lead::getChannelCode)
                 .isNotNull(Lead::getStudentId))) {
             studentsByCode.computeIfAbsent(lead.getChannelCode().toUpperCase(), k -> new HashSet<>())
@@ -331,6 +361,7 @@ public class ReportController {
         }
         List<EduOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<EduOrder>()
                 .eq(EduOrder::getOrgId, orgId)
+                .eq(campus != null, EduOrder::getCampusId, campus)
                 .ge(EduOrder::getCreatedAt, range.start().atStartOfDay())
                 .le(EduOrder::getCreatedAt, range.end().atTime(23, 59, 59)));
         Map<Long, EduOrder> orderById = orders.stream()
@@ -397,11 +428,14 @@ public class ReportController {
     @GetMapping("/channel-touch")
     public Result<Map<String, Object>> channelTouch(@RequestParam(required = false) String from,
                                                     @RequestParam(required = false) String to) {
-        requireManager();
+        scopeService.requireReportView();
         Range range = range(from, to);
         Long orgId = UserContext.orgId();
+        Long campus = scopeService.reportCampusFilter(null);
         List<MktChannel> channels = channelMapper.selectList(new LambdaQueryWrapper<MktChannel>()
-                .eq(MktChannel::getOrgId, orgId).orderByAsc(MktChannel::getId));
+                .eq(MktChannel::getOrgId, orgId)
+                .eq(campus != null, MktChannel::getCampusId, campus)
+                .orderByAsc(MktChannel::getId));
         List<MktChannelScan> scans = scanMapper.selectList(new LambdaQueryWrapper<MktChannelScan>()
                 .eq(MktChannelScan::getOrgId, orgId)
                 .ge(MktChannelScan::getCreatedAt, range.start().atStartOfDay())
@@ -411,6 +445,7 @@ public class ReportController {
                 .collect(Collectors.groupingBy(s -> s.getCode().toUpperCase()));
         List<Lead> leads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
+                .eq(campus != null, Lead::getCampusId, campus)
                 .isNotNull(Lead::getChannelCode)
                 .ge(Lead::getCreatedAt, range.start().atStartOfDay())
                 .le(Lead::getCreatedAt, range.end().atTime(23, 59, 59)));
@@ -419,6 +454,7 @@ public class ReportController {
         Map<String, Set<Long>> studentsByCode = new HashMap<>();
         for (Lead lead : leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
+                .eq(campus != null, Lead::getCampusId, campus)
                 .isNotNull(Lead::getChannelCode)
                 .isNotNull(Lead::getStudentId))) {
             studentsByCode.computeIfAbsent(lead.getChannelCode().toUpperCase(), k -> new HashSet<>())
@@ -489,24 +525,29 @@ public class ReportController {
     @GetMapping("/teacher-performance")
     public Result<Map<String, Object>> teacherPerformance(@RequestParam(required = false) String from,
                                                           @RequestParam(required = false) String to) {
-        requireManager();
+        scopeService.requireReportView();
         Range range = range(from, to);
         Long orgId = UserContext.orgId();
+        Long campus = scopeService.reportCampusFilter(null);
         Map<Long, SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, orgId)
                         .ne(SysUser::getRole, "PARENT")).stream()
                 .collect(Collectors.toMap(SysUser::getId, Function.identity()));
         List<EduClass> classes = classMapper.selectList(new LambdaQueryWrapper<EduClass>()
-                .eq(EduClass::getOrgId, orgId));
+                .eq(EduClass::getOrgId, orgId)
+                .eq(campus != null, EduClass::getCampusId, campus));
         Map<Long, List<EduClass>> classesByTeacher = classes.stream()
                 .filter(c -> c.getTeacherId() != null)
                 .collect(Collectors.groupingBy(EduClass::getTeacherId));
         Map<Long, List<Student>> studentsByClass = studentMapper.selectList(new LambdaQueryWrapper<Student>()
-                        .eq(Student::getOrgId, orgId).isNotNull(Student::getClassId))
+                        .eq(Student::getOrgId, orgId)
+                        .eq(campus != null, Student::getCampusId, campus)
+                        .isNotNull(Student::getClassId))
                 .stream().collect(Collectors.groupingBy(Student::getClassId));
 
         List<Lesson> lessons = lessonMapper.selectList(new LambdaQueryWrapper<Lesson>()
                 .eq(Lesson::getOrgId, orgId)
+                .eq(campus != null, Lesson::getCampusId, campus)
                 .between(Lesson::getLessonDate, range.start(), range.end()));
         List<Attendance> attendances = lessons.isEmpty() ? List.of()
                 : attendanceMapper.selectList(new LambdaQueryWrapper<Attendance>()
@@ -591,12 +632,17 @@ public class ReportController {
      */
     @GetMapping("/fill-rate")
     public Result<Map<String, Object>> fillRate() {
-        requireManager();
+        scopeService.requireReportView();
         Long orgId = UserContext.orgId();
+        Long campus = scopeService.reportCampusFilter(null);
         List<EduClass> classes = classMapper.selectList(new LambdaQueryWrapper<EduClass>()
-                .eq(EduClass::getOrgId, orgId).orderByAsc(EduClass::getId));
+                .eq(EduClass::getOrgId, orgId)
+                .eq(campus != null, EduClass::getCampusId, campus)
+                .orderByAsc(EduClass::getId));
         Map<Long, Long> counts = studentMapper.selectList(new LambdaQueryWrapper<Student>()
-                        .eq(Student::getOrgId, orgId).ne(Student::getStatus, "LOST")
+                        .eq(Student::getOrgId, orgId)
+                        .eq(campus != null, Student::getCampusId, campus)
+                        .ne(Student::getStatus, "LOST")
                         .isNotNull(Student::getClassId))
                 .stream().collect(Collectors.groupingBy(Student::getClassId, Collectors.counting()));
         Map<Long, String> teachers = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
@@ -659,12 +705,11 @@ public class ReportController {
                                          @RequestParam(required = false) String from,
                                          @RequestParam(required = false) String to,
                                          @RequestParam(required = false) Long campusId) {
-        requireManager();
+        scopeService.requireReportView();
         permissionService.requireExport(UserContext.orgId(), UserContext.get().role(), "报表");
         Range range = range(from, to);
-        // 校区维度：被锁定的校区账号（校区校长 / 非总部）优先按登录时锁定的校区导出，
-        // 总部校长与平台管理员按页面选择的校区（请求头）或导出参数
-        Long effectiveCampus = CampusContext.get() != null ? CampusContext.get() : campusId;
+        // 校区维度与页面、PDF 同一口径：无「跨校区看数」只能导出本校区，跨校区请求返回 4032
+        Long effectiveCampus = scopeService.reportCampusFilter(campusId);
         ReportExportService.ExportFile file = reportExportService.export(
                 UserContext.orgId(), type, range.start(), range.end(), effectiveCampus);
         return ResponseEntity.ok()
@@ -680,12 +725,13 @@ public class ReportController {
     public Result<Map<String, Object>> giftCost(@RequestParam(required = false) String from,
                                                 @RequestParam(required = false) String to,
                                                 @RequestParam(required = false) Long campusId) {
-        requireManager();
+        scopeService.requireReportView();
         Range range = range(from, to);
         Long orgId = UserContext.orgId();
+        Long reportCampus = scopeService.reportCampusFilter(campusId);
         List<EduGiftLedger> rows = giftLedgerMapper.selectList(new LambdaQueryWrapper<EduGiftLedger>()
                 .eq(EduGiftLedger::getOrgId, orgId)
-                .eq(campusId != null, EduGiftLedger::getCampusId, campusId)
+                .eq(reportCampus != null, EduGiftLedger::getCampusId, reportCampus)
                 .orderByDesc(EduGiftLedger::getId));
         BigDecimal originalCost = BigDecimal.ZERO;
         BigDecimal revokedCost = BigDecimal.ZERO;
@@ -797,12 +843,6 @@ public class ReportController {
             return comma > 0 ? forwarded.substring(0, comma).trim() : forwarded.trim();
         }
         return request.getRemoteAddr();
-    }
-
-    private void requireManager() {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可查看经营报表");
-        }
     }
 
     private Range range(String from, String to) {

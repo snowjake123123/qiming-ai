@@ -2,7 +2,6 @@ package com.qiming.ai.service.report;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
-import com.qiming.ai.common.CampusContext;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Campus;
@@ -54,8 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 @RequiredArgsConstructor
 public class ReportPdfExportService {
 
-    public static final String ACTION_EXPORT = "report.export";
-    public static final String ACTION_VIEW_ALL = "report.viewAll";
+    public static final String ACTION_EXPORT = ScopeService.ACTION_REPORT_EXPORT;
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmm");
     private static final DateTimeFormatter SHOW = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final AtomicInteger THREAD_SEQ = new AtomicInteger();
@@ -101,7 +99,7 @@ public class ReportPdfExportService {
             throw new BizException("不支持的报表：" + code + "（可选：" + String.join(" / ", ReportPdfDataService.CODES) + "）");
         }
         requireAction(orgId, role, ACTION_EXPORT, "导出报表");
-        boolean viewAll = actionPermissionService.allowed(orgId, role, ACTION_VIEW_ALL);
+        boolean viewAll = scopeService.canViewAllReports();
 
         LocalDate start = parseDate(body == null ? null : body.from(), LocalDate.now().withDayOfMonth(1));
         LocalDate end = parseDate(body == null ? null : body.to(), LocalDate.now());
@@ -112,13 +110,14 @@ public class ReportPdfExportService {
             throw new BizException("统计区间不能超过 36 个月，请缩小范围");
         }
 
-        Long campusId = resolveCampus(body == null ? null : body.campusId(), viewAll);
+        // 校区范围与页面、CSV 同一口径：无「跨校区看数」只能导出本校区，跨校区请求 4032
+        Long campusId = scopeService.reportCampusFilter(body == null ? null : body.campusId());
         SysUser operator = userMapper.selectById(userId);
         String exporter = operator == null || operator.getName() == null ? "—" : operator.getName();
         Org org = orgMapper.selectById(orgId);
         String orgName = org == null || org.getName() == null ? "启明AI" : org.getName();
         String campusName = campusName(campusId);
-        List<Long> scopedStudents = scopeService.businessVisibleStudentIds();
+        List<Long> scopedStudents = scopeService.reportVisibleStudentIds();
 
         ReportPdfDataService.DataRequest request = new ReportPdfDataService.DataRequest(
                 orgId, start, end, campusId, campusName, orgName, scopedStudents, !viewAll,
@@ -183,7 +182,7 @@ public class ReportPdfExportService {
         Long orgId = UserContext.orgId();
         String role = UserContext.get().role();
         requireAction(orgId, role, ACTION_EXPORT, "导出报表");
-        boolean viewAll = actionPermissionService.allowed(orgId, role, ACTION_VIEW_ALL);
+        boolean viewAll = scopeService.canViewAllReports();
         boolean onlyMine = "1".equals(mine) || "true".equalsIgnoreCase(mine) || !viewAll;
         int size = Math.max(1, Math.min(limit, 100));
         String sql = "SELECT task_id, report_code, report_name, from_date, to_date, campus_name, status,"
@@ -218,8 +217,7 @@ public class ReportPdfExportService {
             throw new BizException(404, "导出任务不存在或已清理");
         }
         Long owner = row.get("exportedBy") == null ? null : ((Number) row.get("exportedBy")).longValue();
-        if (!Objects.equals(owner, UserContext.userId())
-                && !actionPermissionService.allowed(orgId, role, ACTION_VIEW_ALL)) {
+        if (!Objects.equals(owner, UserContext.userId()) && !scopeService.canViewAllReports()) {
             throw new BizException(4031, "只能查看自己发起的导出任务");
         }
         if ("SUCCESS".equals(row.get("status")) && isExpired(row.get("expireAt"))) {
@@ -299,26 +297,6 @@ public class ReportPdfExportService {
             throw new BizException(4031, "你没有「" + (name == null ? scene : name)
                     + "」的操作权限，请联系校长在「权限设置」中开通");
         }
-    }
-
-    /**
-     * 校区范围：无 report.viewAll 时只能导出自己锁定的校区（或账号所属校区），
-     * 不允许把 campusId 传成其他校区；有 viewAll 时可导出全部校区。
-     */
-    private Long resolveCampus(Long requested, boolean viewAll) {
-        Long locked = CampusContext.get();
-        if (!viewAll) {
-            SysUser user = userMapper.selectById(UserContext.userId());
-            Long own = locked != null ? locked : (user == null ? null : user.getCampusId());
-            if (own == null) {
-                throw new BizException(4031, "导出跨校区数据需开通「跨校区看数」，请联系校长在「权限设置」中开通");
-            }
-            if (requested != null && !Objects.equals(requested, own)) {
-                throw new BizException(4031, "只能导出本校区的数据；如需跨校区导出，请先开通「跨校区看数」");
-            }
-            return own;
-        }
-        return locked != null ? locked : requested;
     }
 
     private String campusName(Long campusId) {

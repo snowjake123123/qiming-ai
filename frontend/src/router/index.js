@@ -54,7 +54,7 @@ const routes = [
       { path: 'trials', component: () => import('../views/pc/Trial.vue'), meta: { title: '试听转化', sub: '试听预约、到店试听与一键转报名', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'referrals', component: () => import('../views/pc/Referrals.vue'), meta: { title: '转介绍奖励', sub: '老带新推荐、签约回写与奖励发放', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       { path: 'notices', component: () => import('../views/pc/Notices.vue'), meta: { title: '提醒中心', sub: '上课提醒生成、复制与发送', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
-      { path: 'reports', component: () => import('../views/pc/Reports.vue'), meta: { title: '教务报表', sub: '营收、课耗、出勤与教师课时', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'reports', component: () => import('../views/pc/Reports.vue'), meta: { title: '教务报表', sub: '营收、课耗、出勤与教师课时', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] } },
       // 月结：财务只读，锁定 / 解锁按钮在页面内按角色隐藏
       { path: 'month-close', component: () => import('../views/pc/MonthClose.vue'), meta: { title: '月结锁定', sub: '锁定月快照 · 调整期入账 · 操作日志', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] } },
       { path: 'payroll', component: () => import('../views/pc/Payroll.vue'), meta: { title: '教师课酬', sub: '课时 / 课消 / 人次规则 · 月度生成与复核', roles: ['BOSS', 'PLATFORM_ADMIN'] } },

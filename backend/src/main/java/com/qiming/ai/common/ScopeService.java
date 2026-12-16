@@ -11,6 +11,7 @@ import com.qiming.ai.mapper.LeadMapper;
 import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.WecomConversationMapper;
+import com.qiming.ai.service.ActionPermissionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -33,6 +34,7 @@ public class ScopeService {
     private final SysUserMapper userMapper;
     private final LeadMapper leadMapper;
     private final WecomConversationMapper conversationMapper;
+    private final ActionPermissionService actionPermissionService;
 
     public String role() {
         return UserContext.get().role();
@@ -56,6 +58,99 @@ public class ScopeService {
 
     public boolean isParent() {
         return "PARENT".equals(role());
+    }
+
+    public boolean isFinance() {
+        return "FINANCE".equals(role());
+    }
+
+    /** 报表数据范围三档：本人 / 本校区 / 全机构 */
+    public enum ReportScope {
+        SELF("本人"), CAMPUS("本校区"), ORG("全机构");
+
+        private final String label;
+
+        ReportScope(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+    }
+
+    public static final String ACTION_REPORT_VIEW_ALL = "report.viewAll";
+    public static final String ACTION_REPORT_EXPORT = "report.export";
+
+    /** 报表查看的角色基线：校长、财务、平台管理员（销售 / 老师 / 家长没有报表入口） */
+    public boolean canViewReport() {
+        return isBoss() || isFinance() || isPlatformAdmin();
+    }
+
+    public void requireReportView() {
+        if (!canViewReport()) {
+            throw new BizException(4031, "你没有「查看报表」的操作权限，请联系校长在「权限设置」中开通");
+        }
+    }
+
+    public boolean canViewAllReports() {
+        return actionPermissionService.allowed(UserContext.orgId(), role(), ACTION_REPORT_VIEW_ALL);
+    }
+
+    /**
+     * 报表可见范围：销售、老师、家长只按本人范围，其余角色由「跨校区看数」决定本校区或全机构。
+     * 与 {@link #campusFilter()} 的区别：后者是登录校区上下文，本方法额外叠加 report.viewAll 语义。
+     */
+    public ReportScope reportScope() {
+        if (isSales() || isTeacher() || isParent()) {
+            return ReportScope.SELF;
+        }
+        return canViewAllReports() ? ReportScope.ORG : ReportScope.CAMPUS;
+    }
+
+    /** 当前账号自己的校区：优先登录时锁定的校区，其次员工档案上的校区 */
+    public Long ownCampusId() {
+        Long locked = CampusContext.get();
+        if (locked != null) {
+            return locked;
+        }
+        SysUser user = userMapper.selectById(UserContext.userId());
+        return user == null ? null : user.getCampusId();
+    }
+
+    /**
+     * 报表与导出统一的校区过滤：返回 null 表示全机构。
+     * <ul>
+     *   <li>全机构：未切换校区时按请求指定校区（null = 全部），切换后只认当前校区</li>
+     *   <li>本校区 / 本人：只能取本人校区，请求其他校区直接 4032（不伪装成没数据）</li>
+     * </ul>
+     */
+    public Long reportCampusFilter(Long requestedCampusId) {
+        if (reportScope() == ReportScope.ORG) {
+            // 只有校长 / 平台管理员的「切换校区」需要继续收窄；财务等角色的校区锁定是日常业务页的
+            // 范围，开通「跨校区看数」后报表与导出按全机构统计，两者口径分开
+            Long locked = isBoss() || isPlatformAdmin() ? CampusContext.get() : null;
+            if (locked == null) {
+                return requestedCampusId;
+            }
+            if (requestedCampusId != null && !Objects.equals(requestedCampusId, locked)) {
+                throw new BizException(4032, "当前已切换到指定校区，不能查看其他校区的数据；如需全机构请先切回全部校区");
+            }
+            return locked;
+        }
+        Long own = ownCampusId();
+        if (own == null) {
+            throw new BizException(4032, "当前账号未绑定校区，只能查看本人数据；请联系校长分配校区或开通「跨校区看数」");
+        }
+        if (requestedCampusId != null && !Objects.equals(requestedCampusId, own)) {
+            throw new BizException(4032, "只能查看本校区数据；如需跨校区看数，请先开通「跨校区看数」");
+        }
+        return own;
+    }
+
+    /** 报表、导出统一的学员范围：null 表示不限，本人范围（销售等）按经营可见学员收窄 */
+    public List<Long> reportVisibleStudentIds() {
+        return reportScope() == ReportScope.SELF ? businessVisibleStudentIds() : null;
     }
 
     /**

@@ -6,6 +6,9 @@
         <div class="page-sub">营收、课耗、出勤率、教师课时与续费率，一屏看清教务经营</div>
       </div>
       <div class="page-actions">
+        <span v-if="!canViewAll" class="tag tag-amber" title="没有「跨校区看数」，报表与导出都只含本校区数据">
+          仅本校区 · 手机号脱敏
+        </span>
         <input v-model="range.from" type="date" class="input" style="width: 148px" />
         <span class="small muted">至</span>
         <input v-model="range.to" type="date" class="input" style="width: 148px" />
@@ -24,7 +27,7 @@
     <template v-if="permissionDenied">
       <div class="card pad-sm">
         <div class="empty">
-          <b>当前角色无权限查看该数据</b>教务报表仅校长与平台管理员可查看
+          <b>当前角色无权限查看该数据</b>教务报表面向校长、财务与平台管理员，销售与老师请在自己的业务页查看
         </div>
       </div>
     </template>
@@ -37,7 +40,7 @@
       <button :class="{ on: tab === 'touch' }" @click="switchTab('touch')">渠道触点</button>
       <button :class="{ on: tab === 'teacher' }" @click="switchTab('teacher')">教师绩效</button>
       <button :class="{ on: tab === 'fill' }" @click="switchTab('fill')">满班率</button>
-      <button :class="{ on: tab === 'pdf' }" @click="switchTab('pdf')">PDF 报表</button>
+      <button v-action="'report.export'" :class="{ on: tab === 'pdf' }" @click="switchTab('pdf')">PDF 报表</button>
     </div>
 
     <template v-if="tab === 'overview'">
@@ -305,7 +308,7 @@
           <b class="card-title">校区对比</b>
           <span class="spacer"></span>
           <span class="small muted">{{ range.from }} 至 {{ range.to }}</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('campus')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('campus')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -358,7 +361,7 @@
           <b class="card-title">渠道投入产出</b>
           <span class="spacer"></span>
           <span class="small muted">成本为空时 ROI 显示 —，到渠道活码里补成本即可</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -416,7 +419,7 @@
           <b class="card-title">渠道触点漏斗</b>
           <span class="spacer"></span>
           <span class="small muted">扫码 → 去重触达 → 新线索 → 成交</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel-touch')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('channel-touch')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -464,7 +467,7 @@
           <b class="card-title">教师绩效</b>
           <span class="spacer"></span>
           <span class="small muted">{{ range.from }} 至 {{ range.to }}</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('teacher')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('teacher')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -517,7 +520,7 @@
           <b class="card-title">班级满班率</b>
           <span class="spacer"></span>
           <span class="small muted">满班人数在班级编辑里维护，默认 12 人</span>
-          <button class="btn btn-sm" :disabled="exporting" @click="exportCsv('class-progress')">
+          <button v-action="'report.export'" class="btn btn-sm" :disabled="exporting" @click="exportCsv('class-progress')">
             {{ exporting ? '导出中…' : '导出' }}
           </button>
         </div>
@@ -546,7 +549,10 @@
 
     <template v-if="tab === 'pdf'">
       <div class="row report-toolbar">
-        <span class="small muted">{{ range.from }} 至 {{ range.to }} · 统一版式：指标卡 + 表格 + 口径说明，内嵌思源黑体</span>
+        <span class="small muted">
+          {{ range.from }} 至 {{ range.to }} · 统一版式：指标卡 + 表格 + 口径说明，内嵌思源黑体
+          <template v-if="!canViewAll"> · 仅本校区，手机号脱敏</template>
+        </span>
         <span class="spacer"></span>
         <button class="btn btn-sm" :disabled="pdfLoading" @click="loadPdfTasks">刷新下载中心</button>
       </div>
@@ -660,11 +666,15 @@ const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
   : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
     : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
 import { exportReportCsv, exportReportPdf, listReportExportTasks, downloadReportExportFile } from '../../api/reportExport'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 
 const toast = ref('')
+// 数据范围三档：没有「跨校区看数」时页面、PDF、CSV 都只含本校区，手机号脱敏
+const auth = useAuthStore()
+const canViewAll = computed(() => (auth.user?.actions || []).includes('report.viewAll'))
 const loading = ref(false)
 const range = reactive({
   from: new Date().toISOString().slice(0, 8) + '01',
@@ -702,7 +712,7 @@ const notify = (text) => {
 
 // 接口 403 时区分为「无权限」，不能显示成「没有数据」
 const permissionDenied = ref(false)
-const isDeniedMessage = (message) => /无权限|无权|仅校长|没有权限/.test(message || '')
+const isDeniedMessage = (message) => /无权限|无权|没有「|操作权限|仅校长/.test(message || '')
 
 const loadOverview = async () => {
   // 测评完成率单独取：机构没开通课后测评时接口会 403，不能影响教务报表其他指标

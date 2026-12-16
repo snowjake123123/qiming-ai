@@ -32,7 +32,8 @@ public final class ActionCatalog {
             new Action("order.editAmount", "改金额/改课时", "订单", "HIGH", List.of("BOSS", "FINANCE"), true),
             new Action("order.backfill", "待定价补录", "订单", "HIGH", List.of("BOSS", "FINANCE"), true),
             new Action("order.cancel", "取消订单", "订单", "HIGH", List.of("BOSS", "FINANCE"), true),
-            new Action("order.export", "导出订单", "订单", "MID", List.of("BOSS", "FINANCE"), false),
+            // 顾问只导出本人负责学员的订单（数据范围在导出接口里收窄），便于顾问自查跟单
+            new Action("order.export", "导出订单", "订单", "MID", List.of("BOSS", "FINANCE", "SALES"), false),
             // 退费
             new Action("refund.apply", "发起退费", "退费", "MID", List.of("BOSS", "SALES", "FINANCE"), true),
             new Action("refund.approve", "退费审批", "退费", "CRITICAL", List.of("BOSS", "FINANCE", "PLATFORM_ADMIN"), true),
