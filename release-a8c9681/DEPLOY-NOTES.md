@@ -5,7 +5,7 @@
 | 项 | 值 |
 |---|---|
 | 分支 | `feature/edu-payment-messaging-2026-12` |
-| 本轮目标 commit | `COMMIT_SHA` feat(pay): 支付配置改校区级多商户，下单/回调/退款/对账按校区分账 |
+| 本轮目标 commit | `b709085` feat(pay): 支付配置改校区级多商户，下单/回调/退款/对账按校区分账 |
 | 上一目标 commit | `a8c9681` fix(contract): 作废原因校验下放控制器以兼容 JSON body；改期备注替换全部座位片段 |
 | 更早目标 commit | `83fcf31` fix(contract): 作废接口兼容 query/form 与 JSON 调用，商城改期同步备注座位 |
 | 更早目标 commit | `ecbc80a` fix(ui): UI 复查 8 项（已在 bundle 内） |
@@ -78,7 +78,7 @@
 - REG-01b `ContractController.voidPost`：原因校验下放到 Controller——先取 query `reason`，为空时再解析 JSON body，两者都没有或不足 5 字统一抛 `4001 请填写操作原因（不少于 5 个字）`；两种形态均返回 200，审计原因照常写入合同字段与合同事件。
 - P3 `ShopSeatService.replaceSeatText`：正则由「仅末尾锚定」改为匹配全部「座位 xxx」片段，`replaceAll` 替换为新座位。含退款追加文案等第二段座位的历史单，改期后不再残留旧座位号（验证：`座位 A01；改期差额退费申请已提交，座位 A01 待审批` → 两段均变为 `B01`）。
 
-### 校区级多商户收款（COMMIT_SHA）
+### 校区级多商户收款（b709085）
 
 背景：多校区共用总部商户号收款会被认定为「二清」。本轮把支付配置、支付单、退款与对账全部下沉到校区维度，每个校区独立商户号收款。
 
@@ -276,7 +276,7 @@ SELECT refund_time, refund_channel FROM edu_refund ORDER BY id DESC LIMIT 5;
 
 ```bash
 # 代码回滚到本轮基线（不推送、不强制推远端）
-git revert --no-edit COMMIT_SHA        # 仅回滚校区级多商户改造（回到机构级单商户）
+git revert --no-edit b709085        # 仅回滚校区级多商户改造（回到机构级单商户）
 git revert --no-edit a8c9681          # 仅回滚作废原因校验下放 / 改期备注全量替换
 git revert --no-edit 83fcf31          # 仅回滚作废接口 / 改期备注修复
 git revert --no-edit ecbc80a          # 仅回滚 UI 修复
