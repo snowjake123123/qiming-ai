@@ -12,17 +12,24 @@ import com.qiming.ai.entity.*;
 import com.qiming.ai.mapper.*;
 import com.qiming.ai.service.PermissionService;
 import com.qiming.ai.service.ReportExportService;
+import com.qiming.ai.service.report.ReportPdfExportService;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Function;
@@ -56,6 +63,7 @@ public class ReportController {
     private final PermissionService permissionService;
     private final EduGiftLedgerMapper giftLedgerMapper;
     private final com.qiming.ai.service.GiftBackfillService giftBackfillService;
+    private final ReportPdfExportService reportPdfExportService;
 
     private record Range(LocalDate start, LocalDate end) {
     }
@@ -730,6 +738,65 @@ public class ReportController {
         result.put("netLessons", originalLessons - revokedLessons);
         result.put("items", items);
         return Result.ok(result);
+    }
+
+    /**
+     * 报表 PDF 导出（规格第五节）：7 张报表统一版式，内嵌思源黑体子集。
+     * 同步阈值 2000 行：不超过直接返回文件流；超过返回 202 + taskId 到下载中心取。
+     */
+    @RequireAction("report.export")
+    @PostMapping("/{code}/export/pdf")
+    public ResponseEntity<?> exportPdf(@PathVariable String code,
+                                       @RequestBody(required = false) ReportPdfExportService.ExportRequest body,
+                                       HttpServletRequest request) {
+        ReportPdfExportService.ExportResponse result = reportPdfExportService.export(code, body, clientIp(request));
+        if (result.async()) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("taskId", result.taskId());
+            data.put("status", "PENDING");
+            data.put("rowCount", result.rowCount());
+            data.put("fileName", result.fileName());
+            return ResponseEntity.status(202).body(Result.ok(data));
+        }
+        String encoded = URLEncoder.encode(result.fileName(), StandardCharsets.UTF_8).replace("+", "%20");
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"report.pdf\"; filename*=UTF-8''" + encoded)
+                .header("X-Report-Rows", String.valueOf(result.rowCount()))
+                .body(result.content());
+    }
+
+    /** 下载中心：默认只看自己的任务；有「跨校区看数」时可看全机构 */
+    @GetMapping("/export/tasks")
+    public Result<List<Map<String, Object>>> exportTasks(@RequestParam(required = false) String mine,
+                                                         @RequestParam(required = false, defaultValue = "50") int limit) {
+        return Result.ok(reportPdfExportService.tasks(mine, limit));
+    }
+
+    @GetMapping("/export/tasks/{taskId}")
+    public Result<Map<String, Object>> exportTask(@PathVariable String taskId) {
+        return Result.ok(reportPdfExportService.task(taskId));
+    }
+
+    @GetMapping("/export/tasks/{taskId}/file")
+    public ResponseEntity<byte[]> exportTaskFile(@PathVariable String taskId) {
+        ReportPdfExportService.DownloadFile file = reportPdfExportService.download(taskId);
+        String encoded = URLEncoder.encode(file.fileName(), StandardCharsets.UTF_8).replace("+", "%20");
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"report.pdf\"; filename*=UTF-8''" + encoded)
+                .body(file.content());
+    }
+
+    private static String clientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            int comma = forwarded.indexOf(',');
+            return comma > 0 ? forwarded.substring(0, comma).trim() : forwarded.trim();
+        }
+        return request.getRemoteAddr();
     }
 
     private void requireManager() {

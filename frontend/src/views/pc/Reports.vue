@@ -37,6 +37,7 @@
       <button :class="{ on: tab === 'touch' }" @click="switchTab('touch')">渠道触点</button>
       <button :class="{ on: tab === 'teacher' }" @click="switchTab('teacher')">教师绩效</button>
       <button :class="{ on: tab === 'fill' }" @click="switchTab('fill')">满班率</button>
+      <button :class="{ on: tab === 'pdf' }" @click="switchTab('pdf')">PDF 报表</button>
     </div>
 
     <template v-if="tab === 'overview'">
@@ -543,6 +544,81 @@
       </div>
     </template>
 
+    <template v-if="tab === 'pdf'">
+      <div class="row report-toolbar">
+        <span class="small muted">{{ range.from }} 至 {{ range.to }} · 统一版式：指标卡 + 表格 + 口径说明，内嵌思源黑体</span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" :disabled="pdfLoading" @click="loadPdfTasks">刷新下载中心</button>
+      </div>
+      <div class="grid grid-3" style="margin-bottom: 14px">
+        <div v-for="item in pdfReports" :key="item.code" class="card pad-sm">
+          <div class="row">
+            <b class="card-title">{{ item.name }}</b>
+            <span class="spacer"></span>
+            <span class="tag tag-plain">{{ item.landscape ? 'A4 横向' : 'A4 纵向' }}</span>
+          </div>
+          <div class="small muted" style="margin: 6px 0 10px; min-height: 34px">{{ item.desc }}</div>
+          <div class="row" style="gap: 8px">
+            <button
+              v-action="'report.export'"
+              class="btn btn-sm btn-primary"
+              :disabled="!!pdfBusy[item.code]"
+              @click="exportPdf(item)"
+            >
+              {{ pdfBusy[item.code] ? '生成中…' : '导出 PDF' }}
+            </button>
+            <select v-if="item.code === 'revenue'" v-model="pdfGranularity" class="input" style="width: 96px">
+              <option value="day">按日</option>
+              <option value="week">按周</option>
+              <option value="month">按月</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="card pad-sm">
+        <div class="row">
+          <b class="card-title">下载中心</b>
+          <span class="spacer"></span>
+          <span class="small muted">超过 2000 行走后台生成；文件保留 7 天，过期自动清理</span>
+        </div>
+        <div v-if="pdfTasks.length" class="table-wrap" style="margin-top: 8px">
+          <table class="table">
+            <thead>
+              <tr><th>报表</th><th>区间</th><th>校区</th><th>状态</th><th>行数</th><th>大小</th><th>生成时间</th><th>过期时间</th><th></th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="task in pdfTasks" :key="task.taskId">
+                <td class="name">{{ task.reportName }}</td>
+                <td class="mono small">{{ task.from }} ~ {{ task.to }}</td>
+                <td class="small">{{ task.campusName || '全部校区' }}</td>
+                <td>
+                  <span class="tag" :class="task.status === 'SUCCESS' ? 'tag-jade' : task.status === 'FAILED' ? 'tag-cinnabar' : 'tag-amber'">
+                    {{ task.statusLabel }}
+                  </span>
+                </td>
+                <td class="mono">{{ task.rowCount }}</td>
+                <td class="mono">{{ sizeText(task.fileSize) }}</td>
+                <td class="small muted">{{ task.createdAt }}</td>
+                <td class="small muted">{{ task.expireAt || '—' }}</td>
+                <td>
+                  <button
+                    v-if="task.status === 'SUCCESS'"
+                    class="btn btn-sm btn-ghost"
+                    @click="downloadPdf(task)"
+                  >下载</button>
+                  <span v-else-if="task.status === 'FAILED'" class="small" style="color: var(--cinnabar)">
+                    {{ task.errorMessage || '生成失败' }}
+                  </span>
+                  <span v-else class="small muted">生成中 {{ task.progress }}%</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="empty">还没有导出记录，选一张报表点「导出 PDF」</div>
+      </div>
+    </template>
+
     </template>
 
     <Drawer :open="teacherOpen" :title="(schedule?.teacherName || '') + ' · 课表'" width="560px" @close="teacherOpen = false">
@@ -584,7 +660,7 @@ const lessonTone = (s) => (s === 'MISSED' ? 'tag-cinnabar'
   : s === 'ONGOING' || s === 'PENDING_ROLLCALL' || s === 'PENDING_FINISH' ? 'tag-amber'
     : s === 'FINISHED' || s === 'CANCELED' ? 'tag-plain' : 'tag-jade')
 import { api } from '../../api'
-import { exportReportCsv } from '../../api/reportExport'
+import { exportReportCsv, exportReportPdf, listReportExportTasks, downloadReportExportFile } from '../../api/reportExport'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 
@@ -692,7 +768,8 @@ const loaders = {
   channel: loadChannel,
   touch: loadTouch,
   teacher: loadTeacherPerf,
-  fill: loadFill
+  fill: loadFill,
+  pdf: loadPdfTasks
 }
 
 const switchTab = (next) => {
@@ -746,7 +823,92 @@ const exportCsv = async (type) => {
   }
 }
 
-// ===== 投屏模式：全屏 + 放大字号 + 隐藏侧边导航 + 30 秒自动刷新 =====
+// ===== 报表 PDF（规格第五节）：7 张报表统一版式，下载中心保留 7 天 =====
+const pdfReports = [
+  { code: 'dashboard', name: '经营看板', landscape: false, desc: '毛实收 / 退费 / 净营收 / 订单数 / 课消率 / 在读人数' },
+  { code: 'revenue', name: '营收报表', landscape: false, desc: '按日 / 周 / 月汇总，调整期退费单列' },
+  { code: 'consumption', name: '课消报表', landscape: true, desc: '按班级 / 老师 / 学员统计课次、出勤与消课课时' },
+  { code: 'funnel', name: '招生漏斗', landscape: false, desc: '线索 → 试听 → 到店 → 成交，按渠道拆分' },
+  { code: 'payroll', name: '教师课酬', landscape: true, desc: '按老师 / 课型 / 月份，含 VOID 与补发冲正' },
+  { code: 'refunds', name: '退费台账', landscape: true, desc: '含调整期标记、审批人；手机号默认脱敏' },
+  { code: 'gifts', name: '赠课台账', landscape: true, desc: '原赠 / 已撤销 / 净成本，含历史补发口径说明' }
+]
+const pdfGranularity = ref('day')
+const pdfBusy = reactive({})
+const pdfTasks = ref([])
+const pdfLoading = ref(false)
+let pdfTimer = null
+
+const sizeText = (bytes) => {
+  const value = Number(bytes || 0)
+  if (!value) return '—'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / 1024 / 1024).toFixed(1)} MB`
+}
+
+// 有任务在排队/生成时每 3 秒刷新一次，完成后自动停表
+const schedulePdfPolling = () => {
+  if (pdfTimer) return
+  pdfTimer = setInterval(async () => {
+    const active = pdfTasks.value.some((t) => t.status === 'PENDING' || t.status === 'RUNNING')
+    if (!active) {
+      clearInterval(pdfTimer)
+      pdfTimer = null
+      return
+    }
+    await loadPdfTasks().catch(() => {})
+  }, 3000)
+}
+
+async function loadPdfTasks() {
+  pdfLoading.value = true
+  try {
+    pdfTasks.value = await listReportExportTasks('1')
+    if (pdfTasks.value.some((t) => t.status === 'PENDING' || t.status === 'RUNNING')) {
+      schedulePdfPolling()
+    }
+  } finally {
+    pdfLoading.value = false
+  }
+}
+
+const exportPdf = async (item) => {
+  if (pdfBusy[item.code]) return
+  pdfBusy[item.code] = true
+  try {
+    const result = await exportReportPdf({
+      code: item.code,
+      from: range.from,
+      to: range.to,
+      campusId: localStorage.getItem('qm_campus_id') || '',
+      filters: item.code === 'revenue' ? { granularity: pdfGranularity.value } : {}
+    })
+    if (result.async) {
+      notify(`数据量较大（${result.rowCount} 行），已加入下载中心`)
+      await loadPdfTasks()
+      schedulePdfPolling()
+    } else {
+      notify('PDF 已生成并开始下载')
+      await loadPdfTasks()
+    }
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    pdfBusy[item.code] = false
+  }
+}
+
+const downloadPdf = async (task) => {
+  try {
+    await downloadReportExportFile(task.taskId, task.fileName)
+  } catch (e) {
+    notify(e.message)
+    await loadPdfTasks()
+  }
+}
+
+
 const tvMode = ref(false)
 let tvTimer = null
 let tvScrollY = 0
@@ -795,6 +957,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   exitTv()
+  if (pdfTimer) {
+    clearInterval(pdfTimer)
+    pdfTimer = null
+  }
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('keydown', onKeydown)
 })
