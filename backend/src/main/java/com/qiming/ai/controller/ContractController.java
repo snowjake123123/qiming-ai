@@ -201,6 +201,10 @@ public class ContractController {
         requireContractManager("作废合同");
         requireContractAccess(id);
         String text = reason != null && !reason.isBlank() ? reason : jsonReason(request);
+        // contract.void 的原因校验从拦截器下放到这里：query 与 JSON body 两种形态统一校验
+        if (text == null || text.trim().length() < 5) {
+            throw new BizException(4001, "请填写操作原因（不少于 5 个字）");
+        }
         return Result.ok(contractService.voidContract(id, text));
     }
 

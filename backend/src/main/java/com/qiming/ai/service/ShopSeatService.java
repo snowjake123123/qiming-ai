@@ -1017,11 +1017,11 @@ public class ShopSeatService {
         return text.isEmpty() ? marker : text + " " + marker;
     }
 
-    /** 备注末尾的座位文本「座位 A01、A02」，改期后要换成新座位 */
-    private static final Pattern SEAT_TEXT = Pattern.compile("座位\\s*[A-Za-z0-9、]+\\s*$");
+    /** 备注里的座位文本「座位 A01、A02」：历史备注可能有多段（退款追加文案等），全部替换 */
+    private static final Pattern SEAT_TEXT = Pattern.compile("座位\\s*[A-Za-z0-9、]+");
 
     /**
-     * 改期后备注里的座位号同步为新座位：替换末尾「座位 xxx」；
+     * 改期后备注里的座位号同步为新座位：替换所有「座位 xxx」片段，
      * 历史备注没有座位文本时按报名格式补在末尾。
      */
     public static String replaceSeatText(String remark, List<String> seatNos) {
@@ -1032,7 +1032,7 @@ public class ShopSeatService {
         String seatText = "座位 " + String.join("、", seatNos.stream().sorted().toList());
         Matcher matcher = SEAT_TEXT.matcher(text);
         if (matcher.find()) {
-            return text.substring(0, matcher.start()) + seatText;
+            return matcher.replaceAll(Matcher.quoteReplacement(seatText));
         }
         return text.isEmpty() ? seatText : text + " " + seatText;
     }

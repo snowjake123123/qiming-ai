@@ -225,7 +225,9 @@ public class ActionPermissionService {
 
     /** 已强制原因的动作用；随批次逐步扩大，避免一次性拦住还没有原因输入的旧页面 */
     public static final Set<String> REASON_ENFORCED = Set.of(
-            "contract.void", "contract.resign", "contract.sign", "payroll.reverse", "payroll.pay",
+            // contract.void 不在此列：它同时兼容 query 与 JSON body 两种原因传递，
+            // 拦截器只能读 query，校验下放到 ContractController.voidPost，两种形态都要 200
+            "contract.resign", "contract.sign", "payroll.reverse", "payroll.pay",
             "gift.revoke", "monthClose.unlock", "order.cancel", "permission.edit");
 
 
