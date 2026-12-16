@@ -352,7 +352,7 @@ onMounted(load)
 .att-thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line-2); flex: none; }
 .info-line.warn { display: flex; align-items: flex-start; gap: 5px; background: #FFF8F5; border-color: var(--warn-border); color: var(--cinnabar); }
 /* 页面内二次确认卡 */
-.confirm-card { display: flex; flex-direction: column; gap: 6px; background: #F5F1E4; border: 1px solid var(--line-2); border-radius: 10px; padding: 11px 13px; }
+.confirm-card { display: flex; flex-direction: column; gap: 6px; background: #F5F1E4; border: 1px solid var(--line-2); border-radius: var(--r-sm); padding: 11px 13px; }
 .confirm-row { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.5; }
 .confirm-row span { flex: none; color: var(--ink-3); }
 .confirm-row b { color: var(--ink); word-break: break-word; }

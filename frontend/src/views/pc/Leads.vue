@@ -1278,7 +1278,7 @@ onMounted(async () => {
 .req-mark { color: var(--cinnabar); margin-left: 2px; }
 .req-hint { margin-bottom: -4px; }
 .result-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.result-btn { border: 1px solid var(--line-2); background: #fff; border-radius: 9px; padding: 11px 8px; font-size: 12.5px; transition: .15s; }
+.result-btn { border: 1px solid var(--line-2); background: #fff; border-radius: var(--r-sm); padding: 11px 8px; font-size: 12.5px; transition: .15s; }
 .result-btn:hover { border-color: var(--pine); }
 .result-btn.on { border-color: var(--cinnabar); background: var(--cinnabar-soft); color: var(--cinnabar); font-weight: 600; }
 .timeline { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
@@ -1315,7 +1315,7 @@ onMounted(async () => {
 /* 释放到公海弹窗 */
 .release-mask { position: fixed; inset: 0; z-index: 70; background: rgba(28, 36, 30, .45); display: grid; place-items: center; padding: 20px; }
 .release-card { width: min(420px, 100%); background: var(--paper); border-radius: 16px; padding: 20px 20px 18px; box-shadow: 0 24px 60px -24px rgba(0, 0, 0, .5); }
-.release-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--cinnabar-soft); color: var(--cinnabar); display: grid; place-items: center; margin-right: 9px; }
+.release-icon { width: 34px; height: 34px; border-radius: var(--r-sm); background: var(--cinnabar-soft); color: var(--cinnabar); display: grid; place-items: center; margin-right: 9px; }
 .release-title { font-size: 15.5px; color: var(--pine-deep); }
 .release-close { border: 0; background: transparent; font-size: 20px; line-height: 1; color: var(--ink-3); padding: 0 2px; }
 .release-label { font-size: 12px; color: var(--ink-3); margin-top: 16px; }

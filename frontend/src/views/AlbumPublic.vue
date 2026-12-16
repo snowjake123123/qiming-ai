@@ -87,17 +87,17 @@ onMounted(async () => {
 .album-page { min-height: 100vh; background: var(--paper); padding: 24px 14px 40px; display: flex; justify-content: center; }
 .album-card { width: 100%; max-width: 580px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; height: fit-content; }
 .album-head { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; border-bottom: 1px dashed var(--line-2); }
-.album-head .seal { width: 36px; height: 36px; border: 1.4px solid var(--seal-border); color: var(--cinnabar); border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 14px; transform: rotate(-4deg); }
+.album-head .seal { width: 36px; height: 36px; border: 1.4px solid var(--seal-border); color: var(--cinnabar); border-radius: var(--r-sm); display: grid; place-items: center; font-family: var(--kai); font-size: 14px; transform: rotate(-4deg); }
 .album-head b { display: block; font-size: 15px; color: var(--pine-deep); }
 .album-head span { font-size: 11px; color: var(--ink-3); }
 .album-student { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .album-student .avatar { width: 40px; height: 40px; border-radius: 12px; background: var(--pine); color: #fff; display: grid; place-items: center; font-size: 16px; }
 .album-student b { font-size: 15px; }
-.main-media { margin-top: 14px; border-radius: 14px; overflow: hidden; background: #101B18; }
+.main-media { margin-top: 14px; border-radius: var(--r-lg); overflow: hidden; background: #101B18; }
 .main-media img, .main-media video { width: 100%; max-height: 420px; object-fit: contain; display: block; }
 .album-label { margin-top: 18px; font-size: 12px; color: var(--ink-3); }
 .more-grid { margin-top: 8px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.more-item { height: 92px; border-radius: 10px; overflow: hidden; background: #101B18; cursor: pointer; }
+.more-item { height: 92px; border-radius: var(--r-sm); overflow: hidden; background: #101B18; cursor: pointer; }
 .more-item img, .more-item video { width: 100%; height: 100%; object-fit: cover; }
 .preview-mask { position: fixed; inset: 0; background: rgba(10, 18, 16, .88); display: grid; place-items: center; z-index: 1400; padding: 16px; }
 .preview-mask img, .preview-mask video { max-width: 94vw; max-height: 88vh; border-radius: 12px; }

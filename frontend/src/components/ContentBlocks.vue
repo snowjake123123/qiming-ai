@@ -76,7 +76,7 @@ defineProps({
 
 <style scoped>
 .cb { display: flex; flex-direction: column; gap: 10px; }
-.cb-cover { background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); border-radius: 14px; padding: 20px 16px; display: flex; flex-direction: column; gap: 6px; }
+.cb-cover { background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); border-radius: var(--r-lg); padding: 20px 16px; display: flex; flex-direction: column; gap: 6px; }
 .cb-cover b { font-family: var(--kai); font-size: 19px; letter-spacing: .5px; }
 .cb-cover span { font-size: 11.5px; opacity: .82; }
 .cb-heading { font-family: var(--kai); font-size: 16px; color: var(--pine-deep); padding-top: 4px; border-left: 3px solid var(--cinnabar); padding-left: 9px; }
@@ -84,19 +84,19 @@ defineProps({
 .cb-word { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--card); }
 .cb-word-en { font-family: var(--num); font-size: 16px; color: var(--pine-deep); }
 .cb-word-example { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
-.cb-sentence { border-left: 3px solid var(--jade); background: var(--jade-soft); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+.cb-sentence { border-left: 3px solid var(--jade); background: var(--jade-soft); border-radius: var(--r-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .cb-sentence b { font-size: 13.5px; color: var(--ink); line-height: 1.6; }
 .cb-sentence span { font-size: 11.5px; color: var(--ink-3); }
 .cb-practice { border: 1px dashed var(--cinnabar); background: #FFF8F5; border-radius: 12px; padding: 11px 12px; }
 .cb-practice-label { font-size: 10.5px; color: var(--cinnabar); letter-spacing: 1px; }
 .cb-practice-q { font-size: 13px; color: var(--ink); margin-top: 4px; line-height: 1.7; }
 .cb-practice-tip { font-size: 11.5px; color: var(--ink-3); margin-top: 5px; }
-.cb-tip { display: flex; gap: 7px; align-items: flex-start; font-size: 11.5px; color: var(--ink-3); background: var(--paper); border-radius: 10px; padding: 9px 11px; line-height: 1.7; }
+.cb-tip { display: flex; gap: 7px; align-items: flex-start; font-size: 11.5px; color: var(--ink-3); background: var(--paper); border-radius: var(--r-sm); padding: 9px 11px; line-height: 1.7; }
 .cb-image { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--card); }
-.cb-image-frame { border: 1px dashed var(--jade); border-radius: 10px; padding: 18px 10px; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--pine-deep); background: var(--jade-soft); font-size: 11.5px; }
+.cb-image-frame { border: 1px dashed var(--jade); border-radius: var(--r-sm); padding: 18px 10px; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--pine-deep); background: var(--jade-soft); font-size: 11.5px; }
 .cb-image-caption { font-size: 13px; color: var(--ink); margin-top: 7px; }
 .cb-image-tip { font-size: 11.5px; color: var(--ink-3); margin-top: 3px; line-height: 1.7; }
-.cb-steps { border-left: 3px solid var(--jade); background: var(--paper); border-radius: 10px; padding: 10px 14px 10px 12px; }
+.cb-steps { border-left: 3px solid var(--jade); background: var(--paper); border-radius: var(--r-sm); padding: 10px 14px 10px 12px; }
 .cb-steps-label { font-size: 10.5px; color: var(--pine-deep); letter-spacing: 1px; }
 .cb-steps ol { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
 .cb-steps li { font-size: 12.5px; line-height: 1.7; color: var(--ink-2); }

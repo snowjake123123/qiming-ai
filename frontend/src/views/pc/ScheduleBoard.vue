@@ -527,7 +527,7 @@ onBeforeUnmount(() => mq?.removeEventListener('change', onMqChange))
 /* 横向滚动只发生在这里，容器自身不超出父级 */
 .board-scroll { max-width: 100%; overflow-x: auto; padding: 12px; }
 .board { display: grid; grid-template-columns: 54px repeat(7, minmax(118px, 1fr)); gap: 4px; min-width: 880px; }
-.board-day-head { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 2px; border-radius: 9px; background: var(--paper); }
+.board-day-head { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 2px; border-radius: var(--r-sm); background: var(--paper); }
 .board-day-head b { font-size: 12px; color: var(--ink); }
 .board-day-head span { font-size: 12px; color: var(--ink-3); font-family: var(--num); }
 .board-day-head.today { background: var(--jade-soft); }
@@ -544,16 +544,16 @@ onBeforeUnmount(() => mq?.removeEventListener('change', onMqChange))
 .lesson-card.done { border-left-color: var(--ink-3); opacity: .68; cursor: default; }
 .lesson-card.canceled { border-left-color: var(--amber); }
 
-.weekday-btn { border: none; cursor: pointer; height: 28px; padding: 0 11px; border-radius: 7px; font-size: 12px; }
+.weekday-btn { border: none; cursor: pointer; height: 28px; padding: 0 11px; border-radius: var(--r-sm); font-size: 12px; }
 
 .day-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
-.day-tab { flex: none; display: flex; flex-direction: column; align-items: center; gap: 1px; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 6px 10px; min-width: 58px; }
+.day-tab { flex: none; display: flex; flex-direction: column; align-items: center; gap: 1px; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 6px 10px; min-width: 58px; }
 .day-tab b { font-size: 12px; color: var(--ink); }
 .day-tab span { font-size: 12px; color: var(--ink-3); font-family: var(--num); }
 .day-tab.on { border-color: var(--pine); background: var(--jade-soft); }
 .day-tab.on b { color: var(--pine-deep); }
 .m-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-.m-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; background: var(--card); }
+.m-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; background: var(--card); }
 .m-time { display: flex; flex-direction: column; align-items: center; min-width: 44px; }
 .m-time b { font-size: 13px; color: var(--ink); font-family: var(--num); }
 .m-time span { font-size: 12px; color: var(--ink-3); font-family: var(--num); }

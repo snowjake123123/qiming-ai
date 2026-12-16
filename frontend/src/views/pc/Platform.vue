@@ -934,7 +934,7 @@ onMounted(async () => {
 .org-stats b { display: block; font-size: 18px; color: var(--pine-deep); }
 .org-stats b small { font-size: 10px; color: var(--ink-3); }
 .org-stats span { font-size: 10.5px; color: var(--ink-3); }
-.member-row { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; background: #fff; }
+.member-row { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; background: #fff; }
 .danger { color: var(--cinnabar); }
 .divider { height: 1px; background: var(--line); }
 .log-list { display: flex; flex-direction: column; gap: 4px; }

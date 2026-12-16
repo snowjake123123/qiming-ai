@@ -62,7 +62,7 @@ onMounted(async () => {
 <style scoped>
 .intro { padding: 13px 15px; }
 .album-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-.album-item { padding: 0; border: 1px solid var(--line); border-radius: 13px; overflow: hidden; background: var(--card); text-align: left; }
+.album-item { padding: 0; border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; background: var(--card); text-align: left; }
 .album-item img, .video-cover { width: 100%; height: 112px; object-fit: cover; display: grid; place-items: center; background: var(--c-surface-2); color: var(--pine); }
 .album-meta { padding: 7px 9px 9px; display: flex; flex-direction: column; gap: 1px; }
 .album-meta b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

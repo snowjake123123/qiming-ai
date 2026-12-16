@@ -266,7 +266,7 @@ onMounted(() => {
 .error { margin-top: 4px; color: var(--cinnabar); line-height: 1.6; }
 .meta { gap: 10px; flex-wrap: wrap; margin-top: 6px; }
 .link { color: var(--pine); cursor: pointer; }
-.trace { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--paper-2, #F7F4EC); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.trace { margin-top: 8px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--paper-2, #F7F4EC); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .trace-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .channel-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 12.5px; }
 .channel-bar.warn { border-color: #E7C6A8; background: var(--amber-soft); color: #8A5A1E; }

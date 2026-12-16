@@ -35,14 +35,14 @@ const isOn = (item) => route.path === item.to
   padding: 4px;
   background: #fff;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-sm);
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
 }
 .module-tab {
   padding: 7px 14px;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   font-size: 13px;
   color: var(--ink-2);
   white-space: nowrap;

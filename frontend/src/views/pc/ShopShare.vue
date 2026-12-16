@@ -760,14 +760,14 @@ onMounted(load)
 .check b { font-size: 13.5px; color: var(--pine-deep); }
 .course-form { margin-top: 11px; padding-top: 11px; border-top: 1px dashed var(--line); }
 .class-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
-.class-pick { border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 8px 10px; display: grid; grid-template-columns: auto 1fr; gap: 2px 7px; align-items: center; cursor: pointer; }
+.class-pick { border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 8px 10px; display: grid; grid-template-columns: auto 1fr; gap: 2px 7px; align-items: center; cursor: pointer; }
 .class-pick input { grid-row: 1; grid-column: 1; }
 .class-pick b { grid-row: 1; grid-column: 2; font-size: 12.5px; color: var(--pine-deep); }
 .class-pick span { grid-column: 2; font-size: 10.5px; color: var(--ink-3); }
 .class-pick em { grid-column: 2; font-style: normal; font-size: 10.5px; color: var(--jade); }
 .class-pick.full em { color: var(--cinnabar); }
 .field label { font-size: 11px; }
-.price-warn { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #FCF1DF; border: 1px solid #EEDCBB; font-size: 11.5px; line-height: 1.7; color: #8A5A1F; }
+.price-warn { margin-top: 12px; padding: 10px 12px; border-radius: var(--r-sm); background: #FCF1DF; border: 1px solid #EEDCBB; font-size: 11.5px; line-height: 1.7; color: #8A5A1F; }
 .price-warn b { display: block; font-size: 12.5px; color: #A05A22; }
 .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
 .tab { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 6px 14px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }

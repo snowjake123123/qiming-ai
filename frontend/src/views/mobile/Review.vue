@@ -219,7 +219,7 @@ onMounted(load)
 </script>
 
 <style scoped>
-.summary { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px 0; }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 13px 0; }
 .summary b { display: block; font-size: 23px; color: var(--pine-deep); }
 .summary div:nth-child(2) b { color: var(--cinnabar); }
 .summary span { font-size: 10.5px; color: var(--ink-3); }
@@ -232,7 +232,7 @@ onMounted(load)
 .card-foot { border-top: 1px dashed var(--line); padding-top: 8px; display: flex; justify-content: flex-end; }
 .go-review { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: #fff; background: var(--pine); border-radius: 999px; padding: 4px 11px; }
 /* 无录音的测验打卡：逐题展示题目与作答 */
-.answer-box { margin-top: 12px; border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; background: var(--card); }
+.answer-box { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: var(--card); }
 .answer-row { display: flex; gap: 8px; padding: 7px 0; border-top: 1px dashed var(--line); }
 .answer-row:first-of-type { border-top: none; }
 .q-no { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; background: var(--pine-soft); color: var(--pine-deep); font-size: 11px; display: grid; place-items: center; }

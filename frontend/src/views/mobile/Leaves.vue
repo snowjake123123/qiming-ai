@@ -203,7 +203,7 @@ onMounted(load)
   text-align: left;
   padding: 8px 10px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-sm);
   background: #fff;
 }
 .bind-item.on { border-color: var(--pine); background: #F1F7F4; }

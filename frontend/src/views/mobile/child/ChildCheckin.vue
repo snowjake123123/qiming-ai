@@ -690,7 +690,7 @@ onUnmounted(() => {
 .hero { margin-top: 4px; }
 .hero-title { display: block; font-family: var(--kai); font-size: 20px; color: var(--pine-deep); letter-spacing: 1px; margin: 3px 0 6px; }
 .mode-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 12px; }
-.assigned-row { display: flex; align-items: center; gap: 9px; margin-top: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); cursor: pointer; }
+.assigned-row { display: flex; align-items: center; gap: 9px; margin-top: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); cursor: pointer; }
 .assigned-row .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .assigned-row .meta b { font-size: 13px; color: var(--ink); }
 .assigned-row .meta span { font-size: 11px; }
@@ -706,7 +706,7 @@ onUnmounted(() => {
 .quiz-progress { display: flex; flex-direction: column; gap: 6px; }
 .bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--pine), var(--jade)); transition: width .25s ease; }
-.q-card { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; padding: 14px 13px; background: var(--card); display: flex; flex-direction: column; align-items: center; text-align: center; }
+.q-card { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px 13px; background: var(--card); display: flex; flex-direction: column; align-items: center; text-align: center; }
 .q-label { font-size: 12px; color: var(--ink-3); }
 .q-sentence { margin-top: 10px; font-family: var(--kai); font-size: 19px; line-height: 1.6; color: var(--pine-deep); word-break: break-word; }
 .q-hint { font-size: 11.5px; color: var(--ink-3); margin-top: 6px; }
@@ -727,7 +727,7 @@ onUnmounted(() => {
 .mic-btn.live { background: #8B3A26; animation: pulse 1.1s infinite; }
 .mic-btn.busy { opacity: .6; }
 @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(192, 69, 47, .35); } 50% { box-shadow: 0 0 0 12px rgba(192, 69, 47, 0); } }
-.qa-result { margin-top: 12px; width: 100%; border-radius: 11px; padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.qa-result { margin-top: 12px; width: 100%; border-radius: var(--r-sm); padding: 9px 11px; display: flex; flex-direction: column; gap: 2px; text-align: left; }
 .qa-result b { font-size: 15px; }
 .qa-result span { font-size: 11.5px; line-height: 1.5; }
 .qa-result .heard { color: var(--ink-3); font-size: 10.5px; margin-top: 2px; word-break: break-word; }

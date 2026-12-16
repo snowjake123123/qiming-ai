@@ -534,7 +534,7 @@ onBeforeUnmount(() => {
 .shell { display: flex; min-height: 100vh; }
 .side { width: 232px; flex: none; background: var(--pine-deep); color: var(--sidebar-text); padding: 22px 16px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 4px 18px; border-bottom: 1px solid rgba(255,255,255,.09); }
-.seal { width: 38px; height: 38px; border: 1.4px solid var(--seal-border); color: var(--seal-accent); border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
+.seal { width: 38px; height: 38px; border: 1.4px solid var(--seal-border); color: var(--seal-accent); border-radius: var(--r-sm); display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
 .brand b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 2px; color: var(--on-dark); }
 .brand span { font-size: 10.5px; color: var(--sidebar-muted); }
 .nav { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
@@ -549,12 +549,12 @@ onBeforeUnmount(() => {
 .nav-toggle:hover { color: var(--sidebar-hover-text); }
 .nav-toggle:focus-visible { outline: 2px solid var(--sidebar-muted); outline-offset: 2px; border-radius: 6px; }
 .nav-caret { font-size: 10px; opacity: .6; }
-.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: 9px; font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
+.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: var(--r-sm); font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
 .nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .nav-item.on { background: var(--pine-hover); color: #fff; font-weight: 600; }
 .nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
 .side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
-.quota { background: rgba(255,255,255,.05); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.quota { background: rgba(255,255,255,.05); border-radius: var(--r-sm); padding: 10px 12px; margin-bottom: 12px; }
 /* 深松绿底上提高积分说明文字对比度（var(--sidebar-muted) 对比度 ≥ 4.5:1），字号同步提到 12.5px */
 .quota .small { color: var(--sidebar-muted); font-size: 12.5px; }
 .quota .progress { background: rgba(255,255,255,.12); }
@@ -582,8 +582,8 @@ onBeforeUnmount(() => {
 /* 顶栏固定入口：审批中心 / 提醒中心，替代原侧边栏菜单项 */
 .top-action { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: .16s; }
 .top-action:hover { border-color: var(--pine); color: var(--pine-deep); background: #F7FBF8; }
-.top-action-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--cinnabar); color: #fff; font-size: 10.5px; font-style: normal; line-height: 17px; text-align: center; }
-.menu-btn { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 36px; height: 34px; border: 1px solid var(--line-2); background: #fff; border-radius: 9px; flex: none; cursor: pointer; }
+.top-action-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: var(--r-sm); background: var(--cinnabar); color: #fff; font-size: 10.5px; font-style: normal; line-height: 17px; text-align: center; }
+.menu-btn { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 36px; height: 34px; border: 1px solid var(--line-2); background: #fff; border-radius: var(--r-sm); flex: none; cursor: pointer; }
 .campus-select { height: 30px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; font-size: 12.5px; color: var(--pine-deep); padding: 0 8px; max-width: 160px; }
 .menu-btn i { width: 15px; height: 1.6px; background: var(--pine-deep); border-radius: 2px; }
 .nav-mask { position: fixed; inset: 0; background: rgba(18, 36, 32, .42); z-index: 80; display: flex; }

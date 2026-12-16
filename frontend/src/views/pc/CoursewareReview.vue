@@ -312,7 +312,7 @@ onMounted(async () => {
 
 <style scoped>
 .stat-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)); gap: 10px; margin-bottom: 16px; }
-.stat { position: relative; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 15px; cursor: pointer; transition: .16s; box-shadow: var(--shadow); }
+.stat { position: relative; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 15px; cursor: pointer; transition: .16s; box-shadow: var(--shadow); }
 .stat:hover { border-color: var(--pine); transform: translateY(-1px); }
 .stat.on { border-color: var(--pine); background: linear-gradient(180deg, var(--card), #F1F6F3); }
 .stat span { font-size: 11.5px; color: var(--ink-3); }
@@ -328,7 +328,7 @@ onMounted(async () => {
 .history-table td { vertical-align: top; }
 .history-table tbody tr { cursor: default; }
 .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.compare-col { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--paper-2, #F7F4EC); }
+.compare-col { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--paper-2, #F7F4EC); }
 .compare-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; background: var(--card); border-bottom: 1px solid var(--line); }
 .compare-head b { font-size: 13px; color: var(--pine-deep); }
 .compare-canvas { aspect-ratio: 4 / 3; display: grid; place-items: center; background: #10161A; }

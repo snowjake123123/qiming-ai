@@ -433,7 +433,7 @@ onMounted(() => {
 <style scoped>
 .me-head { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 0 2px; }
 .child-switch { display: flex; flex-direction: column; gap: 8px; }
-.child-chip { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 52px; padding: 9px 12px; border-radius: 11px; border: 1px solid var(--line); background: var(--card); text-align: left; }
+.child-chip { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 52px; padding: 9px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--card); text-align: left; }
 .child-chip b { font-size: 13.5px; color: var(--ink); }
 .child-chip span { font-size: 11px; color: var(--ink-3); }
 .child-chip.on { border-color: var(--pine); background: var(--jade-soft); }
@@ -451,7 +451,7 @@ onMounted(() => {
 .acc-item.danger { color: var(--cinnabar); border-color: var(--warn-border); background: #FFF8F5; }
 .acc-item.danger b { color: var(--cinnabar); }
 .acc-tip { margin-top: 14px; text-align: center; }
-.acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+.acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); }
 .bind-meta { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
 .bind-tip { margin-top: 8px; }
 .bind-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 10px; padding: 12px; background: #fff; border: 1px dashed var(--line); border-radius: 12px; }

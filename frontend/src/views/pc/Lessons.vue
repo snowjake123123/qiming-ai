@@ -378,7 +378,7 @@ onMounted(async () => {
 .chip { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); }
 .chip:hover { border-color: var(--pine); color: var(--pine); }
 .segment { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); background: var(--c-surface-2); border-radius: 12px; height: 40px; }
-.segment button { flex: 1; background: transparent; font-size: 12.5px; color: var(--ink-2); border: none; border-radius: 9px; transition: color .16s, background .16s, box-shadow .16s; }
+.segment button { flex: 1; background: transparent; font-size: 12.5px; color: var(--ink-2); border: none; border-radius: var(--r-sm); transition: color .16s, background .16s, box-shadow .16s; }
 .segment button:hover { color: var(--pine); background: rgba(255, 253, 247, .82); }
 .segment button.on { background: linear-gradient(180deg, var(--pine-strong), var(--pine)); color: var(--seg-active-text); font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95), inset 0 1px 0 rgba(255, 255, 255, .14); }
 .context-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
@@ -389,7 +389,7 @@ onMounted(async () => {
 .plan-block:first-of-type { border-top: none; padding-top: 0; }
 .block-no { font-family: var(--num); font-size: 10.5px; color: #fff; background: var(--cinnabar); border-radius: 4px; padding: 1px 4px; }
 .index { width: 18px; color: var(--ink-3); font-size: 11px; text-align: right; flex: none; }
-.plan-item { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 10px 12px; transition: .15s; }
+.plan-item { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 10px 12px; transition: .15s; }
 .plan-item:hover { border-color: var(--pine); background: var(--table-hover); }
 .tips { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .tips li { font-size: 12px; color: var(--ink-2); padding-left: 14px; position: relative; line-height: 1.7; }

@@ -51,7 +51,7 @@
             <tr><th>学员</th><th>班级</th><th>剩余课时</th><th>连续打卡</th><th>最近学习</th><th>微信绑定</th><th>状态</th><th>标签</th></tr>
           </thead>
           <tbody>
-            <tr v-for="s in visibleItems" :key="s.id" @click="open(s)">
+            <tr v-for="s in pagedItems" :key="s.id" @click="open(s)">
               <td>
                 <div class="row" style="flex-wrap: nowrap">
                   <div class="avatar sm" :style="{ background: s.avatarColor || 'var(--pine)' }">{{ s.name.slice(0, 1) }}</div>
@@ -75,7 +75,7 @@
       </div>
 
       <div class="stu-cards">
-        <button v-for="s in visibleItems" :key="s.id" class="stu-card" @click="open(s)">
+        <button v-for="s in pagedItems" :key="s.id" class="stu-card" @click="open(s)">
           <div class="avatar" :style="{ background: s.avatarColor || 'var(--pine)' }">{{ s.name.slice(0, 1) }}</div>
           <div class="stu-main">
             <div class="row" style="gap: 6px; flex-wrap: nowrap">
@@ -93,6 +93,16 @@
           <span class="stu-go">›</span>
         </button>
         <div v-if="!visibleItems.length" class="empty"><b>没有学员</b>换个筛选条件试试</div>
+      </div>
+      <div v-if="visibleItems.length" class="pager">
+        <span class="pager-info">共 {{ visibleItems.length }} 人 · 第 {{ stuPage }} / {{ stuTotalPages }} 页</span>
+        <span class="spacer"></span>
+        <select v-model.number="stuPageSize" class="select" style="width: 96px" aria-label="每页条数" @change="stuPage = 1">
+          <option :value="20">20 条/页</option>
+          <option :value="50">50 条/页</option>
+        </select>
+        <button class="btn btn-sm" :disabled="stuPage <= 1" @click="stuPage--">上一页</button>
+        <button class="btn btn-sm" :disabled="stuPage >= stuTotalPages" @click="stuPage++">下一页</button>
       </div>
     </div>
 
@@ -462,7 +472,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
@@ -504,6 +514,16 @@ const visibleItems = computed(() => {
   if (bindFilter.value === 'UNBOUND') return list.filter((s) => !s.bound)
   return list
 })
+// 分页：默认 20 条/页，避免 40+ 行一次性渲染成长表；筛选变化回到第 1 页
+const stuPage = ref(1)
+const stuPageSize = ref(20)
+const stuTotalPages = computed(() => Math.max(1, Math.ceil(visibleItems.value.length / stuPageSize.value)))
+const pagedItems = computed(() => {
+  const start = (stuPage.value - 1) * stuPageSize.value
+  return visibleItems.value.slice(start, start + stuPageSize.value)
+})
+watch([keyword, classId, unassignedOnly, bindFilter, statusFilter], () => { stuPage.value = 1 })
+watch(stuTotalPages, (n) => { if (stuPage.value > n) stuPage.value = n })
 // 页头按状态分项计数，各项相加等于「共 N 名」：在读不再被误读为全部，
 // 续费风险 / 休学 / 结业 也不再用单一「在读」概括，避免与列表条数对不上
 const STATUS_ORDER = ['ACTIVE', 'RISK', 'LEAVE_SCHOOL', 'GRADUATED', 'LOST']
@@ -1036,7 +1056,7 @@ onMounted(async () => {
 .wecom-dialog { width: 100%; max-width: 520px; max-height: 76vh; display: flex; flex-direction: column; background: var(--paper); border-radius: 16px; padding: 18px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
 .wecom-dialog-sm { max-width: 420px; }
 .wecom-candidates { margin-top: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-.wecom-candidate { text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; cursor: pointer; }
+.wecom-candidate { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #fff; cursor: pointer; }
 .wecom-candidate:disabled { opacity: .55; cursor: not-allowed; }
 .wecom-candidate:hover:not(:disabled) { border-color: var(--pine); }
 

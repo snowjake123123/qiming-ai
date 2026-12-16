@@ -317,7 +317,7 @@ onBeforeUnmount(() => {
 .chip.on b { color: var(--pine-deep); }
 .scope-hint { margin: -2px 2px 8px; font-size: 10.5px; line-height: 1.6; color: var(--ink-3); }
 .search-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.search-box { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; color: var(--ink-3); }
+.search-box { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: #fff; color: var(--ink-3); }
 .search-box:focus-within { border-color: var(--pine); box-shadow: 0 0 0 3px var(--pine-soft); }
 .search-input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font-size: 13px; color: var(--ink); }
 /* 去掉 type=search 自带的清除图标，保持输入框干净 */
@@ -331,13 +331,13 @@ onBeforeUnmount(() => {
 .lead-row.p-new { border-left: 3px solid #C08A2E; }
 .lead-main .meta b { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .lead-row .right { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; padding: 8px 10px 8px 0; }
-.quick-follow { width: 44px; height: 44px; border-radius: 9px; border: 1px solid var(--line-2); background: #fff; color: var(--pine); display: grid; place-items: center; }
+.quick-follow { width: 44px; height: 44px; border-radius: var(--r-sm); border: 1px solid var(--line-2); background: #fff; color: var(--pine); display: grid; place-items: center; }
 .quick-follow:active { transform: translateY(1px); }
 .follow-line { font-size: 10.5px; color: var(--ink-3); }
 .follow-line.overdue { color: var(--cinnabar); font-weight: 600; }
 .sheet-title { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 17px; }
 .result-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.result-btn { border: 1px solid var(--line-2); background: #fff; border-radius: 10px; padding: 11px 8px; font-size: 12px; }
+.result-btn { border: 1px solid var(--line-2); background: #fff; border-radius: var(--r-sm); padding: 11px 8px; font-size: 12px; }
 .result-btn.on { border-color: var(--cinnabar); background: var(--cinnabar-soft); color: var(--cinnabar); font-weight: 600; }
 /* 跟进抽屉里的结果卡、跟进 chips 与主按钮统一到 44px 触控高度 */
 .follow-sheet .btn, .follow-sheet .result-btn { min-height: 44px; }

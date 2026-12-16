@@ -183,7 +183,7 @@ onMounted(load)
 .cl-page { min-height: 100vh; background: radial-gradient(120% 80% at 50% 0%, #EAF2EA 0%, #F7F3E8 46%, #F5F1E6 100%); padding: 18px 14px 34px; }
 .cl-shell { max-width: 460px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
 .cl-brand { display: flex; align-items: center; gap: 10px; padding: 4px 4px 6px; }
-.cl-logo { width: 36px; height: 36px; border-radius: 10px; background: var(--pine); color: #F7EBD9; display: grid; place-items: center; font-family: var(--kai); font-size: 18px; }
+.cl-logo { width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--pine); color: #F7EBD9; display: grid; place-items: center; font-family: var(--kai); font-size: 18px; }
 .cl-brand b { display: block; font-size: 15px; color: var(--pine-deep); }
 .cl-brand span { display: block; font-size: 10.5px; color: var(--ink-3); margin-top: 1px; }
 .cl-preview { font-size: 10px; color: var(--cinnabar); background: var(--cinnabar-soft); border: 1px solid #EAC9BE; border-radius: 999px; padding: 3px 8px; }
@@ -199,7 +199,7 @@ onMounted(load)
 .cl-qr-card { text-align: center; }
 .cl-qr-title { font-size: 16px; font-weight: 600; color: var(--pine-deep); }
 .cl-qr-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 3px; }
-.cl-qr { width: 218px; height: 218px; margin: 14px auto 4px; border-radius: 14px; background: #fff; border: 1px solid var(--line); padding: 8px; }
+.cl-qr { width: 218px; height: 218px; margin: 14px auto 4px; border-radius: var(--r-lg); background: #fff; border: 1px solid var(--line); padding: 8px; }
 .cl-qr img { width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
 .cl-qr-fallback { width: 218px; height: 130px; margin: 14px auto 4px; border: 1px dashed var(--line-2); border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--ink-3); font-size: 11px; }
 .cl-qr-fallback b { font-size: 13px; color: var(--pine-deep); }
@@ -207,7 +207,7 @@ onMounted(load)
 .cl-tips span { font-size: 11.5px; color: var(--ink-2); display: flex; align-items: center; gap: 7px; }
 .cl-tips i { width: 17px; height: 17px; border-radius: 50%; background: var(--jade-soft); color: var(--pine); font-style: normal; font-size: 10px; display: grid; place-items: center; flex: none; }
 .cl-actions { display: flex; gap: 8px; margin-top: 15px; }
-.cl-btn { flex: 1; height: 42px; border-radius: 11px; border: 1px solid var(--line-2); background: #fff; font-size: 13px; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.cl-btn { flex: 1; height: 42px; border-radius: var(--r-sm); border: 1px solid var(--line-2); background: #fff; font-size: 13px; color: var(--ink); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .cl-btn.primary { background: var(--pine); border-color: var(--pine); color: var(--on-strong) ; font-weight: 600; }
 .cl-btn.ghost { color: var(--pine-deep); border-color: #CFE0D4; background: #F4F8F4; }
 .cl-btn.block { width: 100%; margin-top: 4px; }
@@ -218,7 +218,7 @@ onMounted(load)
 .cl-field label { font-size: 11px; color: var(--ink-2); }
 .cl-field-row { display: flex; gap: 8px; }
 .cl-field-row .cl-field { flex: 1; }
-.cl-input { height: 40px; border: 1px solid var(--line); border-radius: 10px; padding: 0 11px; font-size: 16px; background: #fff; color: var(--ink); outline: none; }
+.cl-input { height: 40px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 11px; font-size: 16px; background: #fff; color: var(--ink); outline: none; }
 .cl-input:focus { border-color: var(--pine); }
 .cl-privacy { margin-top: 7px; text-align: center; font-size: 10px; color: var(--ink-3); }
 .cl-success { text-align: center; padding: 8px 0; }

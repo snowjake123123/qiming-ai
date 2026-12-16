@@ -366,6 +366,6 @@ onMounted(load)
 
 <style scoped>
 .switch-row { display: flex; align-items: center; gap: 8px; height: 38px; }
-.push-result { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #FBF8EF; }
+.push-result { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #FBF8EF; }
 .detail-list { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; max-height: 160px; overflow-y: auto; }
 </style>

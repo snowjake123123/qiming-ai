@@ -364,8 +364,8 @@ onMounted(load)
 
 <style scoped>
 .filters { gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.review-summary { background: var(--table-hover); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 3px; }
-.bind-box { background: #FFF7E6; border: 1px solid #F0D9A8; border-radius: 10px; padding: 10px 12px; display: grid; gap: 6px; }
+.review-summary { background: var(--table-hover); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; display: grid; gap: 3px; }
+.bind-box { background: #FFF7E6; border: 1px solid #F0D9A8; border-radius: var(--r-sm); padding: 10px 12px; display: grid; gap: 6px; }
 
 .qm-mask {
   position: fixed;

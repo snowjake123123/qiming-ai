@@ -335,9 +335,9 @@ defineExpose({ load })
 .cw-btn.ghost { background: transparent; }
 .cw-btn.small { height: 28px; padding: 0 10px; font-size: 12px; }
 .cw-stage { flex: 1; min-height: 0; display: flex; align-items: center; gap: 6px; padding: 10px 6px 6px; }
-.cw-nav { width: 46px; height: 96px; flex: none; border: none; border-radius: 10px; background: rgba(255,255,255,.08); color: #E8EFEC; font-size: 34px; line-height: 1; cursor: pointer; }
+.cw-nav { width: 46px; height: 96px; flex: none; border: none; border-radius: var(--r-sm); background: rgba(255,255,255,.08); color: #E8EFEC; font-size: 34px; line-height: 1; cursor: pointer; }
 .cw-nav:hover { background: rgba(255,255,255,.18); }
-.cw-canvas { flex: 1; height: 100%; position: relative; display: grid; place-items: center; overflow: hidden; background: #0B1114; border-radius: 10px; }
+.cw-canvas { flex: 1; height: 100%; position: relative; display: grid; place-items: center; overflow: hidden; background: #0B1114; border-radius: var(--r-sm); }
 .cw-canvas img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; pointer-events: none; }
 .cw-loading { color: var(--sidebar-muted); font-size: 13px; }
 .cw-marks { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
@@ -350,13 +350,13 @@ defineExpose({ load })
 .cw-progress i { display: block; height: 100%; background: var(--jade, var(--jade)); transition: width .2s; }
 .cw-tools { display: flex; align-items: center; gap: 9px; margin-top: 9px; flex-wrap: wrap; }
 .cw-pager { display: flex; align-items: center; gap: 5px; }
-.cw-pager input { width: 62px; height: 28px; border-radius: 7px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #E8EFEC; text-align: center; font-size: 12px; }
+.cw-pager input { width: 62px; height: 28px; border-radius: var(--r-sm); border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #E8EFEC; text-align: center; font-size: 12px; }
 .cw-spacer { flex: 1; }
 .cw-tip { font-size: 11px; color: #7E968B; }
 .cw-notes { position: absolute; right: 0; top: 56px; bottom: 0; width: min(360px, 88vw); background: #16211F; border-left: 1px solid rgba(255,255,255,.08); padding: 14px; overflow-y: auto; }
 .cw-notes-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .cw-notes-head b { font-size: 13.5px; color: var(--on-dark); }
-.cw-notes textarea { width: 100%; border-radius: 9px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #E8EFEC; padding: 10px; font-size: 13px; line-height: 1.6; resize: vertical; }
+.cw-notes textarea { width: 100%; border-radius: var(--r-sm); border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #E8EFEC; padding: 10px; font-size: 13px; line-height: 1.6; resize: vertical; }
 .cw-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .cw-notes-tip { margin-top: 8px; font-size: 11px; color: #7E968B; }
 .cw-note-text { font-size: 13px; line-height: 1.7; color: #D8E4DF; white-space: pre-wrap; margin: 4px 0 12px; }

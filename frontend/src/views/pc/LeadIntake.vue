@@ -480,7 +480,7 @@ onMounted(async () => {
 .intake-card { padding: 15px 16px; display: flex; flex-direction: column; gap: 9px; }
 .intake-card.off { opacity: .62; }
 .intake-name { font-size: 14.5px; color: var(--ink); }
-.platform-badge { font-size: 11px; padding: 3px 8px; border-radius: 7px; background: var(--jade-soft); color: var(--pine-deep); flex: none; }
+.platform-badge { font-size: 11px; padding: 3px 8px; border-radius: var(--r-sm); background: var(--jade-soft); color: var(--pine-deep); flex: none; }
 .platform-badge.p-douyin { background: #1B1B1F; color: #fff; }
 .platform-badge.p-baidu { background: #E8F0FE; color: #1A56DB; }
 .platform-badge.p-tencent { background: #EAF6FF; color: #0B6BCB; }
@@ -499,9 +499,9 @@ onMounted(async () => {
 .mapping-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .mapping-item { display: flex; flex-direction: column; gap: 3px; }
 .mapping-item span { font-size: 11.5px; color: var(--ink-3); }
-.saved-hook { margin-top: 12px; padding: 11px 12px; border-radius: 11px; background: var(--jade-soft); display: flex; flex-direction: column; gap: 7px; }
+.saved-hook { margin-top: 12px; padding: 11px 12px; border-radius: var(--r-sm); background: var(--jade-soft); display: flex; flex-direction: column; gap: 7px; }
 .log-list { display: flex; flex-direction: column; gap: 8px; }
-.log-item { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.log-item { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; }
 @media (max-width: 860px) {
   .intake-stats { grid-template-columns: repeat(2, 1fr); }
   .intake-grid { grid-template-columns: 1fr; }

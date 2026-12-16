@@ -365,7 +365,7 @@ onMounted(load)
 
 <style scoped>
 .content-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-.content-item { border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px; background: #fff; }
+.content-item { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 11px 13px; background: #fff; }
 .script-preview { margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
 .week { display: flex; flex-direction: column; gap: 9px; margin-top: 14px; }
 .week-day { display: grid; grid-template-columns: 40px 1fr 24px; align-items: center; gap: 10px; }

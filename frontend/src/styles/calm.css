@@ -142,20 +142,20 @@
 [data-theme="calm"] .m-card{ padding: var(--space-4) !important; }
 [data-theme="calm"] .m-row{ padding: var(--space-3) var(--space-4) !important; }
 
-/* 指标卡：删除装饰圆；数值等宽；强调卡改为 tonal step + 2px 主色左标 */
-[data-theme="calm"] .metric{ padding: var(--space-4) var(--space-5) !important; }
-[data-theme="calm"] .metric::after{ display: none !important; }
-[data-theme="calm"] .metric .m-label{ font-size: 12px !important; font-weight: 500 !important; color: var(--c-muted) !important; }
-[data-theme="calm"] .metric .m-value{ font-size: 24px !important; font-weight: 600 !important; color: var(--c-text) !important; line-height: 1.3 !important; margin-top: var(--space-1) !important; }
-[data-theme="calm"] .metric .m-value small{ font-family: var(--font-sans) !important; font-size: 12px !important; color: var(--c-muted) !important; font-weight: 400 !important; }
-[data-theme="calm"] .metric .m-hint{ font-size: 12px !important; margin-top: var(--space-1) !important; color: var(--c-text-2) !important; }
-[data-theme="calm"] .metric.accent{
+/* 指标卡：两套主题同一形态（删除装饰圆、数值等宽、强调卡 = 浅底 + 2px 主色左标） */
+[data-theme] .metric{ padding: var(--space-4) var(--space-5) !important; }
+[data-theme] .metric::after{ display: none !important; }
+[data-theme] .metric .m-label{ font-size: 12px !important; font-weight: 500 !important; color: var(--c-muted) !important; }
+[data-theme] .metric .m-value{ font-size: 24px !important; font-weight: 600 !important; color: var(--c-text) !important; line-height: 1.3 !important; margin-top: var(--space-1) !important; }
+[data-theme] .metric .m-value small{ font-family: var(--font-sans) !important; font-size: 12px !important; color: var(--c-muted) !important; font-weight: 400 !important; }
+[data-theme] .metric .m-hint{ font-size: 12px !important; margin-top: var(--space-1) !important; color: var(--c-text-2) !important; }
+[data-theme] .metric.accent{
   background: var(--c-surface-2) !important;
   border-color: var(--c-border) !important;
   box-shadow: inset 2px 0 0 var(--c-accent) !important;
 }
-[data-theme="calm"] .metric.accent .m-label, [data-theme="calm"] .metric.accent .m-value small, [data-theme="calm"] .metric.accent .m-hint{ color: var(--c-text-2) !important; }
-[data-theme="calm"] .metric.accent .m-value{ color: var(--c-text) !important; }
+[data-theme] .metric.accent .m-label, [data-theme] .metric.accent .m-value small, [data-theme] .metric.accent .m-hint{ color: var(--c-text-2) !important; }
+[data-theme] .metric.accent .m-value{ color: var(--c-text) !important; }
 
 /* ---------- 5. 组件：按钮 ---------- */
 [data-theme="calm"] .btn{
@@ -177,6 +177,8 @@
 /* 一屏一个主操作：只有 .btn-primary 使用品牌色 */
 [data-theme="calm"] .btn-primary{ background: var(--c-accent) !important; border-color: var(--c-accent) !important; color: #fff !important; }
 [data-theme="calm"] .btn-primary:hover{ background: var(--c-accent-hover) !important; border-color: var(--c-accent-hover) !important; color: #fff !important; }
+[data-theme="calm"] .btn-danger{ background: var(--c-danger) !important; border-color: var(--c-danger) !important; color: #fff !important; }
+[data-theme="calm"] .btn-danger:hover{ background: var(--c-danger) !important; border-color: var(--c-danger) !important; color: #fff !important; filter: brightness(.92); }
 [data-theme="calm"] .btn-pine{ background: var(--c-accent) !important; border-color: var(--c-accent) !important; color: #fff !important; }
 [data-theme="calm"] .btn-pine:hover{ background: var(--c-accent-hover) !important; border-color: var(--c-accent-hover) !important; }
 [data-theme="calm"] .btn-ghost{ background: transparent !important; border-color: transparent !important; color: var(--c-text-2) !important; }
@@ -185,16 +187,16 @@
 [data-theme="calm"] .btn-link:hover{ color: var(--c-accent-hover) !important; }
 [data-theme="calm"] .btn-sm{ height: 30px !important; padding: 0 10px !important; font-size: 12px !important; }
 [data-theme="calm"] .btn-block{ width: 100% !important; }
-/* 表格行内操作降为文字级：同屏只保留一个实心主操作 */
-[data-theme="calm"] .table td .btn-sm:not(.btn-primary){
+/* 表格行内操作降为文字级：同屏只保留一个实心主操作（两套主题一致） */
+[data-theme] .table td .btn-sm:not(.btn-primary){
   height: 26px !important;
   padding: 0 8px !important;
   background: transparent !important;
   border-color: transparent !important;
   color: var(--c-text-2) !important;
 }
-[data-theme="calm"] .table td .btn-sm:not(.btn-primary):hover{ background: var(--c-surface-2) !important; color: var(--c-text) !important; }
-[data-theme="calm"] .table td .btn-sm.btn-primary{ height: 26px !important; padding: 0 10px !important; }
+[data-theme] .table td .btn-sm:not(.btn-primary):hover{ background: var(--c-surface-2) !important; color: var(--c-text) !important; }
+[data-theme] .table td .btn-sm.btn-primary{ height: 26px !important; padding: 0 10px !important; }
 
 /* ---------- 6. 组件：表单 ---------- */
 [data-theme="calm"] .input, [data-theme="calm"] .select, [data-theme="calm"] .textarea{
@@ -398,10 +400,9 @@
 [data-theme="calm"] .pwd-toggle:hover{ color: var(--c-text) !important; background: var(--c-surface-2) !important; }
 
 /* ---------- 13. 工作台 ---------- */
-/* 漏斗：只保留一个主色条（第一层），其余用中性灰阶表达长度 */
+/* 漏斗：结构（高度/圆角/配色映射）由 global.css 统一，这里只调字号 */
 [data-theme="calm"] .f-bar{ background: var(--c-surface-2) !important; border-radius: var(--r-sm) !important; height: 14px !important; }
-[data-theme="calm"] .f-bar > i{ background: var(--c-border-strong) !important; border-radius: var(--r-sm) !important; transition: none !important; }
-[data-theme="calm"] .funnel-row:first-child .f-bar > i{ background: var(--c-accent) !important; }
+[data-theme="calm"] .f-bar > i{ border-radius: var(--r-sm) !important; transition: none !important; }
 [data-theme="calm"] .f-label{ font-size: 12px !important; color: var(--c-text-2) !important; }
 [data-theme="calm"] .f-count{ font-size: 12px !important; color: var(--c-text-2) !important; }
 /* 按钮类列表项继承正文色，避免 UA 默认纯黑与正文 #17191B 不一致 */
@@ -419,9 +420,9 @@
 }
 [data-theme="calm"] .card .risk-item:first-of-type, [data-theme="calm"] .card .follow-row:first-of-type, [data-theme="calm"] .card .lesson-card:first-of-type{ border-top: 0 !important; }
 
-/* 同屏只留一个主操作：「提问」降为次级 */
-[data-theme="calm"] .ask-row .btn-primary{ background: var(--c-surface) !important; border-color: var(--c-border-strong) !important; color: var(--c-text) !important; }
-[data-theme="calm"] .ask-row .btn-primary:hover{ background: var(--c-surface-2) !important; }
+/* 同屏只留一个主操作：「提问」降为次级（两套主题一致） */
+[data-theme] .ask-row .btn-primary{ background: var(--c-surface) !important; border-color: var(--c-border-strong) !important; color: var(--c-text) !important; }
+[data-theme] .ask-row .btn-primary:hover{ background: var(--c-surface-2) !important; }
 [data-theme="calm"] .ask-chip{
   border: 1px solid var(--c-border) !important;
   background: var(--c-surface) !important;
@@ -466,19 +467,19 @@
 [data-theme="calm"] .cls-card{ padding: var(--space-3) var(--space-4) !important; }
 [data-theme="calm"] .cls-card:hover{ border-color: var(--c-border-strong) !important; }
 [data-theme="calm"] .cls-card.on{ border-color: var(--c-accent) !important; background: var(--c-surface) !important; box-shadow: inset 2px 0 0 var(--c-accent) !important; }
-/* 班级详情里的「排课」降为次级：一屏只留页头「一键排课」一个主操作 */
-[data-theme="calm"] .calm-pc-classes .btn-primary{
+/* 班级详情里的「排课」降为次级：一屏只留页头「一键排课」一个主操作（两套主题一致） */
+[data-theme] .calm-pc-classes .btn-primary{
   background: var(--c-surface) !important;
   border-color: var(--c-border-strong) !important;
   color: var(--c-text) !important;
 }
-[data-theme="calm"] .calm-pc-classes .btn-primary:hover{ background: var(--c-surface-2) !important; }
-[data-theme="calm"] .calm-pc-classes .page-head .btn-primary{
+[data-theme] .calm-pc-classes .btn-primary:hover{ background: var(--c-surface-2) !important; }
+[data-theme] .calm-pc-classes .page-head .btn-primary{
   background: var(--c-accent) !important;
   border-color: var(--c-accent) !important;
   color: #fff !important;
 }
-[data-theme="calm"] .calm-pc-classes .page-head .btn-primary:hover{ background: var(--c-accent-hover) !important; }
+[data-theme] .calm-pc-classes .page-head .btn-primary:hover{ background: var(--c-accent-hover) !important; }
 [data-theme="calm"] .cls-name{ font-size: 13px !important; font-weight: 500 !important; }
 [data-theme="calm"] .cls-title{ font-size: 15px !important; }
 [data-theme="calm"] .day-chip{ background: var(--c-surface-2) !important; color: var(--c-text-2) !important; border-radius: var(--r-sm) !important; font-family: var(--font-mono) !important; }
@@ -503,24 +504,7 @@
 [data-theme="calm"] .day-chip{ background: var(--c-surface-2) !important; color: var(--c-text-2) !important; }
 [data-theme="calm"] .report-tabs, [data-theme="calm"] .chip-tabs{ border-radius: var(--r-lg) !important; }
 
-/* ---------- 17. 设置：用发丝线分段，去掉卡片套卡片 ---------- */
-[data-theme="calm"] .settings-main > .card{
-  border: 0 !important;
-  border-top: 1px solid var(--c-border) !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  padding: var(--space-6) 0 !important;
-  box-shadow: none !important;
-}
-[data-theme="calm"] .settings-main > .card:first-of-type{ border-top: 0 !important; padding-top: var(--space-2) !important; }
-[data-theme="calm"] .settings-main > .card:last-of-type{ padding-bottom: var(--space-2) !important; }
-/* 设置页只保留页头「保存设置」一个主操作，各分区内的动作统一降为次级 */
-[data-theme="calm"] .settings-main > .card .btn-primary{
-  background: var(--c-surface) !important;
-  border-color: var(--c-border-strong) !important;
-  color: var(--c-text) !important;
-}
-[data-theme="calm"] .settings-main > .card .btn-primary:hover{ background: var(--c-surface-2) !important; }
+/* ---------- 17. 设置：分段结构由 global.css 统一，这里只调分区内控件外观 ---------- */
 [data-theme="calm"] .settings-main .card-title{ font-size: 15px !important; }
 [data-theme="calm"] .settings-main .rule-item, [data-theme="calm"] .settings-main .pay-channel, [data-theme="calm"] .settings-main .goods-form, [data-theme="calm"] .settings-main .link-card, [data-theme="calm"] .settings-main .callback-box{
   background: var(--c-surface) !important;
@@ -556,9 +540,9 @@
 [data-theme="calm"] .quick-item b{ font-size: 14px !important; color: var(--c-text) !important; font-weight: 500 !important; }
 [data-theme="calm"] .quick-item span{ font-size: 12px !important; color: var(--c-muted) !important; }
 [data-theme="calm"] .tile{ padding: var(--space-3) 4px 10px !important; }
-[data-theme="calm"] .tile-icon{ width: 32px !important; height: 32px !important; border-radius: var(--r-sm) !important; background: var(--c-surface-2) !important; color: var(--c-text-2) !important; }
+[data-theme="calm"] .tile-icon{ width: 34px !important; height: 34px !important; border-radius: var(--r-sm) !important; background: var(--c-surface-2) !important; color: var(--c-text-2) !important; }
 [data-theme="calm"] .tile b{ font-size: 12px !important; font-weight: 500 !important; color: var(--c-text) !important; }
-[data-theme="calm"] .tile span{ font-size: 10.5px !important; color: var(--c-muted) !important; }
+[data-theme="calm"] .tile span{ font-size: 12px !important; color: var(--c-muted) !important; }
 [data-theme="calm"] .todo-entry::before{ background: var(--c-accent) !important; width: 2px !important; }
 [data-theme="calm"] .acc-page, [data-theme="calm"] .acc-head{ background: var(--c-bg) !important; }
 [data-theme="calm"] .acc-item{ border-radius: var(--r-lg) !important; padding: var(--space-3) var(--space-4) !important; }
@@ -610,10 +594,11 @@
 [data-theme="calm"] .overview div:first-child b{ color: var(--c-text) !important; }
 [data-theme="calm"] .overview span{ font-size: 11px !important; color: var(--c-muted) !important; }
 [data-theme="calm"] .status-chips{ gap: var(--space-2) !important; margin: var(--space-3) 0 var(--space-2) !important; }
-[data-theme="calm"] .status-chips .chip{ height: 36px !important; min-width: 36px !important; padding: 0 var(--space-3) !important; border-radius: var(--r-sm) !important; border: 1px solid var(--c-border) !important; background: var(--c-surface) !important; color: var(--c-text-2) !important; font-size: 12px !important; }
+[data-theme="calm"] .status-chips .chip{ height: 44px !important; min-width: 44px !important; padding: 0 var(--space-3) !important; border-radius: var(--r-sm) !important; border: 1px solid var(--c-border) !important; background: var(--c-surface) !important; color: var(--c-text-2) !important; font-size: 12px !important; }
 [data-theme="calm"] .status-chips .chip b{ font-family: var(--font-mono) !important; font-size: 12px !important; color: var(--c-muted) !important; margin-left: 2px !important; }
-[data-theme="calm"] .status-chips .chip.on{ border-color: var(--c-accent) !important; background: var(--c-accent-soft) !important; color: var(--c-accent) !important; }
-[data-theme="calm"] .status-chips .chip.on b{ color: var(--c-accent) !important; }
+/* 选中态与课表日期 chip 一致：实心主色 + 白字 */
+[data-theme="calm"] .status-chips .chip.on{ border-color: var(--c-accent) !important; background: var(--c-accent) !important; color: #fff !important; }
+[data-theme="calm"] .status-chips .chip.on b{ color: #fff !important; }
 [data-theme="calm"] .renew-row{ padding: var(--space-3) !important; }
 /* 状态标签加圆点：灰度下也能靠「点 + 文案」区分，不只依赖底色 */
 [data-theme="calm"] .calm-m-renewal .m-row .tag{ display: inline-flex !important; align-items: center; gap: 4px !important; }
@@ -687,113 +672,4 @@
   [data-theme="calm"] .btn{ height: 40px !important; font-size: 14px !important; }
   [data-theme="calm"] .btn-sm{ height: 34px !important; font-size: 13px !important; }
   [data-theme="calm"] .m-tab{ font-size: 11px !important; }
-}
-
-
-/* ---------- 24. 本轮新增结构：设置分段导航 / 外观主题卡 / 订单详情底部操作 ---------- */
-[data-theme="calm"] .settings-layout {
-  display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
-  gap: var(--space-6);
-  align-items: start;
-}
-[data-theme="calm"] .settings-nav {
-  position: sticky;
-  top: 84px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: var(--space-2);
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-lg);
-  background: var(--c-surface);
-}
-[data-theme="calm"] .settings-nav button {
-  border: 0;
-  background: transparent;
-  text-align: left;
-  color: var(--c-text-2);
-  font-size: 12.5px;
-  line-height: 1.4;
-  padding: 8px 10px;
-  border-radius: var(--r-sm);
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-[data-theme="calm"] .settings-nav button:hover { background: var(--c-surface-2); color: var(--c-text); }
-[data-theme="calm"] .settings-nav button.on {
-  background: var(--c-surface-2);
-  color: var(--c-text);
-  font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--c-accent);
-}
-[data-theme="calm"] .settings-nav .nav-group-label {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--c-muted);
-  padding: 10px 10px 4px;
-}
-[data-theme="calm"] .settings-main { display: flex; flex-direction: column; gap: 0; max-width: 880px; min-width: 0; }
-[data-theme="calm"] .settings-main > .card {
-  margin-top: 0 !important;
-  border: 0 !important;
-  border-top: 1px solid var(--c-border) !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  padding: var(--space-6) 0 !important;
-  box-shadow: none !important;
-}
-[data-theme="calm"] .settings-main > .card:first-of-type { border-top: 0 !important; padding-top: 0 !important; }
-[data-theme="calm"] .settings-main > .card:last-of-type { padding-bottom: 0 !important; }
-[data-theme="legacy"] .settings-nav { display: none; }
-[data-theme="legacy"] .settings-layout { display: block; }
-
-/* 外观主题卡：两套主题都能看到入口，预览色来自 token，不写死品牌色 */
-.theme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin-top: var(--space-4); }
-.theme-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  padding: 12px 14px;
-  border: 1px solid var(--c-border);
-  border-radius: var(--r-lg);
-  background: var(--c-surface);
-  cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-}
-.theme-card:hover { border-color: var(--c-border-strong); }
-.theme-card.on { border-color: var(--c-accent); background: var(--c-accent-soft); box-shadow: inset 0 0 0 1px var(--c-accent); }
-.theme-card b { display: block; font-size: 13px; color: var(--c-text); }
-.theme-card span { display: block; font-size: 12px; color: var(--c-muted); margin-top: 2px; }
-.theme-swatch { width: 58px; height: 40px; border-radius: var(--r-sm); border: 1px solid var(--c-border); overflow: hidden; display: grid; grid-template-columns: 0.36fr 1fr; flex: none; background: var(--c-surface); }
-.theme-swatch .sw-side { background: var(--swatch-side); }
-.theme-swatch .sw-body { background: var(--swatch-body); display: flex; align-items: center; justify-content: center; }
-.theme-swatch .sw-body i { display: block; width: 22px; height: 6px; border-radius: 999px; background: var(--swatch-accent); }
-[data-theme="calm"] { --swatch-calm-side: var(--c-surface-2); --swatch-calm-body: var(--c-surface); --swatch-calm-accent: var(--c-accent); }
-.theme-card[data-theme-preview="calm"] .sw-side { background: var(--swatch-calm-side); }
-.theme-card[data-theme-preview="calm"] .sw-body { background: var(--swatch-calm-body); }
-.theme-card[data-theme-preview="calm"] .sw-body i { background: var(--swatch-calm-accent); }
-.theme-card[data-theme-preview="legacy"] .sw-side { background: var(--swatch-legacy-side); }
-.theme-card[data-theme-preview="legacy"] .sw-body { background: var(--swatch-legacy-body); }
-.theme-card[data-theme-preview="legacy"] .sw-body i { background: var(--swatch-legacy-accent); }
-
-/* 订单详情底部操作：calm 用 sticky footer，legacy 保持原样 */
-.drawer-footer {
-  position: sticky;
-  bottom: -40px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  margin: var(--space-4) -24px -40px;
-  padding: 12px 24px calc(12px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--c-border);
-  background: var(--c-surface);
-}
-.drawer-footer .footer-hint { margin-right: auto; font-size: 12px; color: var(--c-muted); }
-[data-theme="legacy"] .drawer-footer { display: none; }
-@media (max-width: 860px) {
-  .drawer-footer { bottom: -20px; margin: var(--space-4) -14px -20px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
 }

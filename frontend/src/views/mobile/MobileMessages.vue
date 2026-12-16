@@ -1,6 +1,7 @@
 <template>
   <div class="m-page calm-m-messages">
     <div class="row" style="margin-bottom: 10px">
+      <button class="btn btn-sm btn-ghost" aria-label="返回上一页" @click="goBack">← 返回</button>
       <div>
         <h1 class="m-greet" style="font-size: 20px">站内信</h1>
         <p class="small muted">未读 {{ inbox.unread || 0 }} 条 · 交易类通知不可关闭</p>
@@ -31,7 +32,7 @@
         </div>
         <span v-if="!item.read" class="tag tag-cinnabar">未读</span>
       </div>
-      <div v-if="!inbox.items.length" class="empty">暂无站内信</div>
+      <div v-if="!inbox.items.length" class="empty"><b>暂无站内信</b>系统通知与业务提醒会出现在这里</div>
     </div>
 
     <Toast :text="toast" />
@@ -40,13 +41,20 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import Toast from '../../components/Toast.vue'
 
+const router = useRouter()
 const inbox = reactive({ items: [], unread: 0 })
 const setting = reactive({ visible: false, marketingEnabled: true })
 const toast = ref('')
 const notify = (text) => { toast.value = text; setTimeout(() => (toast.value = ''), 1500) }
+// 站内信是二级页：有历史就后退，直接从链接进来则回「我的」
+const goBack = () => {
+  if (window.history.length > 1) router.back()
+  else router.push('/m/more')
+}
 
 const load = async () => {
   inbox.items = (await api.msgInbox({ page: 1, size: 50 })).items || []

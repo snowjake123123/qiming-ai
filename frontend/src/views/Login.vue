@@ -18,8 +18,9 @@
         <h1>登录工作台</h1>
         <p class="muted small">初始账号由平台管理员创建，初始密码 123456</p>
 
-        <div class="accounts">
-          <button v-for="acc in accounts" :key="acc.username" class="acc"
+        <div class="accounts" role="radiogroup" aria-label="演示角色快速填充">
+          <button v-for="acc in accounts" :key="acc.username" class="acc" role="radio"
+                  :aria-checked="form.username === acc.username"
                   :class="{ on: form.username === acc.username, wide: acc.wide }" @click="fill(acc)">
             <b>{{ acc.label }}</b>
             <span>{{ acc.username }}</span>
@@ -175,7 +176,7 @@ const submit = async () => {
 .login { min-height: 100vh; display: grid; grid-template-columns: 1.05fr .95fr; background: var(--paper); }
 .hero { background: linear-gradient(160deg, var(--pine-hover), var(--pine-deep) 68%); color: var(--on-dark); padding: 64px 56px; display: flex; flex-direction: column; justify-content: center; position: relative; overflow: hidden; }
 .hero::after { content: ""; position: absolute; right: -120px; bottom: -120px; width: 340px; height: 340px; border: 1px solid rgba(255,255,255,.12); border-radius: 50%; }
-.seal { width: 54px; height: 54px; border: 1.5px solid var(--seal-border); color: var(--seal-accent); border-radius: 11px; display: grid; place-items: center; font-family: var(--kai); font-size: 20px; letter-spacing: 3px; transform: rotate(-4deg); margin-bottom: 26px; }
+.seal { width: 54px; height: 54px; border: 1.5px solid var(--seal-border); color: var(--seal-accent); border-radius: var(--r-sm); display: grid; place-items: center; font-family: var(--kai); font-size: 20px; letter-spacing: 3px; transform: rotate(-4deg); margin-bottom: 26px; }
 .hero-title { font-family: var(--kai); font-size: clamp(30px, 3.6vw, 46px); font-weight: 400; line-height: 1.4; letter-spacing: 3px; }
 .hero-title em { font-style: normal; color: var(--seal-accent); }
 .hero > p { color: #B9C7BE; margin-top: 14px; font-size: 14px; max-width: 380px; }
@@ -187,17 +188,19 @@ const submit = async () => {
 .form { width: min(400px, 100%); padding: 30px 28px; }
 .form h1 { font-family: var(--kai); font-size: 25px; color: var(--pine-deep); letter-spacing: 2px; margin-bottom: 4px; }
 .accounts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 18px 0 18px; }
-.acc { border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 9px 6px; text-align: center; transition: .16s; }
+.acc { position: relative; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 9px 6px; text-align: center; transition: .16s; }
 .acc b { display: block; font-size: 12.5px; color: var(--ink); }
 .acc span { font-size: 10.5px; color: var(--ink-3); font-family: var(--num); }
 .acc:hover { border-color: var(--pine); }
 .acc.on { border-color: var(--cinnabar); background: var(--cinnabar-soft); }
 .acc.on b, .acc.on span { color: var(--cinnabar); }
+/* 选中态不只靠颜色：右上角补一个勾选标记，读屏由 aria-checked 表达 */
+.acc.on::after { content: "✓"; position: absolute; top: 2px; right: 6px; font-size: 11px; font-weight: 700; color: var(--cinnabar); }
 .acc.wide { grid-column: span 2; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--jade-soft); border-color: var(--pine-soft, #b9d4c5); }
 .acc.wide b, .acc.wide span { display: inline; color: var(--pine-deep); }
 .acc.wide:hover { border-color: var(--pine); }
 .tip { margin-top: 18px; font-size: 11.5px; color: var(--ink-3); text-align: center; }
-.notice-line { background: var(--jade-soft); border: 1px solid #B9D4C5; color: var(--pine-deep); border-radius: 10px; padding: 10px 13px; font-size: 12.5px; }
+.notice-line { background: var(--jade-soft); border: 1px solid #B9D4C5; color: var(--pine-deep); border-radius: var(--r-sm); padding: 10px 13px; font-size: 12.5px; }
 /* 密码框：容器只做定位锚点，输入框仍为 100% 宽，避免撑宽卡片 */
 .input-wrap { position: relative; display: flex; }
 .pwd-input { padding-right: 56px; }

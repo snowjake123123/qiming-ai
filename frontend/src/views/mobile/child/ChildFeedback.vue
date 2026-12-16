@@ -47,6 +47,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.feedback-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px 14px; }
+.feedback-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 13px 14px; }
 .feedback-text { margin-top: 8px; font-size: 13px; line-height: 1.85; white-space: pre-wrap; color: var(--ink-2); }
 </style>

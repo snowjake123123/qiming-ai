@@ -292,7 +292,7 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
-.alert-bar { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: #FFF6D9; border: 1px solid #F0C36D; color: #7A5200; font-size: 13px; }
+.alert-bar { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; margin-bottom: 12px; border-radius: var(--r-sm); background: #FFF6D9; border: 1px solid #F0C36D; color: #7A5200; font-size: 13px; }
 .tabs-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; font-size: 13px; }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; }

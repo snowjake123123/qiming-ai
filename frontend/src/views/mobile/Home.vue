@@ -210,15 +210,15 @@ onMounted(async () => {
 .brief .btn-link { color: #B9C7BE; }
 .brief-headline { font-family: var(--kai); font-size: 19px; font-weight: 400; letter-spacing: 1px; line-height: 1.55; margin: 8px 0 12px; }
 .brief-actions { display: flex; flex-direction: column; gap: 8px; }
-.brief-action { background: rgba(255, 255, 255, .08); border-radius: 9px; padding: 8px 11px; font-size: 12.5px; color: #E4EBE5; display: flex; gap: 8px; align-items: flex-start; }
+.brief-action { background: rgba(255, 255, 255, .08); border-radius: var(--r-sm); padding: 8px 11px; font-size: 12.5px; color: #E4EBE5; display: flex; gap: 8px; align-items: flex-start; }
 .brief-action span { color: var(--seal-accent); font-size: 12px; }
 a.brief-action { color: #E4EBE5; text-decoration: none; }
-.m-metric { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px 14px; display: flex; flex-direction: column; gap: 2px; }
+.m-metric { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 13px 14px; display: flex; flex-direction: column; gap: 2px; }
 .m-metric b { font-size: 26px; color: var(--pine-deep); line-height: 1.2; }
 .m-metric b small { font-size: 11px; color: var(--ink-3); margin-left: 3px; }
 .time { font-size: 13px; color: var(--pine-deep); width: 44px; }
 .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.quick-item { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 3px; color: var(--pine); }
+.quick-item { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 14px; display: flex; flex-direction: column; gap: 3px; color: var(--pine); }
 .quick-item b { font-size: 14px; color: var(--ink); }
 .quick-item span { font-size: 11px; color: var(--ink-3); }
 </style>

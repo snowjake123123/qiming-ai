@@ -37,6 +37,11 @@
 
     <h2 class="m-sec">账号与设置</h2>
     <div class="m-list">
+      <router-link to="/m/messages" class="m-row acc">
+        <Icon name="bell" :size="18" />
+        <div class="meta"><b>站内信</b><span>系统通知与业务提醒，未读可在消息中心处理</span></div>
+        <Icon name="arrow" :size="15" />
+      </router-link>
       <button class="m-row acc" @click="pwdOpen = true">
         <Icon name="user" :size="18" />
         <div class="meta"><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
@@ -138,13 +143,8 @@ const itemSub = (item) => (item.path === '/m/review'
   ? `今日打卡 ${todayCheckins.value} / 待点评 ${checkinPending.value}`
   : item.sub)
 
-// 宫格按实际项数选列数：1~3 项用 3 列，整行铺满；剩余行只有 1 个时也降到 3 列，避免整行空位
-const gridCols = (count) => {
-  if (count <= 4) return count === 4 ? 4 : 3
-  if (count % 4 === 0) return 4
-  if (count % 3 === 0) return 3
-  return count % 4 === 1 ? 3 : 4
-}
+// 宫格统一 4 列：同一页不再 3/4 列混排，说明文字统一 12px，纵向节奏一致
+const gridCols = () => 4
 
 onMounted(async () => {
   try {
@@ -327,11 +327,11 @@ const logout = () => {
 .todo-count { display: inline-block; vertical-align: 1px; font-style: normal; font-size: 10.5px; line-height: 16px; min-width: 16px; padding: 0 5px; margin-left: 6px; border-radius: 999px; background: var(--cinnabar); color: #fff; text-align: center; font-weight: 600; }
 .todo-count.zero { background: #F1EEE3; color: var(--ink-3); }
 .tile-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.tile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 12px 4px 10px; text-align: center; }
+.tile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 4px 10px; text-align: center; }
 .tile b { font-size: 12px; color: var(--ink); font-weight: 600; position: relative; display: inline-flex; align-items: center; gap: 3px; }
 .entry-badge { font-style: normal; font-size: 9px; line-height: 14px; min-width: 14px; padding: 0 4px; border-radius: 999px; background: var(--cinnabar); color: #fff; text-align: center; }
-.tile span { font-size: 9.5px; color: var(--ink-3); line-height: 1.35; }
-.tile-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--pine-soft); color: var(--pine); }
+.tile span { font-size: 12px; color: var(--ink-3); line-height: 1.35; }
+.tile-icon { width: 34px; height: 34px; border-radius: var(--r-sm); display: grid; place-items: center; background: var(--pine-soft); color: var(--pine); }
 .acc { cursor: pointer; text-align: left; }
 .acc b { font-size: 14px; }
 .acc.danger b, .acc.danger :deep(svg) { color: var(--cinnabar); }

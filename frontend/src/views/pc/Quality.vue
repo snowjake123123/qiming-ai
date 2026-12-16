@@ -500,6 +500,6 @@ onBeforeUnmount(() => {
 .risk-cloud { display: flex; flex-wrap: wrap; gap: 7px; }
 .todo-line { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--line); line-height: 1.6; }
 .todo-line:last-child { border-bottom: none; }
-.script-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; }
+.script-card { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #fff; }
 @media (max-width: 1100px) { .grid-2 { grid-template-columns: 1fr; } }
 </style>

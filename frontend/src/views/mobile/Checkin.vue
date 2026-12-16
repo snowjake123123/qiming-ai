@@ -50,7 +50,7 @@
             <audio :src="api.fileUrl(commentItem.audioKey)" controls style="width: 100%; height: 34px"></audio>
           </div>
           <div v-if="commentItem.transcript || commentItem.asrStatus === 'FAILED'"
-               style="margin-top: 10px; background: #FBF8EF; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px">
+               style="margin-top: 10px; background: #FBF8EF; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px">
             <div class="row">
               <span class="small muted">语音识别</span>
               <span v-if="commentItem.asrStatus === 'FAILED'" class="tag tag-cinnabar">未识别到语音，请人工评分</span>
@@ -425,10 +425,10 @@ onUnmounted(releaseStream)
 </script>
 
 <style scoped>
-.summary { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px 0; }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 13px 0; }
 .summary b { display: block; font-size: 23px; color: var(--pine-deep); }
 .summary span { font-size: 10.5px; color: var(--ink-3); }
-.record-btn { width: 100%; margin-top: 12px; border: none; background: linear-gradient(135deg, var(--cinnabar), var(--btn-primary-hover)); color: #fff; border-radius: 14px; height: 50px; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.record-btn { width: 100%; margin-top: 12px; border: none; background: linear-gradient(135deg, var(--cinnabar), var(--btn-primary-hover)); color: #fff; border-radius: var(--r-lg); height: 50px; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .score { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font-family: var(--num); font-size: 15px; flex: none; }
 .score.good { background: var(--jade-soft); color: var(--jade); }
 .score.mid { background: var(--amber-soft); color: var(--amber); }
@@ -443,7 +443,7 @@ onUnmounted(releaseStream)
 .result-score { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
 .score-big { font-family: var(--num); font-size: 44px; color: var(--pine-deep); line-height: 1; }
 .mode-tabs { display: flex; gap: 6px; margin-top: 12px; }
-.mode-tab { flex: 1; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 7px 0; font-size: 12.5px; color: var(--ink-2); }
+.mode-tab { flex: 1; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 7px 0; font-size: 12.5px; color: var(--ink-2); }
 .mode-tab.on { border-color: var(--pine); background: var(--jade-soft); color: var(--pine-deep); font-weight: 600; }
 .visual-area { margin-top: 12px; text-align: center; }
 .visual-pick { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 1px dashed var(--pine); border-radius: 12px; padding: 18px 10px; background: var(--jade-soft); color: var(--pine-deep); font-size: 12.5px; }

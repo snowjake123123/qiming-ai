@@ -528,7 +528,7 @@ onMounted(async () => {
 
 <style scoped>
 .role-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-.role-item { border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px; background: #FBF8EF; display: flex; flex-direction: column; gap: 3px; }
+.role-item { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 11px 13px; background: #FBF8EF; display: flex; flex-direction: column; gap: 3px; }
 .role-item b { font-size: 13px; color: var(--pine-deep); }
 .role-item span { font-size: 11.5px; color: var(--ink-3); line-height: 1.6; }
 .campus-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }

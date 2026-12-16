@@ -490,7 +490,7 @@ onUnmounted(releaseStream)
 </script>
 
 <style scoped>
-.transcript-box { margin-top: 10px; background: #FBF8EF; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.transcript-box { margin-top: 10px; background: #FBF8EF; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; }
 .transcript-text { margin-top: 4px; color: var(--ink-2); line-height: 1.6; word-break: break-word; }
 .score-ring { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; flex: none;
   background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--c-surface-3) 0); position: relative; }

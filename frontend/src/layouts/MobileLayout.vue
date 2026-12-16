@@ -183,7 +183,9 @@ const roleTabs = {
 const tabs = computed(() => roleTabs[auth.user?.role] || roleTabs.TEACHER)
 
 // 底部 tab 一律精确匹配当前路径：/m/child/me 下只有「我的」高亮，「孩子」不再跟着亮
-const isActive = (tab) => !!tab.path && route.path === tab.path
+// 二级页（站内信等）归属父级 tab，进入后父级仍高亮，避免出现「没有任何 tab 选中」的死胡同
+const SUB_PAGE_PARENT = { '/m/messages': '/m/more', '/m/notices': '/m/more' }
+const isActive = (tab) => !!tab.path && (route.path === tab.path || SUB_PAGE_PARENT[route.path] === tab.path)
 
 const roleName = (role) => ({
   BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
@@ -301,7 +303,7 @@ watch(() => route.path, () => {
 .avatar.account-btn { border: none; font-size: 13px; font-weight: 600; cursor: pointer; width: 44px; height: 44px; border-radius: 12px; }
 .account-btn { border: none; font-size: 12px; font-weight: 600; cursor: pointer; }
 .m-tabs { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: min(560px, 100%); display: grid; grid-template-columns: repeat(5, 1fr); background: rgba(255,253,247,.96); border-top: 1px solid var(--line); padding: 7px 4px calc(7px + env(safe-area-inset-bottom)); backdrop-filter: blur(10px); z-index: 40; }
-.m-tab { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--ink-3); padding: 4px 0; border-radius: 9px; position: relative; background: none; border: 0; font-family: inherit; cursor: pointer; }
+.m-tab { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--ink-3); padding: 4px 0; border-radius: var(--r-sm); position: relative; background: none; border: 0; font-family: inherit; cursor: pointer; }
 .m-tab.on { color: var(--cinnabar); }
 .tab-badge { position: absolute; top: 0; right: 50%; transform: translateX(16px); background: var(--cinnabar); color: #fff; font-size: 9px; font-style: normal; line-height: 14px; min-width: 14px; text-align: center; border-radius: 999px; padding: 0 3px; box-shadow: 0 0 0 2px rgba(255,253,247,.96); }
 .tab-badge.amber { background: var(--amber, #B7791F); }
@@ -314,7 +316,7 @@ watch(() => route.path, () => {
 .acc-item.danger { color: var(--cinnabar); border-color: var(--warn-border); background: #FFF8F5; }
 .acc-item.danger b { color: var(--cinnabar); }
 .acc-tip { margin-top: 14px; text-align: center; }
-.acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+.acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); }
 /* 整屏个人中心：覆盖顶部标题与底部导航，家长点「我的」后看到的是独立页面而不是孩子页 */
 .acc-page { position: fixed; inset: 0; z-index: 70; background: var(--paper); display: flex; flex-direction: column; animation: accIn .18s ease; }
 @keyframes accIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
