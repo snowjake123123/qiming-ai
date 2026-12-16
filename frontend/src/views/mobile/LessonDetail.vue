@@ -114,10 +114,10 @@ const finishOpen = ref(false)
 const toast = ref('')
 
 const options = [
-  { value: 'PRESENT', label: '到', color: '#2E7D5B' },
+  { value: 'PRESENT', label: '到', color: 'var(--jade)' },
   { value: 'LATE', label: '迟', color: '#A97417' },
-  { value: 'LEAVE', label: '假', color: '#17524A' },
-  { value: 'ABSENT', label: '旷', color: '#C0452F' }
+  { value: 'LEAVE', label: '假', color: 'var(--pine)' },
+  { value: 'ABSENT', label: '旷', color: 'var(--cinnabar)' }
 ]
 
 const notify = (text) => {

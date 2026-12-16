@@ -527,13 +527,13 @@ onMounted(loadCourses)
 </script>
 
 <style scoped>
-.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; background: #F1EDE1; border: 1px solid #E6DFCC; border-radius: 12px; padding: 3px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; background: var(--c-surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
 .seg button { border: none; background: transparent; border-radius: 9px; padding: 8px 0; font-size: 13px; color: var(--ink-2); transition: color .16s, background .16s; }
-.seg button.on { background: linear-gradient(180deg, #23695F, #17524A); color: #F6F2E6; font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95); }
+.seg button.on { background: linear-gradient(180deg, var(--pine-strong), var(--pine)); color: var(--seg-active-text); font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95); }
 .t-item { border: 1px solid var(--line); border-radius: 11px; padding: 9px 10px; margin-top: 8px; background: var(--card); }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .unit-chip { cursor: pointer; border: 1px solid var(--line); }
-.unit-chip.picked { background: var(--pine); color: #F4F1E6; border-color: var(--pine); }
+.unit-chip.picked { background: var(--pine); color: var(--on-dark); border-color: var(--pine); }
 .quiz-type { cursor: pointer; }
 .quiz-box { background: var(--paper); border-radius: 9px; padding: 9px 10px; margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .quiz-line { font-size: 12.5px; color: var(--ink); line-height: 1.7; display: flex; gap: 7px; align-items: flex-start; }

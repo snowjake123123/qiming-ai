@@ -1,5 +1,5 @@
 <template>
-  <div class="m-page">
+  <div class="m-page calm-m-home">
     <div class="greet">
       <div class="small muted">{{ today }}</div>
       <h1 class="m-greet">{{ greeting }}，{{ auth.user?.name }}</h1>
@@ -205,13 +205,13 @@ onMounted(async () => {
 .m-greet { font-family: var(--kai); font-size: 26px; color: var(--pine-deep); letter-spacing: 2px; margin-top: 2px; }
 .metrics { margin-top: 16px; }
 .m-sec { margin: 16px 2px 9px; }
-.brief { background: linear-gradient(150deg, #1E6359, #0F3B35); color: #F4F1E6; border-radius: 16px; padding: 16px 17px; }
-.brief .ai-label { color: #E89A5A; }
+.brief { background: linear-gradient(150deg, var(--pine-hover), var(--pine-deep)); color: var(--on-dark); border-radius: 16px; padding: 16px 17px; }
+.brief .ai-label { color: var(--seal-accent); }
 .brief .btn-link { color: #B9C7BE; }
 .brief-headline { font-family: var(--kai); font-size: 19px; font-weight: 400; letter-spacing: 1px; line-height: 1.55; margin: 8px 0 12px; }
 .brief-actions { display: flex; flex-direction: column; gap: 8px; }
 .brief-action { background: rgba(255, 255, 255, .08); border-radius: 9px; padding: 8px 11px; font-size: 12.5px; color: #E4EBE5; display: flex; gap: 8px; align-items: flex-start; }
-.brief-action span { color: #E89A5A; font-size: 12px; }
+.brief-action span { color: var(--seal-accent); font-size: 12px; }
 a.brief-action { color: #E4EBE5; text-decoration: none; }
 .m-metric { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px 14px; display: flex; flex-direction: column; gap: 2px; }
 .m-metric b { font-size: 26px; color: var(--pine-deep); line-height: 1.2; }

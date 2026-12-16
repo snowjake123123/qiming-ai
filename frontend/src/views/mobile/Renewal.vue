@@ -1,5 +1,5 @@
 <template>
-  <div class="m-page">
+  <div class="m-page calm-m-renewal">
     <div class="overview">
       <div><b class="mono">{{ highRisk }}</b><span>高风险</span></div>
       <div><b class="mono">{{ statusCount.TODO }}</b><span>待跟进</span></div>

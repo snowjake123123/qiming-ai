@@ -999,7 +999,7 @@ onBeforeUnmount(() => {
 }
 .report-toolbar { margin-bottom: 10px; flex-wrap: wrap; }
 /* 投屏模式：放大字号，方便远距离看数 */
-.tv-bar { display: flex; align-items: center; gap: 10px; border: 1px solid #E4D5B4; background: #FDF9F0; color: var(--amber); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; }
+.tv-bar { display: flex; align-items: center; gap: 10px; border: 1px solid var(--info-border); background: #FDF9F0; color: var(--amber); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; }
 .tv-mode { font-size: 17px; }
 .tv-mode .page-title { font-size: 27px; }
 .tv-mode .card-title { font-size: 17px; }

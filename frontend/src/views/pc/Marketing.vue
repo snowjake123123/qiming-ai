@@ -369,6 +369,6 @@ onMounted(load)
 .script-preview { margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
 .week { display: flex; flex-direction: column; gap: 9px; margin-top: 14px; }
 .week-day { display: grid; grid-template-columns: 40px 1fr 24px; align-items: center; gap: 10px; }
-.week-dot { height: 8px; border-radius: 4px; background: #EEE9DA; }
-.week-dot.on { background: linear-gradient(90deg, var(--cinnabar), #D9755C); }
+.week-dot { height: 8px; border-radius: 4px; background: var(--c-surface-3); }
+.week-dot.on { background: linear-gradient(90deg, var(--cinnabar), var(--seal-border)); }
 </style>

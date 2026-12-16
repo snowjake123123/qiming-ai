@@ -261,6 +261,7 @@ import { useAuthStore } from '../../stores/auth'
 import Chart from '../../components/Chart.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
+import { cssColor } from '../../theme'
 
 const auth = useAuthStore()
 
@@ -294,7 +295,7 @@ const ignoreResizeLoop = (event) => {
   }
 }
 const formatTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '—')
-const gradeColor = (grade) => ({ A: 'var(--jade)', B: 'var(--pine)', C: 'var(--amber)', D: 'var(--cinnabar)' }[grade] || 'var(--ink-2)')
+const gradeColor = (grade) => ({ A: cssColor('--jade'), B: cssColor('--pine'), C: cssColor('--amber'), D: cssColor('--cinnabar') }[grade] || cssColor('--ink-2'))
 const gradeTag = (grade) => ({ A: 'tag-jade', B: 'tag', C: 'tag-amber', D: 'tag-cinnabar' }[grade] || 'tag-plain')
 const levelLabel = (level) => ({ HIGH: '高', MEDIUM: '中', LOW: '低' }[level] || level)
 const levelTag = (level) => ({ HIGH: 'tag-cinnabar', MEDIUM: 'tag-amber', LOW: 'tag-plain' }[level] || 'tag-plain')
@@ -348,7 +349,7 @@ const trendOption = computed(() => ({
     type: 'line', smooth: true,
     data: stats.value.trend?.values || [],
     symbolSize: 6,
-    lineStyle: { color: '#1E6359', width: 2 },
+    lineStyle: { color: cssColor('--pine-hover'), width: 2 },
     itemStyle: { color: '#C25B3F' },
     areaStyle: {
       color: {

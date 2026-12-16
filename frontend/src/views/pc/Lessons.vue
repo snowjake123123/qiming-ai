@@ -373,14 +373,14 @@ onMounted(async () => {
 .prepare-grid { display: grid; grid-template-columns: 1.1fr 1.1fr 1.4fr 1fr; gap: 14px; }
 .step { min-width: 0; }
 .step-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); margin-bottom: 6px; }
-.step-no { width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; background: var(--pine); color: #F4F1E6; font-size: 10px; font-family: var(--num); }
+.step-no { width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; background: var(--pine); color: var(--on-dark); font-size: 10px; font-family: var(--num); }
 .chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .chip { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); }
 .chip:hover { border-color: var(--pine); color: var(--pine); }
-.segment { display: flex; gap: 3px; padding: 3px; border: 1px solid #E6DFCC; background: #F1EDE1; border-radius: 12px; height: 40px; }
+.segment { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); background: var(--c-surface-2); border-radius: 12px; height: 40px; }
 .segment button { flex: 1; background: transparent; font-size: 12.5px; color: var(--ink-2); border: none; border-radius: 9px; transition: color .16s, background .16s, box-shadow .16s; }
 .segment button:hover { color: var(--pine); background: rgba(255, 253, 247, .82); }
-.segment button.on { background: linear-gradient(180deg, #23695F, #17524A); color: #F6F2E6; font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95), inset 0 1px 0 rgba(255, 255, 255, .14); }
+.segment button.on { background: linear-gradient(180deg, var(--pine-strong), var(--pine)); color: var(--seg-active-text); font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95), inset 0 1px 0 rgba(255, 255, 255, .14); }
 .context-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .course-desc { margin-top: 8px; font-size: 11.5px; color: var(--ink-3); }
 .plan-head { display: flex; align-items: flex-start; gap: 10px; padding-bottom: 10px; border-bottom: 1px dashed var(--line); }
@@ -390,7 +390,7 @@ onMounted(async () => {
 .block-no { font-family: var(--num); font-size: 10.5px; color: #fff; background: var(--cinnabar); border-radius: 4px; padding: 1px 4px; }
 .index { width: 18px; color: var(--ink-3); font-size: 11px; text-align: right; flex: none; }
 .plan-item { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 10px 12px; transition: .15s; }
-.plan-item:hover { border-color: var(--pine); background: #FBF7EC; }
+.plan-item:hover { border-color: var(--pine); background: var(--table-hover); }
 .tips { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .tips li { font-size: 12px; color: var(--ink-2); padding-left: 14px; position: relative; line-height: 1.7; }
 .tips li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--cinnabar); }

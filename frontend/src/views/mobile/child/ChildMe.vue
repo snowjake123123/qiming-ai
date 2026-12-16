@@ -448,7 +448,7 @@ onMounted(() => {
 .acc-item div { flex: 1; min-width: 0; }
 .acc-item b { display: block; font-size: 13.5px; color: var(--ink); }
 .acc-item span { display: block; font-size: 11px; color: var(--ink-3); margin-top: 1px; }
-.acc-item.danger { color: var(--cinnabar); border-color: #E8C4B9; background: #FFF8F5; }
+.acc-item.danger { color: var(--cinnabar); border-color: var(--warn-border); background: #FFF8F5; }
 .acc-item.danger b { color: var(--cinnabar); }
 .acc-tip { margin-top: 14px; text-align: center; }
 .acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }

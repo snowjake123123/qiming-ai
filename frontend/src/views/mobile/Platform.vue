@@ -211,9 +211,9 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.hero { background: linear-gradient(150deg, #1E6359, #0F3B35); color: #F4F1E6; border: none; }
+.hero { background: linear-gradient(150deg, var(--pine-hover), var(--pine-deep)); color: var(--on-dark); border: none; }
 .hero-sub { display: flex; gap: 16px; margin-top: 10px; flex-wrap: wrap; font-size: 11.5px; color: #B9C7BE; }
-.hero-sub b { color: #F4F1E6; margin-left: 3px; }
+.hero-sub b { color: var(--on-dark); margin-left: 3px; }
 .right { display: flex; flex-direction: column; align-items: flex-end; }
 .org { padding: 12px 14px; }
 .org-stats { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 7px; font-size: 11.5px; color: var(--ink-3); }

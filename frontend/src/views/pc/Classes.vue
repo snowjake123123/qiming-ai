@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page calm-pc-classes">
     <div class="page-head">
       <div>
         <div class="page-title">班级与排课</div>

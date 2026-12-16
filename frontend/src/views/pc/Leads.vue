@@ -1283,8 +1283,8 @@ onMounted(async () => {
 .result-btn.on { border-color: var(--cinnabar); background: var(--cinnabar-soft); color: var(--cinnabar); font-weight: 600; }
 .timeline { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
 .tl-item { border-left: 2px solid var(--line-2); padding-left: 12px; }
-.score-bar { height: 7px; border-radius: 4px; background: #EEE9DA; overflow: hidden; }
-.score-bar > i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--cinnabar), #D9755C); }
+.score-bar { height: 7px; border-radius: 4px; background: var(--c-surface-3); overflow: hidden; }
+.score-bar > i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--cinnabar), var(--seal-border)); }
 .score-text { font-size: 14px; color: var(--ink-2); }
 .score-a { color: var(--cinnabar); }
 .score-b { color: var(--amber); }
@@ -1328,7 +1328,7 @@ onMounted(async () => {
 /* 移动端：线索表格换成卡片列表 */
 .lead-cards { display: none; flex-direction: column; gap: 8px; }
 .lead-card { display: flex; flex-direction: column; gap: 5px; width: 100%; padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; }
-.lead-card:active { background: #FBF7EC; }
+.lead-card:active { background: var(--table-hover); }
 .lc-top { display: flex; align-items: center; gap: 6px; }
 .lc-top b { font-size: 15px; color: var(--pine-deep); }
 .lc-line { font-size: 12.5px; color: var(--ink-2); }

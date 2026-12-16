@@ -26,7 +26,7 @@
       </div>
       <div v-else class="leave-list">
         <div v-for="item in items" :key="item.id" class="leave-item">
-          <span class="avatar" :style="{ background: item.avatarColor || '#17524A' }">{{ item.studentName?.slice(0, 1) }}</span>
+          <span class="avatar" :style="{ background: item.avatarColor || 'var(--pine)' }">{{ item.studentName?.slice(0, 1) }}</span>
           <div class="leave-main">
             <div class="row" style="gap: 6px">
               <b class="small">{{ item.studentName }}</b>

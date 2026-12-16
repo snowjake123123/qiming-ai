@@ -673,7 +673,7 @@ onMounted(load)
 .stat.warn b { color: var(--cinnabar); }
 .cw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
 .cw-card { overflow: hidden; display: flex; flex-direction: column; }
-.cw-cover { position: relative; aspect-ratio: 16 / 10; background: linear-gradient(135deg, #1E6359, #2E7D5B); overflow: hidden; display: grid; place-items: center; cursor: pointer; }
+.cw-cover { position: relative; aspect-ratio: 16 / 10; background: linear-gradient(135deg, var(--pine-hover), var(--jade)); overflow: hidden; display: grid; place-items: center; cursor: pointer; }
 .cw-cover img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 .cw-cover-empty { color: rgba(255,255,255,.7); font-size: 13px; }
 .cw-badge { position: absolute; top: 8px; left: 8px; font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(16, 30, 26, .62); color: #fff; }

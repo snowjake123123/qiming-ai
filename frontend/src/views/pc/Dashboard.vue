@@ -489,12 +489,12 @@ onMounted(async () => {
 .funnel-row { display: grid; grid-template-columns: 74px 1fr 40px; align-items: center; gap: 10px; }
 .f-label { font-size: 12px; color: var(--ink-2); }
 .f-bar { height: 16px; background: #F1EEE3; border-radius: 5px; overflow: hidden; }
-.f-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #1E6359, #2E7D5B); border-radius: 5px; transition: width .4s; }
-.funnel-row:first-child .f-bar > i { background: linear-gradient(90deg, var(--cinnabar), #D9755C); }
+.f-bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--pine-hover), var(--jade)); border-radius: 5px; transition: width .4s; }
+.funnel-row:first-child .f-bar > i { background: linear-gradient(90deg, var(--cinnabar), var(--seal-border)); }
 .f-count { text-align: right; font-size: 13px; color: var(--pine-deep); }
 .renew-row { border-bottom: 1px dashed var(--line-2); padding-bottom: 9px; }
 .follow-row { width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; }
-.follow-row:active { background: #FBF7EC; }
+.follow-row:active { background: var(--table-hover); }
 .renew-row:last-child { border-bottom: none; padding-bottom: 0; }
 .checkin-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; text-align: center; }
 .checkin-stats span { display: block; font-size: 22px; color: var(--pine-deep); }
@@ -517,7 +517,7 @@ onMounted(async () => {
 .ask-bullets { margin: 6px 0 0 16px; list-style: disc; }
 .ask-bullets li { font-size: 12.5px; color: var(--ink-2); line-height: 1.75; }
 .risk-item { width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; }
-.risk-item:active { background: #FBF7EC; }
+.risk-item:active { background: var(--table-hover); }
 /* 风险预警骨架屏：主数据已渲染，风险数据异步补位 */
 .risk-skeleton { height: 54px; border-radius: 11px; background: linear-gradient(90deg, #F1EEE3 25%, #FAF7EE 50%, #F1EEE3 75%); background-size: 200% 100%; animation: risk-shimmer 1.2s ease-in-out infinite; }
 @keyframes risk-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
@@ -525,7 +525,7 @@ onMounted(async () => {
 /* 移动端：今日课程改卡片式，便于点按点名 */
 .lesson-cards { display: none; flex-direction: column; gap: 8px; margin-top: 10px; }
 .lesson-card { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; }
-.lesson-card:active { background: #FBF7EC; }
+.lesson-card:active { background: var(--table-hover); }
 .lc-time { flex: none; width: 52px; font-size: 14px; color: var(--pine-deep); line-height: 1.25; }
 .lc-time small { display: block; font-size: 10.5px; color: var(--ink-3); }
 .lc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

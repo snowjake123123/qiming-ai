@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calm 主题改版 · 13 页对比总览</title>
+<style>
+  :root{
+    --bg:#F7F8F8; --surface:#FFFFFF; --text:#17191B; --text-2:#5C6268; --muted:#676D74;
+    --border:#E6E8EA; --accent:#2C5BE0; --accent-soft:#EEF2FE; --danger:#B42318;
+    --pine:#2F5D52; --paper:#F5F2E9; --cinnabar:#C0452F; --radius:12px;
+    --shadow:0 1px 2px rgba(23,25,27,.04),0 8px 24px rgba(23,25,27,.05);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1680px;margin:0 auto;padding:32px 28px 56px}
+  header.hero{background:var(--surface);border:1px solid var(--border);border-radius:16px;
+    padding:24px 28px;box-shadow:var(--shadow);margin-bottom:28px}
+  .eyebrow{color:var(--accent);font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+  h1{margin:6px 0 8px;font-size:26px;line-height:1.3;font-weight:600}
+  .sub{color:var(--text-2);max-width:860px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .pill{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--border);background:#FBFBFC;
+    border-radius:999px;padding:5px 11px;font-size:12px;color:var(--text-2)}
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block}
+  .dot.calm{background:var(--accent)}
+  .dot.legacy{background:var(--pine);box-shadow:inset 0 0 0 2px var(--paper)}
+  .dot.gray{background:linear-gradient(135deg,#fff 50%,#999 50%)}
+  .link{color:var(--accent);text-decoration:none}
+  .link:hover{text-decoration:underline}
+  section{margin-top:32px}
+  .section-head{display:flex;align-items:baseline;gap:12px;margin:0 0 12px;padding:0 2px}
+  .section-head h2{margin:0;font-size:18px;font-weight:600}
+  .section-head .small{color:var(--muted);font-size:12px}
+  .row{background:var(--surface);border:1px solid var(--border);border-radius:16px;
+    box-shadow:var(--shadow);padding:16px;margin-bottom:16px}
+  .row-head{display:flex;align-items:baseline;gap:10px;padding:2px 4px 12px;border-bottom:1px solid var(--border);margin-bottom:14px}
+  .no{font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);
+    background:var(--accent-soft);border-radius:6px;padding:5px 7px}
+  .row-head h3{margin:0;font-size:15px;font-weight:600}
+  .row-head .path{margin-left:auto;color:var(--muted);font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid.with-gray{grid-template-columns:repeat(3,minmax(0,1fr))}
+  figure{margin:0;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:#FAFAFB}
+  figure img{display:block;width:100%;height:auto;background:#fff}
+  figcaption{display:flex;align-items:center;gap:7px;padding:8px 11px;font-size:12px;color:var(--text-2);
+    border-top:1px solid var(--border);background:var(--surface)}
+  figcaption b{color:var(--text);font-weight:600}
+  .tag{margin-left:auto;font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .note{margin-top:8px;padding:14px 18px;background:var(--surface);border:1px solid var(--border);
+    border-radius:12px;color:var(--text-2);font-size:12.5px}
+  .note b{color:var(--text)}
+  .note ul{margin:8px 0 0;padding-left:18px}
+  .note li{margin:4px 0}
+  @media (max-width:1100px){
+    .grid,.grid.with-gray{grid-template-columns:1fr 1fr}
+    .grid.with-gray figure:last-child{grid-column:1 / -1;max-width:720px}
+  }
+  @media (max-width:720px){
+    .wrap{padding:18px 14px 40px}
+    .grid,.grid.with-gray{grid-template-columns:1fr}
+    .row-head .path{display:none}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="eyebrow">UI Theme · 2026-12</div>
+    <h1>Calm 品牌蓝主题改版 · 13 页对比总览</h1>
+    <p class="sub">品牌主色 <b>#2C5BE0</b>。Calm 为默认主题；经典松绿 / 米色 / 朱砂作为可选主题完整保留，可随时切回。仅调整视觉与信息层级，未改动业务逻辑与接口。</p>
+    <div class="meta">
+      <span class="pill"><span class="dot calm"></span>Calm 蓝（默认）</span>
+      <span class="pill"><span class="dot legacy"></span>经典松绿</span>
+      <span class="pill"><span class="dot gray"></span>Calm 灰度（PC 8 页）</span>
+      <span class="pill">PC 1440×900 · 移动 390×844</span>
+      <span class="pill">13 页 × 2 主题 = 26 张 + 灰度 8 张</span>
+      <span class="pill"><a class="link" href="SELF-CHECK.md">自检明细 SELF-CHECK.md</a></span>
+    </div>
+  </header>
+
+  <section>
+    <div class="section-head">
+      <h2>PC 端</h2>
+      <span class="small">1440×900 · 左：Calm 蓝　中：经典松绿　右：Calm 灰度</span>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">01</span><h3>登录</h3><span class="path">calm/pc/01-login.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/01-login.jpg" target="_blank"><img loading="lazy" src="calm/pc/01-login.jpg" alt="登录 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">01-login</span></figcaption></figure>
+        <figure><a href="legacy/pc/01-login.jpg" target="_blank"><img loading="lazy" src="legacy/pc/01-login.jpg" alt="登录 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">01-login</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/01-login.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/01-login.jpg" alt="登录 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">01-login</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">02</span><h3>经营工作台</h3><span class="path">calm/pc/02-dashboard.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/02-dashboard.jpg" target="_blank"><img loading="lazy" src="calm/pc/02-dashboard.jpg" alt="工作台 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">02-dashboard</span></figcaption></figure>
+        <figure><a href="legacy/pc/02-dashboard.jpg" target="_blank"><img loading="lazy" src="legacy/pc/02-dashboard.jpg" alt="工作台 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">02-dashboard</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/02-dashboard.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/02-dashboard.jpg" alt="工作台 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">02-dashboard</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">03</span><h3>收费与课时（订单）</h3><span class="path">calm/pc/03-orders.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/03-orders.jpg" target="_blank"><img loading="lazy" src="calm/pc/03-orders.jpg" alt="订单 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">03-orders</span></figcaption></figure>
+        <figure><a href="legacy/pc/03-orders.jpg" target="_blank"><img loading="lazy" src="legacy/pc/03-orders.jpg" alt="订单 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">03-orders</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/03-orders.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/03-orders.jpg" alt="订单 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">03-orders</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">04</span><h3>订单详情（底部操作）</h3><span class="path">calm/pc/04-order-detail.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/04-order-detail.jpg" target="_blank"><img loading="lazy" src="calm/pc/04-order-detail.jpg" alt="订单详情 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">04-order-detail</span></figcaption></figure>
+        <figure><a href="legacy/pc/04-order-detail.jpg" target="_blank"><img loading="lazy" src="legacy/pc/04-order-detail.jpg" alt="订单详情 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">04-order-detail</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/04-order-detail.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/04-order-detail.jpg" alt="订单详情 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">04-order-detail</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">05</span><h3>学员档案</h3><span class="path">calm/pc/05-students.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/05-students.jpg" target="_blank"><img loading="lazy" src="calm/pc/05-students.jpg" alt="学员档案 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">05-students</span></figcaption></figure>
+        <figure><a href="legacy/pc/05-students.jpg" target="_blank"><img loading="lazy" src="legacy/pc/05-students.jpg" alt="学员档案 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">05-students</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/05-students.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/05-students.jpg" alt="学员档案 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">05-students</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">06</span><h3>班级与排课</h3><span class="path">calm/pc/06-classes.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/06-classes.jpg" target="_blank"><img loading="lazy" src="calm/pc/06-classes.jpg" alt="班级与排课 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">06-classes</span></figcaption></figure>
+        <figure><a href="legacy/pc/06-classes.jpg" target="_blank"><img loading="lazy" src="legacy/pc/06-classes.jpg" alt="班级与排课 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">06-classes</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/06-classes.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/06-classes.jpg" alt="班级与排课 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">06-classes</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">07</span><h3>教务报表</h3><span class="path">calm/pc/07-reports.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/07-reports.jpg" target="_blank"><img loading="lazy" src="calm/pc/07-reports.jpg" alt="教务报表 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">07-reports</span></figcaption></figure>
+        <figure><a href="legacy/pc/07-reports.jpg" target="_blank"><img loading="lazy" src="legacy/pc/07-reports.jpg" alt="教务报表 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">07-reports</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/07-reports.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/07-reports.jpg" alt="教务报表 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">07-reports</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">08</span><h3>系统设置（外观 / 分段导航）</h3><span class="path">calm/pc/08-settings.jpg</span></div>
+      <div class="grid with-gray">
+        <figure><a href="calm/pc/08-settings.jpg" target="_blank"><img loading="lazy" src="calm/pc/08-settings.jpg" alt="系统设置 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">08-settings</span></figcaption></figure>
+        <figure><a href="legacy/pc/08-settings.jpg" target="_blank"><img loading="lazy" src="legacy/pc/08-settings.jpg" alt="系统设置 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">08-settings</span></figcaption></figure>
+        <figure><a href="calm/pc-gray/08-settings.jpg" target="_blank"><img loading="lazy" src="calm/pc-gray/08-settings.jpg" alt="系统设置 Calm 灰度"></a><figcaption><b>Calm 灰度</b><span class="tag">08-settings</span></figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>移动端</h2>
+      <span class="small">390×844 · 左：Calm 蓝　右：经典松绿（移动端未单独出灰度图）</span>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">09</span><h3>移动工作台（指标 2×2）</h3><span class="path">calm/mobile/09-m-home.jpg</span></div>
+      <div class="grid">
+        <figure><a href="calm/mobile/09-m-home.jpg" target="_blank"><img loading="lazy" src="calm/mobile/09-m-home.jpg" alt="移动工作台 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">09-m-home</span></figcaption></figure>
+        <figure><a href="legacy/mobile/09-m-home.jpg" target="_blank"><img loading="lazy" src="legacy/mobile/09-m-home.jpg" alt="移动工作台 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">09-m-home</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">10</span><h3>移动课表</h3><span class="path">calm/mobile/10-m-schedule.jpg</span></div>
+      <div class="grid">
+        <figure><a href="calm/mobile/10-m-schedule.jpg" target="_blank"><img loading="lazy" src="calm/mobile/10-m-schedule.jpg" alt="移动课表 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">10-m-schedule</span></figcaption></figure>
+        <figure><a href="legacy/mobile/10-m-schedule.jpg" target="_blank"><img loading="lazy" src="legacy/mobile/10-m-schedule.jpg" alt="移动课表 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">10-m-schedule</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">11</span><h3>移动续费</h3><span class="path">calm/mobile/11-m-renewal.jpg</span></div>
+      <div class="grid">
+        <figure><a href="calm/mobile/11-m-renewal.jpg" target="_blank"><img loading="lazy" src="calm/mobile/11-m-renewal.jpg" alt="移动续费 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">11-m-renewal</span></figcaption></figure>
+        <figure><a href="legacy/mobile/11-m-renewal.jpg" target="_blank"><img loading="lazy" src="legacy/mobile/11-m-renewal.jpg" alt="移动续费 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">11-m-renewal</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">12</span><h3>移动站内信（合并列表）</h3><span class="path">calm/mobile/12-m-messages.jpg</span></div>
+      <div class="grid">
+        <figure><a href="calm/mobile/12-m-messages.jpg" target="_blank"><img loading="lazy" src="calm/mobile/12-m-messages.jpg" alt="移动站内信 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">12-m-messages</span></figcaption></figure>
+        <figure><a href="legacy/mobile/12-m-messages.jpg" target="_blank"><img loading="lazy" src="legacy/mobile/12-m-messages.jpg" alt="移动站内信 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">12-m-messages</span></figcaption></figure>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-head"><span class="no">13</span><h3>移动「我的」</h3><span class="path">calm/mobile/13-m-more.jpg</span></div>
+      <div class="grid">
+        <figure><a href="calm/mobile/13-m-more.jpg" target="_blank"><img loading="lazy" src="calm/mobile/13-m-more.jpg" alt="移动我的 Calm 蓝"></a><figcaption><b>Calm 蓝</b><span class="tag">13-m-more</span></figcaption></figure>
+        <figure><a href="legacy/mobile/13-m-more.jpg" target="_blank"><img loading="lazy" src="legacy/mobile/13-m-more.jpg" alt="移动我的 经典松绿"></a><figcaption><b>经典松绿</b><span class="tag">13-m-more</span></figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <div class="note">
+    <b>看这张图时重点关注</b>
+    <ul>
+      <li>Calm：白/浅灰底 + 品牌蓝只出现在主操作与选中态；风险、续费风险仍用红色语义，不与主色混用。</li>
+      <li>Legacy：松绿侧栏、米色纸底、朱砂主按钮完整保留，切回后与改版前一致。</li>
+      <li>灰度列用于检查主操作唯一性：Calm 每页实渲染品牌色按钮 ≤ 1（设置页仅页头「保存设置」，订单详情仅「去收款」）。</li>
+      <li>对比度：正文 17.6:1、辅助文字最低 4.66:1、主按钮 5.7:1，均达到 WCAG AA；明细见 <a class="link" href="SELF-CHECK.md">SELF-CHECK.md</a>。</li>
+      <li>已知限制：暗色主题本轮未启用（TODO 见前端 <code>styles/THEME.md</code>）；移动端未单独出灰度图，以按钮计数验证唯一性。</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>

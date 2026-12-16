@@ -135,5 +135,5 @@ onMounted(load)
 .qr-box { margin-top: 14px; display: flex; flex-direction: column; align-items: center; }
 .course-name { margin: 0; min-width: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
 .qr { width: 160px; height: 160px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
-.m-toast { position: fixed; left: 50%; bottom: 132px; transform: translateX(-50%); max-width: 78%; background: rgba(29, 40, 35, .92); color: #F7EDDD; font-size: 12.5px; line-height: 1.6; padding: 9px 15px; border-radius: 10px; z-index: 30; }
+.m-toast { position: fixed; left: 50%; bottom: 132px; transform: translateX(-50%); max-width: 78%; background: rgba(29, 40, 35, .92); color: var(--on-strong) ; font-size: 12.5px; line-height: 1.6; padding: 9px 15px; border-radius: 10px; z-index: 30; }
 </style>

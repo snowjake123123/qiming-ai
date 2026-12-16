@@ -92,7 +92,7 @@
                 </td>
               </tr>
               <tr v-if="assignTodo && assignTodo.id === todo.id">
-                <td colspan="7" style="text-align: left; background: #FBF7EC; padding: 10px 12px">
+                <td colspan="7" style="text-align: left; background: var(--table-hover); padding: 10px 12px">
                   <div class="assign-box">
                     <span class="small muted">选择要分入的班级：</span>
                     <select v-model="assignClassId" class="select" style="max-width: 300px">

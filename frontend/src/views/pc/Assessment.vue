@@ -82,6 +82,7 @@ import Icon from '../../components/Icon.vue'
 import Chart from '../../components/Chart.vue'
 import AiBlock from '../../components/AiBlock.vue'
 import Toast from '../../components/Toast.vue'
+import { cssColor } from '../../theme'
 
 const dims = [
   { key: 'listening', label: '听力理解' },
@@ -110,16 +111,16 @@ const radarOption = computed(() => {
     radar: {
       indicator: dims.map((d) => ({ name: d.label, max: 100 })),
       radius: '64%',
-      splitArea: { areaStyle: { color: ['#FBF7EC', '#FFFDF7'] } },
+      splitArea: { areaStyle: { color: [cssColor('--table-hover'), cssColor('--card')] } },
       axisName: { color: '#5A6358', fontSize: 11 },
-      splitLine: { lineStyle: { color: '#E2DCCB' } },
-      axisLine: { lineStyle: { color: '#E2DCCB' } }
+      splitLine: { lineStyle: { color: cssColor('--line') } },
+      axisLine: { lineStyle: { color: cssColor('--line') } }
     },
     series: [{
       type: 'radar',
       data: [{ value: dims.map((d) => data[d.key] || 0), name: '六维得分' }],
-      lineStyle: { color: '#C0452F', width: 2 },
-      itemStyle: { color: '#C0452F' },
+      lineStyle: { color: cssColor('--cinnabar'), width: 2 },
+      itemStyle: { color: cssColor('--cinnabar') },
       areaStyle: { color: 'rgba(192,69,47,.16)' }
     }]
   }

@@ -156,7 +156,7 @@ onMounted(load)
 .intent-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .intent-row { display: grid; grid-template-columns: 42px 1fr 34px; align-items: center; gap: 10px; }
 .intent-label { font-size: 12.5px; color: var(--ink-2); }
-.intent-bar { height: 8px; background: #EEE9DA; border-radius: 4px; overflow: hidden; }
+.intent-bar { height: 8px; background: var(--c-surface-3); border-radius: 4px; overflow: hidden; }
 .intent-bar i { display: block; height: 100%; border-radius: 4px; }
 .rank { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font-size: 10.5px; background: #F1EEE3; color: var(--ink-2); margin-right: 6px; }
 .rank.top { background: var(--amber-soft); color: var(--amber); font-weight: 600; }

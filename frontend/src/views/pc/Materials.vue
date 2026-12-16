@@ -797,7 +797,7 @@ watch(courseId, async (id) => {
 .mat-text { margin-top: 8px; max-height: 220px; overflow: auto; background: var(--paper); border-radius: 9px; padding: 9px 10px; font-size: 11.5px; line-height: 1.7; white-space: pre-wrap; color: var(--ink-2); }
 .unit-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; }
 .unit-chip { cursor: pointer; border: 1px solid var(--line); background: #F1EEE3; color: var(--ink-2); }
-.unit-chip.picked { background: var(--pine); color: #F4F1E6; border-color: var(--pine); }
+.unit-chip.picked { background: var(--pine); color: var(--on-dark); border-color: var(--pine); }
 .picked-line { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .picked-tag { cursor: pointer; background: var(--pine-soft); color: var(--pine); }
 .picked-x { color: var(--cinnabar); font-weight: 600; }

@@ -1043,7 +1043,7 @@ onMounted(async () => {
 /* 移动端：学员表格换成卡片列表 */
 .stu-cards { display: none; flex-direction: column; gap: 8px; }
 .stu-card { display: flex; align-items: center; gap: 11px; width: 100%; padding: 12px 13px; border: 1px solid var(--line); border-radius: 12px; background: #fff; text-align: left; }
-.stu-card:active { background: #FBF7EC; }
+.stu-card:active { background: var(--table-hover); }
 .stu-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .stu-main b { font-size: 15px; color: var(--pine-deep); }
 .stu-main .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
