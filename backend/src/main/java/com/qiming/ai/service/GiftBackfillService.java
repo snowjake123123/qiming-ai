@@ -315,8 +315,11 @@ public class GiftBackfillService {
         enrollmentService.applyHours(student, orderId, gap, "GIFT_BACKFILL", remark, null,
                 "GIFT_LEDGER", ledgerId);
         String note = " | 历史赠课补发 " + gap + " 课时（批次 " + batchNo + "）";
-        jdbcTemplate.update("UPDATE edu_order SET lessons = COALESCE(lessons, 0) + ?,"
-                + " pricing_note = CONCAT(COALESCE(pricing_note, ''), ?) WHERE id = ?", gap, note, orderId);
+        // 订单课时对齐台账，而不是在订单已有课时上继续累加：避免执行后 5 → 10 的重复加课时
+        int ledgerLessons = intOf(fresh.get("lessons"));
+        jdbcTemplate.update("UPDATE edu_order SET lessons = GREATEST(COALESCE(lessons, 0), ?),"
+                + " pricing_note = CONCAT(COALESCE(pricing_note, ''), ?) WHERE id = ?",
+                ledgerLessons, note, orderId);
         recordItem(run.getId(), orgId, orderId, ledgerId, gap, "SUCCESS", remark + "；" + clip(reason, 100));
         return new ApplyResult("SUCCESS", gap, remark);
     }
@@ -382,11 +385,16 @@ public class GiftBackfillService {
             item.put("gap", 0);
             return item;
         }
-        int granted = grantedLessons(orgId, orderId);
+        int flowLessons = grantedLessons(orgId, orderId);
         int packageHours = packageHours(orgId, orderId);
+        // 已发放口径取三者最大值：订单课时、订单维度流水、课包 total；任意一项已体现即不重复补
+        int orderLessons = intOf(row.get("order_lessons"));
+        int granted = Math.max(flowLessons, Math.max(packageHours, orderLessons));
         int gap = ledgerLessons - Math.max(0, granted);
         item.put("grantedLessons", granted);
+        item.put("flowLessons", flowLessons);
         item.put("packageHours", packageHours);
+        item.put("orderLessons", orderLessons);
         if (gap <= 0) {
             item.put("status", "SKIP");
             item.put("reasonCode", "NO_GAP");

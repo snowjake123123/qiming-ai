@@ -152,6 +152,12 @@ const roleTabs = {
     // 「我的」气泡只显示待办总数，与「我的」页待办中心数字一致，不再叠加作业 / 请假
     { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
   ],
+  FINANCE: [
+    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/reports', label: '报表', icon: 'chart' },
+    { path: '/m/month-close', label: '月结', icon: 'wallet' },
+    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+  ],
   SALES: [
     { path: '/m/home', label: '工作台', icon: 'home' },
     { path: '/m/leads', label: '线索', icon: 'leads', badgeKey: 'leadsPending' },

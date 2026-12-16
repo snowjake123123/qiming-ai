@@ -1,6 +1,6 @@
 <template>
   <Teleport to="body">
-    <div v-if="open" :class="mobile ? 'sheet-mask' : 'drawer-mask'" @click.self="close">
+    <div v-if="open" :class="mobile ? 'sheet-mask' : 'drawer-mask'" :style="{ zIndex }" @click.self="close">
       <div
         ref="panelRef"
         :class="mobile ? 'sheet' : 'drawer'"
@@ -41,6 +41,9 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 
 const panelRef = ref(null)
+// 弹层层级按打开顺序递增：后打开的子弹层（重签 / 作废 / 代签登记）必须盖住外层详情抽屉，
+// 否则 Teleport 到 body 的顺序固定，同 z-index 时外层抽屉会画在上层
+const zIndex = ref(1000)
 // 弹层标题的唯一 id：同一页面可能同时存在多个抽屉，用 useId 保证不冲突
 const titleId = `drawer-title-${useId()}`
 // 打开前的触发元素，关闭后把焦点还回去
@@ -72,6 +75,7 @@ watch(() => props.open, async (open) => {
   if (open) {
     lastActive = document.activeElement
     openStack.push(token)
+    zIndex.value = 1000 + openStack.length * 10
     await nextTick()
     const first = initialFocus()
     // 没有可聚焦控件时聚焦弹层容器（容器带 tabindex="-1"），保证键盘能进入弹层

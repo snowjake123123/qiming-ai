@@ -823,8 +823,9 @@ public class ShopSeatService {
                     .set(EduShopSeat::getLockExpireAt, null)
                     .set(EduShopSeat::getUpdatedAt, LocalDateTime.now()));
         }
-        // 订单备注同步新班期标记，后续退费 / 再改期可追溯
+        // 订单备注同步新班期标记与班期名，避免改期后详情仍显示原班期
         String remark = replaceSessionMarker(order.getRemark(), newSessionId);
+        remark = replaceSessionName(remark, oldSession.getName(), newSession.getName());
         BigDecimal oldPrice = EnrollmentService.nz(oldSession.getPrice());
         BigDecimal newPrice = EnrollmentService.nz(newSession.getPrice());
         BigDecimal diff = newPrice.subtract(oldPrice);
@@ -985,6 +986,24 @@ public class ShopSeatService {
         }
         Matcher matcher = SESSION_MARKER.matcher(order.getRemark());
         return matcher.find() ? Long.valueOf(matcher.group(1)) : null;
+    }
+
+    /**
+     * 改期后备注里的班期名同步为新班期：兼容「班期「X」」与裸名称两种历史写法。
+     */
+    public static String replaceSessionName(String remark, String oldName, String newName) {
+        String text = remark == null ? "" : remark;
+        if (newName == null || newName.isBlank()) {
+            return text;
+        }
+        String replaced = text.replace("班期「" + (oldName == null ? "" : oldName) + "」", "班期「" + newName + "」");
+        if (!replaced.equals(text)) {
+            return replaced;
+        }
+        if (oldName != null && !oldName.isBlank() && text.contains(oldName)) {
+            return text.replaceFirst(Pattern.quote(oldName), Matcher.quoteReplacement(newName));
+        }
+        return text.contains(newName) ? text : text + " 班期「" + newName + "」";
     }
 
     public static String replaceSessionMarker(String remark, Long sessionId) {
