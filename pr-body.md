@@ -5,6 +5,7 @@
 - 提交：
   - `658d5af` UI 走查 22 项修复（主题只换 token，结构两套主题一致）
   - `32de32a` 线上回归功能问题修复（本 PR 主体）
+  - `1c76792` IA 合并：待办 / 消息两个一级入口（第四节）
   - `pr-body.md` 为单独文档提交
 - 关联报告：
   - UI：`/trae/shared/agv2_403048c0bfe330bb7f4df6e51c8e4408b1955e13/ui/online-review/online-ui-review-2026-12-16.md`
@@ -156,7 +157,66 @@ restart -> "expired 1 test promotions so they cannot be used on the public shop"
 
 ---
 
-## 四、风险与后续
+## 四、IA 合并：四个「中心」→ 两个一级入口（待办 / 消息）
+
+- 方案：`/trae/shared/agv2_403048c0bfe330bb7f4df6e51c8e4408b1955e13/specs/启明AI_四中心重叠分析与IA决策_2026-12-16.md`
+- 代码提交：`1c76792 refactor(ia): 待办与消息合并为两个一级入口`
+- 目标：审批并入待办做 Tab，消息拆「我的通知 / 发送记录」，提醒不建页面、只作为待办生成规则与消息触发规则存在
+
+### 4.1 逐条结果
+
+| # | 要求 | 结果 | 关键改动 |
+|---|---|---|---|
+| 1 | 待办为一级入口，Tab 审批/教务/财务/合同；审批中心并入；`/pc/approvals` 302 到 `/pc/todos?tab=approval`，旧深链不 404 | 完成 | `views/pc/Todos.vue` 四分类 Tab + 类型徽标；`router/index.js` 改为 redirect（保留 roles，避免深链被 catch-all 吞掉）；`ApprovalTodoSyncService` 把待审批业务单同步成待办；`routes` 里 `Approvals.vue` 已删除，`/api/approvals` 接口保留兼容 |
+| 2 | 消息一级入口，分「我的通知 / 发送记录」；发送记录仅 BOSS/FINANCE/PLATFORM_ADMIN；按数据范围过滤；家长端结构不变 | 完成 | `views/pc/MessageCenter.vue` 默认「我的通知」，发送记录/渠道/模板仅管理员可见；`MsgController.logs` 非管理员按 `sender_id` 收窄（顾问直连接口只能看到自己触发的记录，不返回 403）；`msg_send_log` 新增 `sender_id` 由 `MessageService.insertLog` 写入触发人；家长路由与底栏未改 |
+| 3 | 提醒中心不建页面：移除全站文案，能力落到工作台概览卡、待办规则、消息规则 | 完成 | 全站「提醒中心」文案清零（PC 菜单/顶栏、路由标题、移动「我的」、微信触达说明、后端提示语、权限菜单目录）；原页面保留为教务功能「上课提醒」（`/pc/notices`、`/m/notices`）；工作台新增「我的待办」概览卡；规则见 `GET /api/workbench/rules` |
+| 4 | 移动底部 tab：首页/课表/待办/消息/我的；续费入口按文档调整，不丢功能 | 完成（有取舍） | `MobileLayout.vue` 四个员工角色统一为 首页/课表/待办/消息/我的；教务角色（BOSS/TEACHER/PLATFORM_ADMIN）用「课表」，SALES 用「线索」、FINANCE 用「报表」占第二位（课表对这两个角色无权限，保留各自主入口避免 403）；试听/企微/点评/反馈/月结/平台管理全部保留在「我的」；续费从 tab 移入「待办」顶部入口卡 + 「我的 · 续费方案」 |
+| 5 | 统一计数：`/api/workbench/summary`，待办 badge、工作台卡、审批 Tab、消息未读同源 | 完成 | `WorkbenchSummaryService` + `WorkbenchController`；5 秒缓存，完成待办 / 新建待办 / 标记已读 / 审批主动失效；`PcLayout` 顶栏、`Dashboard` 概览卡、`Todos` 指标与 Tab、`MessageCenter` 未读、`MobileLayout` 底栏、`MobileController` badges 全部改读同一份 |
+| 6 | 统一 target.path，从待办「去处理」落到对应页面或抽屉；退费落到字段完整的退费抽屉一次审批成功 | 完成 | `TodoTargetService` 统一映射；退费 → `/pc/orders?tab=refund&refundId=…`，`Orders.vue` 支持该参数直接打开退费审批抽屉（金额/扣回课时/退款方式/流水号/备注/原因齐全）；请假 → 请假审批页，异动 → 学员异动页，合同 → 订单页，对账 → 支付对账等 |
+| 7 | 菜单、路由、权限同步；PC 菜单移除审批中心 | 完成 | 侧栏移除审批中心（原顶栏入口一并换为「待办 / 消息」），新增「消息」「待办」；`PermissionService.MENU_CATALOG` 去掉 `/pc/approvals`、补 `/pc/todos` 与 `/pc/message-center`；`/pc/message-center` roles 扩到全部员工（我的通知），管理视图页内再收窄 |
+| 8 | 验收：合同作废 5 秒内待办关闭且 badge 减 1；同一合同待签四处一致；顾问只看自己触发的发送记录；全站无「提醒中心」 | 完成，证据见 4.2 | 待办关闭走原有 `closePendingByRef`，badge 读 summary（5 秒缓存 + 审批写操作失效）；发送记录按触发人过滤；构建产物无「提醒中心」 |
+| 9 | 分阶段：0 止血、1 入口合并、2 移动 tab；第 3 步规则可配只留接口与文档 | 完成 | 阶段 0/1/2 全部落地；阶段 3 只提供 `GET /api/workbench/rules` 只读协议 + `docs/待办与消息规则配置.md`，不做配置 UI |
+
+### 4.2 验收记录（本地 H2 + 接口实测）
+
+1. **审批 Tab 计数 = 待办 APPROVAL 数 = summary**：提交一条请假后
+   - `/api/workbench/summary` → `{total:4, byCategory:{APPROVAL:1,TEACHING:2,FINANCE:1,CONTRACT:0}}`
+   - `/api/todos?status=PENDING&category=APPROVAL` → 1 条 `LEAVE_APPROVAL`，`target.path=/pc/leave`
+   - 通过后 5 秒内：`APPROVAL` 归 0，待办变 `DONE`（同一次汇总读取时同步关闭）
+2. **退费一次审批成功**：待办 `target.path=/pc/orders?tab=refund&refundId=2`；以退款方式 + 流水号 + 原因调用审批 → `200`，订单课时扣回、待办 5 秒内关闭
+3. **顾问发送记录数据范围**：`sales` 账号 `/api/msg/logs` → `200 {items:[],total:0}`（只返回本人触发），`admin` 同接口 `total:4`（全机构，含系统触发 `senderId=null`）
+4. **旧深链重定向**：直接打开 `/pc/approvals` → 落在 `/pc/todos?tab=approval`（截图 1）
+5. **全站无「提醒中心」**：`grep -r "提醒中心" frontend/dist` 无匹配；页面/菜单改称「上课提醒」
+6. **移动端**：底栏 首页/课表/待办/消息/我的，待办页顶部保留「续费方案」入口（截图 4）
+7. **工作台概览卡**：新增「我的待办」四分类计数 + 待处理/逾期 + 消息未读，全部来自 summary
+
+> 说明：合同待签待办的关闭逻辑在上一提交（`32de32a`，D-05）已修复并实测；本次未再构造商城支付链路，合同类计数通过同一 summary / 待办同步链路验证（合同类 Tab 与 badge 同源）。
+
+### 4.3 关键截图
+
+- 待办 · 审批 Tab（四分类 Tab + 计数同源）：`docs/ia-evidence/pc-todos-approval.png`
+- 消息（我的通知 / 发送记录 / 渠道 / 模板）：`docs/ia-evidence/pc-message-center.png`
+- 工作台「我的待办」概览卡：`docs/ia-evidence/pc-dashboard-card.png`
+- 移动端底部 tab 与续费入口：`docs/ia-evidence/m-todos.png`
+
+### 4.4 与文档不一致或需确认的点
+
+1. **移动第二位 tab**：文档写「首页/课表/待办/消息/我的」，但课表只对 BOSS/TEACHER/PLATFORM_ADMIN 开放；为不让销售/财务点进 403，销售保留「线索」、财务保留「报表」。如需严格统一，需要先给这两个角色开课表权限。
+2. **审批待办的同步方式**：没有新建审批表，改为读取待办时把 PENDING 的请假/退费/异动同步成待办（2 秒节流、按业务主键判重、审批后自动关闭），历史 PENDING 自动进 Tab；代价是首次打开待办有一次同步写库。
+3. **发送记录可见性**：UI 对非管理员隐藏该视图；接口不返回 403，而是只返回本人触发的记录（兼顾验收「顾问只看自己触发的发送记录」与深链不报错）。
+4. **缓存时长**：文档写 30 秒，这里取 5 秒（+ 写操作失效），以满足「合同作废 5 秒内 badge 减 1」的验收口径。
+5. **上课提醒页保留**：提醒不建「中心」，但「按课表生成上课提醒 → 一键发送」是既有教务能力，保留页面并把文案改为「上课提醒」。
+6. **招生类待办**（转人工 / 沉睡唤醒 / 试听未到 / 质检）文档未列入四 Tab，暂归「教务」；若需要第五个「招生」Tab，需再评审。
+
+### 4.5 回滚
+
+- 代码回滚：`git revert 1c76792`（`msg_send_log.sender_id` 为新增可空列，回滚代码后不影响旧逻辑；如需清列手工执行 `ALTER TABLE msg_send_log DROP COLUMN sender_id`）。
+- 路由回滚：`/pc/approvals` 恢复为组件路由即可，`/api/approvals` 接口本次未删除。
+- 数据回滚：本次只新增待办（`LEAVE_APPROVAL` / `REFUND_APPROVAL` / `STUDENT_CHANGE_APPROVAL`），可按 type 批量删除。
+
+---
+
+## 五、风险与后续
 
 1. LOG 模式现在只记录不拦截，灰度期动作日志会快速累积（`sys_action_log`），建议观察 1 周后切 `DENY` 并清理历史日志。
 2. 报表查看/导出仍沿用旧角色基线（见 D-01 清单），未接入 LOG 灰度。
