@@ -367,8 +367,10 @@ public class GiftRevokeService {
         item.put("lessonsBefore", row.getLessonsBefore());
         item.put("lessonsAfter", row.getLessonsAfter());
         item.put("appliedBy", row.getAppliedBy());
+        item.put("appliedByName", userName(row.getAppliedBy()));
         item.put("appliedAt", row.getAppliedAt());
         item.put("reviewedBy", row.getReviewedBy());
+        item.put("reviewedByName", userName(row.getReviewedBy()));
         item.put("reviewedAt", row.getReviewedAt());
         item.put("reviewRemark", row.getReviewRemark());
         return item;
@@ -377,6 +379,14 @@ public class GiftRevokeService {
     private String studentName(Long studentId) {
         Student student = studentMapper.selectById(studentId);
         return student == null ? "" : student.getName();
+    }
+
+    private String userName(Long userId) {
+        if (userId == null || userId <= 0) {
+            return "系统";
+        }
+        SysUser user = userMapper.selectById(userId);
+        return user == null || user.getName() == null ? "未知用户" : user.getName();
     }
 
     private static int nzInt(Integer value) {

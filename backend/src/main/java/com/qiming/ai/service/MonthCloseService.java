@@ -10,12 +10,14 @@ import com.qiming.ai.entity.EduMonthCloseLog;
 import com.qiming.ai.entity.EduOrder;
 import com.qiming.ai.entity.EduRefund;
 import com.qiming.ai.entity.EduTeacherPayroll;
+import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.EduContractMapper;
 import com.qiming.ai.mapper.EduMonthCloseLogMapper;
 import com.qiming.ai.mapper.EduMonthCloseMapper;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.mapper.EduRefundMapper;
 import com.qiming.ai.mapper.EduTeacherPayrollMapper;
+import com.qiming.ai.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -50,6 +52,15 @@ public class MonthCloseService {
     private final EduRefundMapper refundMapper;
     private final EduTeacherPayrollMapper payrollMapper;
     private final EduContractMapper contractMapper;
+    private final SysUserMapper userMapper;
+
+    private String userName(Long userId) {
+        if (userId == null || userId <= 0) {
+            return "系统";
+        }
+        SysUser user = userMapper.selectById(userId);
+        return user == null || user.getName() == null ? "未知用户" : user.getName();
+    }
 
     public record RefundAttribution(String entryMonth, String sourceMonth, boolean adjustment) {
     }
@@ -220,6 +231,8 @@ public class MonthCloseService {
             item.put("month", row.getMonth());
             item.put("action", row.getAction());
             item.put("operatorId", row.getOperatorId());
+            // 日志给姓名，前端不再暴露用户 ID
+            item.put("operatorName", userName(row.getOperatorId()));
             item.put("reason", row.getReason());
             item.put("snapshotJson", row.getSnapshotJson());
             item.put("createdAt", row.getCreatedAt());

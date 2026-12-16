@@ -8,7 +8,7 @@
       <div class="page-actions">
         <input v-model="month" type="month" class="input" style="width: 150px" />
         <button class="btn btn-sm" :disabled="loading" @click="runPrecheck">预检</button>
-        <button v-if="canLock" v-action="'monthClose.lock'" class="btn btn-sm btn-primary" :disabled="loading" @click="openLock">
+        <button v-if="canLock && !monthLocked" v-action="'monthClose.lock'" class="btn btn-sm btn-primary" :disabled="loading" @click="openLock">
           锁定该月
         </button>
       </div>
@@ -107,7 +107,7 @@
                     placeholder="如：11 月账已核对完毕"></textarea>
         </div>
         <div class="row">
-          <span class="small muted">锁定不可逆，如需重算须先解锁（会要求填写不少于 10 个字的原因）</span>
+          <span class="small muted">锁定后报表读快照，如需重算可先解锁（需填写不少于 10 个字的原因）</span>
           <span class="spacer"></span>
           <button class="btn" @click="lockOpen = false">取消</button>
           <button class="btn btn-primary" :disabled="loading || (forceRequired && !lockForm.reason)"
@@ -143,12 +143,13 @@
             </span>
             <span class="small muted">{{ (log.createdAt || '').replace('T', ' ').slice(0, 16) }}</span>
             <span class="spacer"></span>
-            <span class="small muted">操作人 {{ log.operatorId }}</span>
+            <span class="small muted">操作人 {{ log.operatorName || log.operatorId }}</span>
           </div>
           <div class="small" style="margin-top: 4px">{{ log.reason || '—' }}</div>
-          <div v-if="log.snapshotJson" class="small muted mono" style="margin-top: 4px; word-break: break-all">
-            {{ log.snapshotJson }}
-          </div>
+          <details v-if="log.snapshotJson" class="small muted" style="margin-top: 4px">
+            <summary style="cursor: pointer">快照明细（点击展开）</summary>
+            <pre class="mono" style="white-space: pre-wrap; word-break: break-all; margin: 6px 0 0">{{ prettyJson(log.snapshotJson) }}</pre>
+          </details>
         </div>
       </div>
       <div v-else class="empty">该月还没有操作日志</div>
@@ -198,6 +199,15 @@ const notify = (text) => {
 const money = (value) => Number(value || 0).toFixed(2)
 const forceRequired = computed(() => (precheck.value?.warnings || [])
   .some((w) => w.level === 'WARN' || w.level === 'BLOCK'))
+// 当前月份已锁定时不再显示「锁定该月」，避免重复锁定入口
+const monthLocked = computed(() => precheck.value?.month === month.value && precheck.value?.status === 'LOCKED')
+const prettyJson = (value) => {
+  try {
+    return JSON.stringify(typeof value === 'string' ? JSON.parse(value) : value, null, 2)
+  } catch (e) {
+    return value
+  }
+}
 
 const loadList = async () => {
   try {

@@ -297,6 +297,12 @@
           <span>余位 <b>{{ session.remaining }}</b></span>
           <span>价格 <b>￥{{ money(session.price) }}</b></span>
         </div>
+        <div class="seat-legend">
+          <span><i class="dot free"></i>可选</span>
+          <span><i class="dot locked"></i>锁定中</span>
+          <span><i class="dot sold"></i>已售</span>
+          <span><i class="dot disabled"></i>不可用（停用）</span>
+        </div>
         <div class="seat-grid">
           <button v-for="seat in session.seats || []" :key="seat.seatNo" class="seat"
                   :class="{ on: (selectedSeats[session.id] || []).includes(seat.seatNo),
@@ -773,7 +779,16 @@ onMounted(load)
 .seat-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 5px; }
 .seat { font-size: 10.5px; padding: 5px 0; border-radius: 6px; border: 1px solid #9CC3A6; background: #EAF4EC; color: var(--pine-deep); cursor: pointer; }
 .seat.on { background: var(--pine); border-color: var(--pine); color: #F7EDDD; }
-.seat.sold, .seat.locked, .seat.disabled { background: #EFEBE2; border-color: #DCD6C9; color: #A39C8C; cursor: not-allowed; }
+.seat.sold { background: #E7E3DA; border-color: #C6BFB1; color: #8C8474; cursor: not-allowed; }
+.seat.locked { background: #F6E7C8; border-color: #D9B271; color: #9A7326; cursor: not-allowed; }
+.seat.disabled { background: #F3DCD7; border-color: #D9A79B; color: #A85A4A; text-decoration: line-through; cursor: not-allowed; }
+.seat-legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 10px; color: var(--ink-3); margin: 8px 0 6px; }
+.seat-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.seat-legend .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; border: 1px solid #D6CBB5; }
+.seat-legend .dot.free { background: #EAF4EC; border-color: #9CC3A6; }
+.seat-legend .dot.locked { background: #F6E7C8; border-color: #D9B271; }
+.seat-legend .dot.sold { background: #E7E3DA; border-color: #C6BFB1; }
+.seat-legend .dot.disabled { background: #F3DCD7; border-color: #D9A79B; }
 .tag { font-size: 10.5px; border-radius: 999px; padding: 2px 8px; background: #E4EFE6; color: var(--pine); }
 .tag.off { background: #F3DCD7; color: #A0442F; }
 .tag.ok { background: #DCEFE2; color: #1F6B45; }

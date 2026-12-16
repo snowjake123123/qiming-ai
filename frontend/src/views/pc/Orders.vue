@@ -821,9 +821,9 @@
             <span v-if="pendingRevoke" class="tag tag-amber">审批中</span>
             <button v-if="canRevokeGift && detailOrder.status === 'PAID' && !pendingRevoke"
                     class="btn btn-sm" v-action="'gift.revoke'" :disabled="saving" @click="openGiftRevoke">撤销赠课</button>
-            <button v-if="canCreateOrder && detailOrder.status === 'PAID'" class="btn btn-sm"
-                    :disabled="saving" @click="backfillGift">补发课时</button>
-            <span v-else-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
+            <button v-if="canCreateOrder && detailOrder.status === 'PAID' && !pendingRevoke"
+                    class="btn btn-sm" :disabled="saving" @click="backfillGift">补发课时</button>
+            <span v-if="pendingRevoke" class="small muted">已有待审批撤销单，暂不能重复发起</span>
           </div>
           <div v-if="orderRevokes.length" style="margin-top: 8px">
             <div v-for="r in orderRevokes" :key="r.id" class="row" style="padding: 4px 0">
@@ -832,7 +832,7 @@
                 <div class="small muted">
                   {{ (r.appliedAt || '').replace('T', ' ').slice(0, 16) }} 发起 · {{ r.reason }}
                   <template v-if="r.reviewedAt">
-                    · 审批 {{ (r.reviewedAt || '').replace('T', ' ').slice(0, 16) }}（{{ r.reviewedBy }}）
+                    · 审批 {{ (r.reviewedAt || '').replace('T', ' ').slice(0, 16) }}（{{ r.reviewedByName || r.reviewedBy }}）
                   </template>
                 </div>
               </div>
