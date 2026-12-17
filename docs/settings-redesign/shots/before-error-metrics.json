@@ -1,0 +1,24 @@
+{
+  "paymentClear": {
+    "inputAfterSave": "1608888888",
+    "inline": "",
+    "toast": "支付配置已保存",
+    "inputBeforeSave": ""
+  },
+  "contractUnknown": {
+    "inline": "未识别占位符：{{班主任}}；请改用上方清单中的变量后再保存（保存按钮已禁用）。",
+    "saveDisabled": true
+  },
+  "contractTooLong": {
+    "inline": "合同模板内容过长，请控制在 4000 个字符以内",
+    "toast": "合同模板内容过长，请控制在 4000 个字符以内"
+  },
+  "navPoints": {
+    "scrollY": 1099,
+    "active": "积分与投屏",
+    "cardsInView": [
+      "学员积分与礼品",
+      "在线支付"
+    ]
+  }
+}

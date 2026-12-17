@@ -1,0 +1,100 @@
+{
+  "viewport": {
+    "w": 1440,
+    "h": 900
+  },
+  "docHeight": 6531,
+  "mainHeight": 6306.90625,
+  "cardCount": 15,
+  "cardTitles": [
+    "外观",
+    "线索公海规则",
+    "转介绍奖励规则",
+    "数据大屏投屏",
+    "学员积分与礼品",
+    "在线支付",
+    "微信支付 APIv3（校区级多商户 · JSAPI / H5 / Native ",
+    "合同模板",
+    "沉睡客户与自动唤醒",
+    "考勤规则",
+    "角色与权限",
+    "操作权限（动作级）",
+    "语音识别（豆包）",
+    "其他设置入口",
+    "数据修复 · 历史赠课补发"
+  ],
+  "anchorIds": [
+    "set-appearance",
+    "set-lead",
+    "(无锚点)",
+    "(无锚点)",
+    "set-points",
+    "set-pay",
+    "(无锚点)",
+    "(无锚点)",
+    "set-attendance",
+    "(无锚点)",
+    "set-perm",
+    "(无锚点)",
+    "set-other",
+    "(无锚点)",
+    "set-repair"
+  ],
+  "navItems": [
+    "外观与主题",
+    "线索与转介绍",
+    "积分与投屏",
+    "唤醒与考勤",
+    "在线支付与合同",
+    "角色与权限",
+    "语音与其他入口",
+    "数据修复"
+  ],
+  "buttonsTotal": 51,
+  "saveButtons": [
+    "保存设置",
+    "保存积分规则",
+    "保存支付配置",
+    "保存 APIv3 配置",
+    "保存合同模板",
+    "保存角色权限",
+    "保存动作权限"
+  ],
+  "primaryButtons": [
+    "保存设置",
+    "复制投屏链接",
+    "保存积分规则",
+    "保存支付配置",
+    "保存 APIv3 配置",
+    "保存合同模板",
+    "保存角色权限",
+    "保存动作权限",
+    "执行补发"
+  ],
+  "inputs": 54,
+  "numberInputs": 11,
+  "toasts": 0,
+  "stickyHead": "static",
+  "navSticky": "sticky",
+  "payError": {
+    "inline": "",
+    "toast": "支付配置已保存"
+  },
+  "navAfterAttendance": {
+    "active": "唤醒与考勤",
+    "cardsInView": [
+      "沉睡客户与自动唤醒",
+      "考勤规则"
+    ]
+  },
+  "clampResult": {
+    "inputValue": "200",
+    "toast": "设置已保存",
+    "inlineErrors": 0
+  },
+  "dirtyMarkers": {
+    "dirtyClass": 0,
+    "beforeUnloadRegistered": false,
+    "saveBarCount": 0
+  }
+}
