@@ -1381,7 +1381,9 @@ onBeforeUnmount(() => {
 .analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }
 .memory-card { border-bottom: 1px solid var(--line); background: linear-gradient(135deg, #EDF5F0, #FBF8ED); padding: 9px 14px; display: flex; flex-direction: column; gap: 4px; }
 .memory-head { flex-wrap: nowrap; }
-.memory-card.collapsed { max-height: 48px; overflow: hidden; padding-top: 7px; padding-bottom: 7px; }
+/* 折叠态固定 45px（一行按钮高度）：全局 .empty 的 48px 上下留白带 !important，这里覆盖掉，
+   否则无记忆的会话折叠后仍会被撑到 97px */
+.memory-card.collapsed { height: 45px; max-height: 45px; min-height: 0; padding: 0 14px !important; overflow: hidden; align-items: center; }
 .memory-card.collapsed .tag-plain { display: none; }
 .memory-card.empty { opacity: .9; }
 .memory-card p { margin: 0; color: var(--ink-2); line-height: 1.65; }
@@ -1536,14 +1538,22 @@ onBeforeUnmount(() => {
   .wecom-page .page-sub { display: none; }
   .wecom-page .page-head, .wecom-page .module-tabs { flex: none; }
   /* 550 消息区 + 会话头/记忆卡/输入区，低于这个高度就让页面滚动而不是压缩消息区 */
-  .wecom-page .chat-shell { flex: 1 0 auto; min-height: 754px; height: auto; }
+  .wecom-page .chat-shell { flex: 1 0 auto; min-height: 711px; height: auto; }
   .wecom-page .conv-panel, .wecom-page .chat-panel { height: auto; min-height: 0; }
   .wecom-page .chat-head { padding: 6px 14px; }
   .wecom-page .messages { min-height: 550px; }
   .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
-  .wecom-page .memory-card.collapsed { max-height: 48px; overflow: hidden; padding-top: 7px; padding-bottom: 7px; }
+  .wecom-page .memory-card.collapsed { max-height: 45px; }
   .wecom-page .composer { padding: 4px 12px; }
   .wecom-page .setup { flex: 1; min-height: 0; overflow-y: auto; }
+}
+/* 矮屏（含最常见的 1440×900）：所有角色统一收口固定开销，
+   页头只留操作条、模块页签压成一行小标签，把高度让给消息区 */
+@media (min-width: 561px) and (max-height: 920px) {
+  .wecom-page .page-head { margin-bottom: 2px; }
+  .wecom-page .page-head > div:first-child { display: none; }
+  .wecom-page :deep(.module-tabs) { margin-bottom: 4px !important; padding: 2px !important; }
+  .wecom-page :deep(.module-tab) { padding: 2px 10px !important; font-size: 12px !important; }
 }
 </style>
 
