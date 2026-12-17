@@ -12,6 +12,11 @@
       </div>
     </div>
 
+    <div v-if="saveNotice" class="save-notice" :class="{ 'is-warn': serverWarnings.length }" role="status">
+      <span>{{ saveNotice }}</span>
+      <button class="save-notice-close" type="button" aria-label="关闭提示" @click="clearSaveNotice">×</button>
+    </div>
+
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="设置分区">
         <div class="nav-group-label">外观</div>
@@ -63,14 +68,22 @@
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>每日认领上限（条 / 人 / 天）</label>
-          <input v-model.number="form.claimDailyLimit" type="number" min="1" max="200" class="input" />
-          <div class="small muted" style="margin-top: 4px">销售每天从公海认领的线索数量上限，超出后需校长分配</div>
+          <input v-model.number="form.claimDailyLimit" type="number" min="1" max="200" class="input"
+                 :class="{ 'input-invalid': settingsErrors.claimDailyLimit }"
+                 @blur="validateSettingsField('claimDailyLimit')" />
+          <div v-if="settingsErrors.claimDailyLimit" class="field-error">{{ settingsErrors.claimDailyLimit }}</div>
+          <div v-if="serverWarningText('claimDailyLimit')" class="field-warning">{{ serverWarningText('claimDailyLimit') }}</div>
+          <div class="small muted" style="margin-top: 4px">销售每天从公海认领的线索数量上限（1–200），超出后需校长分配</div>
         </div>
         <div class="field">
           <label>释放后冷却天数（天）</label>
-          <input v-model.number="form.releaseCooldownDays" type="number" min="0" max="3650" class="input" />
+          <input v-model.number="form.releaseCooldownDays" type="number" min="0" max="3650" class="input"
+                 :class="{ 'input-invalid': settingsErrors.releaseCooldownDays }"
+                 @blur="validateSettingsField('releaseCooldownDays')" />
+          <div v-if="settingsErrors.releaseCooldownDays" class="field-error">{{ settingsErrors.releaseCooldownDays }}</div>
+          <div v-if="serverWarningText('releaseCooldownDays')" class="field-warning">{{ serverWarningText('releaseCooldownDays') }}</div>
           <div class="small muted" style="margin-top: 4px">
-            同一顾问释放过的客户，多少天内不能再次认领；填 0 表示释放后永久不能再认领
+            同一顾问释放过的客户，多少天内不能再次认领（0–3650）；填 0 表示释放后永久不能再认领
           </div>
         </div>
       </div>
@@ -103,13 +116,21 @@
       <div class="field-row" style="margin-top: 14px">
         <div class="field">
           <label>默认奖励课时（课时）</label>
-          <input v-model.number="form.referralRewardHours" type="number" min="1" max="120" class="input" />
-          <div class="small muted" style="margin-top: 4px">朋友报名后给推荐学员账户加多少课时</div>
+          <input v-model.number="form.referralRewardHours" type="number" min="1" max="120" class="input"
+                 :class="{ 'input-invalid': settingsErrors.referralRewardHours }"
+                 @blur="validateSettingsField('referralRewardHours')" />
+          <div v-if="settingsErrors.referralRewardHours" class="field-error">{{ settingsErrors.referralRewardHours }}</div>
+          <div v-if="serverWarningText('referralRewardHours')" class="field-warning">{{ serverWarningText('referralRewardHours') }}</div>
+          <div class="small muted" style="margin-top: 4px">朋友报名后给推荐学员账户加多少课时（1–120）</div>
         </div>
         <div class="field">
           <label>默认礼金金额（元）</label>
-          <input v-model.number="form.referralRewardAmount" type="number" min="0" class="input" />
-          <div class="small muted" style="margin-top: 4px">选择现金红包时默认发放的金额</div>
+          <input v-model.number="form.referralRewardAmount" type="number" min="0" class="input"
+                 :class="{ 'input-invalid': settingsErrors.referralRewardAmount }"
+                 @blur="validateSettingsField('referralRewardAmount')" />
+          <div v-if="settingsErrors.referralRewardAmount" class="field-error">{{ settingsErrors.referralRewardAmount }}</div>
+          <div v-if="serverWarningText('referralRewardAmount')" class="field-warning">{{ serverWarningText('referralRewardAmount') }}</div>
+          <div class="small muted" style="margin-top: 4px">选择现金红包时默认发放的金额，不能小于 0</div>
         </div>
       </div>
     </div>
@@ -300,7 +321,8 @@
         <div>
           <div class="card-title">在线支付</div>
           <div class="small muted" style="margin-top: 4px">
-            配置微信 Native / H5、支付宝当面付 / 手机网站支付；密钥只显示是否已保存，留空表示不修改。
+            配置微信 Native / H5、支付宝当面付 / 手机网站支付。AppID / 商户号 / 回调地址留空保存即清除（启用渠道时必填）；
+            密钥留空表示不修改，勾选「清除」才会删除已保存的密钥。
           </div>
         </div>
         <span class="spacer"></span>
@@ -328,29 +350,52 @@
           <div class="field-row" style="margin-top: 12px">
             <div class="field">
               <label>微信 AppID</label>
-              <input v-model.trim="paymentForm.wechat.appId" class="input" placeholder="公众号 / 开放平台 AppID" />
+              <input v-model.trim="paymentForm.wechat.appId" class="input"
+                     :class="{ 'input-invalid': paymentErrors.wechatAppId }"
+                     @blur="validatePaymentField('wechatAppId')"
+                     placeholder="公众号 / 开放平台 AppID" />
+              <div v-if="paymentErrors.wechatAppId" class="field-error">{{ paymentErrors.wechatAppId }}</div>
+              <div v-else class="small muted">可留空（保存即清除）；启用微信支付时必须填写</div>
             </div>
             <div class="field">
               <label>微信商户号（mchId）</label>
-              <input v-model.trim="paymentForm.wechat.mchId" class="input" placeholder="如 1600000000" />
+              <input v-model.trim="paymentForm.wechat.mchId" class="input"
+                     :class="{ 'input-invalid': paymentErrors.wechatMchId }"
+                     @blur="validatePaymentField('wechatMchId')"
+                     placeholder="如 1600000000" />
+              <div v-if="paymentErrors.wechatMchId" class="field-error">{{ paymentErrors.wechatMchId }}</div>
+              <div v-else class="small muted">可留空（保存即清除）；启用时必须填写，6–32 位数字</div>
             </div>
           </div>
           <div class="field" style="margin-top: 10px">
             <label>API 密钥（v2）</label>
             <input v-model="paymentForm.wechat.apiKey" type="password" class="input secret-input"
+                   :class="{ 'input-invalid': paymentErrors.wechatApiKey }"
                    autocomplete="new-password" spellcheck="false"
-                   :placeholder="paymentForm.wechat.apiKeyFilled ? '已配置，留空保持不变' : '请输入微信支付 API 密钥'" />
+                   :placeholder="paymentForm.wechat.apiKeyFilled ? '已配置，留空不修改' : '请输入微信支付 API 密钥'" />
+            <div v-if="paymentErrors.wechatApiKey" class="field-error">{{ paymentErrors.wechatApiKey }}</div>
             <div class="small muted">
-              {{ paymentForm.wechat.apiKeyFilled ? '服务端已保存 API 密钥；如需更换，输入新值后保存。' : '尚未保存 API 密钥。' }}
+              {{ paymentForm.wechat.apiKeyFilled ? '服务端已保存 API 密钥；留空不修改，输入新值则覆盖。' : '尚未保存 API 密钥。' }}
+            </div>
+            <label v-if="paymentForm.wechat.apiKeyFilled" class="clear-flag">
+              <input v-model="paymentForm.wechat.clearApiKey" type="checkbox" />
+              清除已保存的 API 密钥（保存后需重新填写才能收款）
+            </label>
+          </div>
+          <div class="field" style="margin-top: 10px">
+            <label>自定义回调地址（可选）</label>
+            <input v-model.trim="paymentForm.wechat.notifyUrl" class="input mono"
+                   :class="{ 'input-invalid': paymentErrors.wechatNotifyUrl }"
+                   @blur="validatePaymentField('wechatNotifyUrl')"
+                   placeholder="留空使用内置默认地址" />
+            <div v-if="paymentErrors.wechatNotifyUrl" class="field-error">{{ paymentErrors.wechatNotifyUrl }}</div>
+            <div class="small muted">
+              留空保存即清除自定义回调，改用内置地址；需为 http(s) 开头的公网地址，生产环境请使用 HTTPS。
             </div>
           </div>
           <div class="callback-box">
             <div class="small"><b>回调路径：</b><span class="mono">/api/payments/notify/WECHAT</span></div>
             <div class="callback-url">{{ callbackUrl('wechat') }}</div>
-            <div class="small muted">
-              {{ paymentForm.wechat.notifyUrl ? '当前使用已保存的自定义回调地址。' : '未自定义时由服务端使用内置默认地址；以上为按当前访问域名拼接的完整地址，供配置渠道后台时核对。' }}
-              回调必须是公网可访问的 HTTPS 地址。
-            </div>
           </div>
         </section>
 
@@ -365,33 +410,55 @@
           </button>
           <div class="field" style="margin-top: 12px">
             <label>支付宝应用 AppID</label>
-            <input v-model.trim="paymentForm.alipay.appId" class="input" placeholder="如 2021000000000000" />
+            <input v-model.trim="paymentForm.alipay.appId" class="input"
+                   :class="{ 'input-invalid': paymentErrors.alipayAppId }"
+                   @blur="validatePaymentField('alipayAppId')"
+                   placeholder="如 2021000000000000" />
+            <div v-if="paymentErrors.alipayAppId" class="field-error">{{ paymentErrors.alipayAppId }}</div>
+            <div v-else class="small muted">可留空（保存即清除）；启用支付宝时必须填写</div>
           </div>
           <div class="field" style="margin-top: 10px">
             <label>应用私钥</label>
             <textarea v-model="paymentForm.alipay.privateKey" rows="2" class="textarea secret-input"
+                      :class="{ 'input-invalid': paymentErrors.alipayPrivateKey }"
                       autocomplete="new-password" spellcheck="false"
-                      :placeholder="paymentForm.alipay.privateKeyFilled ? '已配置，留空保持不变' : '请输入应用私钥（RSA2）'"></textarea>
+                      :placeholder="paymentForm.alipay.privateKeyFilled ? '已配置，留空不修改' : '请输入应用私钥（RSA2）'"></textarea>
+            <div v-if="paymentErrors.alipayPrivateKey" class="field-error">{{ paymentErrors.alipayPrivateKey }}</div>
             <div class="small muted">
-              {{ paymentForm.alipay.privateKeyFilled ? '服务端已保存应用私钥；留空不会覆盖。' : '尚未保存应用私钥。' }}
+              {{ paymentForm.alipay.privateKeyFilled ? '服务端已保存应用私钥；留空不修改。' : '尚未保存应用私钥。' }}
             </div>
+            <label v-if="paymentForm.alipay.privateKeyFilled" class="clear-flag">
+              <input v-model="paymentForm.alipay.clearPrivateKey" type="checkbox" />
+              清除已保存的应用私钥（保存后需重新填写才能收款）
+            </label>
           </div>
           <div class="field" style="margin-top: 10px">
             <label>支付宝公钥</label>
             <textarea v-model="paymentForm.alipay.publicKey" rows="2" class="textarea secret-input"
                       autocomplete="new-password" spellcheck="false"
-                      :placeholder="paymentForm.alipay.publicKeyFilled ? '已配置，留空保持不变' : '请输入支付宝公钥（用于回调验签）'"></textarea>
+                      :placeholder="paymentForm.alipay.publicKeyFilled ? '已配置，留空不修改' : '请输入支付宝公钥（用于回调验签）'"></textarea>
             <div class="small muted">
-              {{ paymentForm.alipay.publicKeyFilled ? '服务端已保存支付宝公钥；留空不会覆盖。' : '未配置支付宝公钥时，支付回调无法验签入账。' }}
+              {{ paymentForm.alipay.publicKeyFilled ? '服务端已保存支付宝公钥；留空不修改。' : '未配置支付宝公钥时，支付回调无法验签入账。' }}
+            </div>
+            <label v-if="paymentForm.alipay.publicKeyFilled" class="clear-flag">
+              <input v-model="paymentForm.alipay.clearPublicKey" type="checkbox" />
+              清除已保存的支付宝公钥
+            </label>
+          </div>
+          <div class="field" style="margin-top: 10px">
+            <label>自定义回调地址（可选）</label>
+            <input v-model.trim="paymentForm.alipay.notifyUrl" class="input mono"
+                   :class="{ 'input-invalid': paymentErrors.alipayNotifyUrl }"
+                   @blur="validatePaymentField('alipayNotifyUrl')"
+                   placeholder="留空使用内置默认地址" />
+            <div v-if="paymentErrors.alipayNotifyUrl" class="field-error">{{ paymentErrors.alipayNotifyUrl }}</div>
+            <div class="small muted">
+              留空保存即清除自定义回调，改用内置地址；需为 http(s) 开头的公网地址，生产环境请使用 HTTPS。
             </div>
           </div>
           <div class="callback-box">
             <div class="small"><b>回调路径：</b><span class="mono">/api/payments/notify/ALIPAY</span></div>
             <div class="callback-url">{{ callbackUrl('alipay') }}</div>
-            <div class="small muted">
-              {{ paymentForm.alipay.notifyUrl ? '当前使用已保存的自定义回调地址。' : '未自定义时由服务端使用内置默认地址；以上为按当前访问域名拼接的完整地址，供配置渠道后台时核对。' }}
-              回调必须是公网可访问的 HTTPS 地址。
-            </div>
           </div>
         </section>
       </div>
@@ -591,20 +658,32 @@
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>未跟进且未成交（天）</label>
-          <input v-model.number="form.dormantInactiveDays" type="number" min="1" max="365" class="input" />
-          <div class="small muted" style="margin-top: 4px">超过这个天数没有跟进记录且尚未成交，判定为沉睡客户</div>
+          <input v-model.number="form.dormantInactiveDays" type="number" min="1" max="365" class="input"
+                 :class="{ 'input-invalid': settingsErrors.dormantInactiveDays }"
+                 @blur="validateSettingsField('dormantInactiveDays')" />
+          <div v-if="settingsErrors.dormantInactiveDays" class="field-error">{{ settingsErrors.dormantInactiveDays }}</div>
+          <div v-if="serverWarningText('dormantInactiveDays')" class="field-warning">{{ serverWarningText('dormantInactiveDays') }}</div>
+          <div class="small muted" style="margin-top: 4px">超过这个天数没有跟进记录且尚未成交，判定为沉睡客户（1–365）</div>
         </div>
         <div class="field">
           <label>试听未转化（天）</label>
-          <input v-model.number="form.dormantTrialDays" type="number" min="1" max="365" class="input" />
-          <div class="small muted" style="margin-top: 4px">试听结束后超过这个天数还没报名，判定为沉睡客户</div>
+          <input v-model.number="form.dormantTrialDays" type="number" min="1" max="365" class="input"
+                 :class="{ 'input-invalid': settingsErrors.dormantTrialDays }"
+                 @blur="validateSettingsField('dormantTrialDays')" />
+          <div v-if="settingsErrors.dormantTrialDays" class="field-error">{{ settingsErrors.dormantTrialDays }}</div>
+          <div v-if="serverWarningText('dormantTrialDays')" class="field-warning">{{ serverWarningText('dormantTrialDays') }}</div>
+          <div class="small muted" style="margin-top: 4px">试听结束后超过这个天数还没报名，判定为沉睡客户（1–365）</div>
         </div>
       </div>
       <div class="field" style="margin-top: 12px">
         <label>沉睡超期自动回收公海（天）</label>
-        <input v-model.number="form.dormantRecycleDays" type="number" min="0" max="3650" class="input" />
+        <input v-model.number="form.dormantRecycleDays" type="number" min="0" max="3650" class="input"
+               :class="{ 'input-invalid': settingsErrors.dormantRecycleDays }"
+               @blur="validateSettingsField('dormantRecycleDays')" />
+        <div v-if="settingsErrors.dormantRecycleDays" class="field-error">{{ settingsErrors.dormantRecycleDays }}</div>
+        <div v-if="serverWarningText('dormantRecycleDays')" class="field-warning">{{ serverWarningText('dormantRecycleDays') }}</div>
         <div class="small muted" style="margin-top: 4px">
-          填 0 表示只提醒不回收；填 30 表示沉睡 30 天仍无跟进，自动放回公海供其他顾问认领
+          填 0–3650；填 0 表示只提醒不回收，填 30 表示沉睡 30 天仍无跟进，自动放回公海供其他顾问认领
         </div>
       </div>
       <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
@@ -647,12 +726,20 @@
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>迟到容差（分钟）</label>
-          <input v-model.number="form.attendanceLateToleranceMinutes" type="number" min="0" max="240" class="input" />
-          <div class="small muted" style="margin-top: 4px">迟到超过这个分钟数才算异常；填 0 表示只要有迟到就提醒</div>
+          <input v-model.number="form.attendanceLateToleranceMinutes" type="number" min="0" max="240" class="input"
+                 :class="{ 'input-invalid': settingsErrors.attendanceLateToleranceMinutes }"
+                 @blur="validateSettingsField('attendanceLateToleranceMinutes')" />
+          <div v-if="settingsErrors.attendanceLateToleranceMinutes" class="field-error">{{ settingsErrors.attendanceLateToleranceMinutes }}</div>
+          <div v-if="serverWarningText('attendanceLateToleranceMinutes')" class="field-warning">{{ serverWarningText('attendanceLateToleranceMinutes') }}</div>
+          <div class="small muted" style="margin-top: 4px">迟到超过这个分钟数才算异常（0–240）；填 0 表示只要有迟到就提醒</div>
         </div>
         <div class="field">
           <label>每日扫描时间</label>
-          <input v-model="form.attendanceScanTime" type="time" class="input" />
+          <input v-model="form.attendanceScanTime" type="time" class="input"
+                 :class="{ 'input-invalid': settingsErrors.attendanceScanTime }"
+                 @blur="validateSettingsField('attendanceScanTime')" />
+          <div v-if="settingsErrors.attendanceScanTime" class="field-error">{{ settingsErrors.attendanceScanTime }}</div>
+          <div v-if="serverWarningText('attendanceScanTime')" class="field-warning">{{ serverWarningText('attendanceScanTime') }}</div>
           <div class="small muted" style="margin-top: 4px">
             默认 20:30；当天漏扫可在「班级与排课」的点名抽屉里手动补跑
           </div>
@@ -954,6 +1041,57 @@ const form = reactive({
 const stats = ref({})
 const saving = ref(false)
 const toast = ref('')
+// 保存结果常驻提示：服务端做了范围修正时明确写出“已按 X 保存”，不再只依赖 1.8s toast
+const saveNotice = ref('')
+const serverWarnings = ref([])
+const settingsErrors = reactive({})
+const SETTINGS_RULES = {
+  claimDailyLimit: { label: '每日认领上限', min: 1, max: 200 },
+  releaseCooldownDays: { label: '释放后冷却天数', min: 0, max: 3650 },
+  referralRewardHours: { label: '默认奖励课时', min: 1, max: 120 },
+  referralRewardAmount: { label: '默认礼金金额', min: 0, max: null, decimal: true },
+  dormantInactiveDays: { label: '沉睡判定未跟进天数', min: 1, max: 365 },
+  dormantTrialDays: { label: '沉睡判定试听未转化天数', min: 1, max: 365 },
+  dormantRecycleDays: { label: '沉睡超期回收天数', min: 0, max: 3650 },
+  attendanceLateToleranceMinutes: { label: '迟到容差', min: 0, max: 240 }
+}
+const validateSettingsField = (key) => {
+  if (key === 'attendanceScanTime') {
+    const value = String(form.attendanceScanTime || '').trim()
+    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) delete settingsErrors.attendanceScanTime
+    else settingsErrors.attendanceScanTime = '请填写 HH:mm 格式的时间，例如 20:30'
+    return !settingsErrors.attendanceScanTime
+  }
+  const rule = SETTINGS_RULES[key]
+  if (!rule) return true
+  const raw = form[key]
+  const value = Number(raw)
+  let message = ''
+  if (raw === '' || raw == null || !Number.isFinite(value) || (!rule.decimal && !Number.isInteger(value))) {
+    message = `${rule.label}需填写${rule.decimal ? '数字' : '整数'}`
+  } else if (value < rule.min) {
+    message = `${rule.label}不能小于 ${rule.min}`
+  } else if (rule.max != null && value > rule.max) {
+    message = `${rule.label}需在 ${rule.min}–${rule.max} 之间，当前填了 ${value}`
+  }
+  if (message) settingsErrors[key] = message
+  else delete settingsErrors[key]
+  return !message
+}
+const validateSettings = () => {
+  let ok = true
+  Object.keys(SETTINGS_RULES).forEach((key) => {
+    if (!validateSettingsField(key)) ok = false
+  })
+  if (!validateSettingsField('attendanceScanTime')) ok = false
+  return ok
+}
+const serverWarningText = (field) => (serverWarnings.value.find((item) => item.field === field) || {}).message || ''
+const clearSaveNotice = () => {
+  saveNotice.value = ''
+  serverWarnings.value = []
+}
+
 // 历史赠课补发：差异清单 / 预演 / 执行共用一份结果列表
 const backfillLoading = ref(false)
 const giftBackfill = reactive({ reason: '', batchNo: '', items: [], summaryText: '', mode: '', lastResult: '' })
@@ -1022,18 +1160,57 @@ const notify = (text) => {
 }
 
 // ===== 在线支付：字段与 PaymentService.configView / saveConfig 严格对应 =====
+// AppID / 商户号 / 回调地址：留空保存 = 真正清除；密钥：留空 = 不修改，勾选 clearXxx 才清除
 const emptyWechat = () => ({
-  enabled: false, ready: false, appId: '', mchId: '', apiKey: '', apiKeyFilled: false, notifyUrl: ''
+  enabled: false, ready: false, appId: '', mchId: '', apiKey: '', apiKeyFilled: false,
+  clearApiKey: false, notifyUrl: ''
 })
 const emptyAlipay = () => ({
   enabled: false, ready: false, appId: '', privateKey: '', privateKeyFilled: false,
-  publicKey: '', publicKeyFilled: false, notifyUrl: ''
+  clearPrivateKey: false, publicKey: '', publicKeyFilled: false, clearPublicKey: false, notifyUrl: ''
 })
 const paymentForm = reactive({ wechat: emptyWechat(), alipay: emptyAlipay() })
 const paymentLoading = ref(false)
 const paymentSaving = ref(false)
 const paymentLoaded = ref(false)
 const paymentError = ref('')
+const paymentErrors = reactive({})
+const isHttpUrl = (value) => /^https?:\/\/[^\s]+$/i.test(value)
+const validatePaymentField = (key) => {
+  const w = paymentForm.wechat
+  const a = paymentForm.alipay
+  let message = ''
+  if (key === 'wechatAppId') {
+    message = w.enabled && !w.appId ? '启用微信支付时必须填写 AppID，不能留空' : ''
+  } else if (key === 'wechatMchId') {
+    if (!w.mchId) message = w.enabled ? '启用微信支付时必须填写商户号，不能留空' : ''
+    else if (!/^\d{6,32}$/.test(w.mchId)) message = '商户号只能是 6–32 位数字'
+  } else if (key === 'wechatApiKey') {
+    const available = Boolean(w.apiKey) || Boolean(w.apiKeyFilled && !w.clearApiKey)
+    message = w.enabled && !available ? '启用微信支付时必须填写 API 密钥（或保留已保存的密钥）' : ''
+  } else if (key === 'wechatNotifyUrl') {
+    message = w.notifyUrl && !isHttpUrl(w.notifyUrl) ? '回调地址必须是 http(s) 开头的完整地址' : ''
+  } else if (key === 'alipayAppId') {
+    message = a.enabled && !a.appId ? '启用支付宝时必须填写 AppID，不能留空' : ''
+  } else if (key === 'alipayPrivateKey') {
+    const available = Boolean(a.privateKey) || Boolean(a.privateKeyFilled && !a.clearPrivateKey)
+    message = a.enabled && !available ? '启用支付宝时必须填写应用私钥（或保留已保存的私钥）' : ''
+  } else if (key === 'alipayNotifyUrl') {
+    message = a.notifyUrl && !isHttpUrl(a.notifyUrl) ? '回调地址必须是 http(s) 开头的完整地址' : ''
+  }
+  if (message) paymentErrors[key] = message
+  else delete paymentErrors[key]
+  return !message
+}
+const validatePayment = () => {
+  let ok = true
+  ;['wechatAppId', 'wechatMchId', 'wechatApiKey', 'wechatNotifyUrl',
+    'alipayAppId', 'alipayPrivateKey', 'alipayNotifyUrl'].forEach((key) => {
+    if (!validatePaymentField(key)) ok = false
+  })
+  return ok
+}
+
 
 const channelReadyText = (label, enabled, ready) => {
   if (enabled && ready) return `${label}已启用，必填凭证完整`
@@ -1123,23 +1300,31 @@ const loadPaymentConfig = async () => {
 }
 
 const savePaymentConfig = async () => {
-  paymentSaving.value = true
   paymentError.value = ''
+  // 启用渠道时必填项不允许留空；非法回调地址就地拦截，避免服务端静默修正
+  if (!validatePayment()) {
+    paymentError.value = '有字段需要先修正，请检查标红的输入项'
+    return
+  }
+  paymentSaving.value = true
   try {
     const payload = {
       wechat: {
         enabled: Boolean(paymentForm.wechat.enabled),
+        // 这些字段留空即清除；密钥留空不修改，清除需显式 clearApiKey
         appId: paymentForm.wechat.appId || '',
         mchId: paymentForm.wechat.mchId || '',
-        // 留空时后端沿用旧密钥；只有输入新值才覆盖
         apiKey: paymentForm.wechat.apiKey || '',
+        clearApiKey: Boolean(paymentForm.wechat.clearApiKey),
         notifyUrl: paymentForm.wechat.notifyUrl || ''
       },
       alipay: {
         enabled: Boolean(paymentForm.alipay.enabled),
         appId: paymentForm.alipay.appId || '',
         privateKey: paymentForm.alipay.privateKey || '',
+        clearPrivateKey: Boolean(paymentForm.alipay.clearPrivateKey),
         publicKey: paymentForm.alipay.publicKey || '',
+        clearPublicKey: Boolean(paymentForm.alipay.clearPublicKey),
         notifyUrl: paymentForm.alipay.notifyUrl || ''
       }
     }
@@ -1611,21 +1796,24 @@ const removeGoods = async (goods) => {
   }
 }
 
+const applySettings = (data) => {
+  form.claimDailyLimit = data.claimDailyLimit ?? 10
+  form.releaseCooldownDays = data.releaseCooldownDays ?? 7
+  form.referralRewardHours = data.referralRewardHours ?? 4
+  form.referralRewardAmount = data.referralRewardAmount ?? 200
+  form.dormantInactiveDays = data.dormantInactiveDays ?? 30
+  form.dormantTrialDays = data.dormantTrialDays ?? 14
+  form.dormantRecycleDays = data.dormantRecycleDays ?? 0
+  form.wakeWecomEnabled = Boolean(data.wakeWecomEnabled)
+  form.wakeSmsEnabled = Boolean(data.wakeSmsEnabled)
+  form.attendanceLateToleranceMinutes = data.attendanceLateToleranceMinutes ?? 15
+  form.attendanceAbsentNoticeEnabled = data.attendanceAbsentNoticeEnabled ?? true
+  form.attendanceScanTime = data.attendanceScanTime || '20:30'
+}
+
 const load = async () => {
   try {
-    const data = await api.settings()
-    form.claimDailyLimit = data.claimDailyLimit ?? 10
-    form.releaseCooldownDays = data.releaseCooldownDays ?? 7
-    form.referralRewardHours = data.referralRewardHours ?? 4
-    form.referralRewardAmount = data.referralRewardAmount ?? 200
-    form.dormantInactiveDays = data.dormantInactiveDays ?? 30
-    form.dormantTrialDays = data.dormantTrialDays ?? 14
-    form.dormantRecycleDays = data.dormantRecycleDays ?? 0
-    form.wakeWecomEnabled = Boolean(data.wakeWecomEnabled)
-    form.wakeSmsEnabled = Boolean(data.wakeSmsEnabled)
-    form.attendanceLateToleranceMinutes = data.attendanceLateToleranceMinutes ?? 15
-    form.attendanceAbsentNoticeEnabled = data.attendanceAbsentNoticeEnabled ?? true
-    form.attendanceScanTime = data.attendanceScanTime || '20:30'
+    applySettings(await api.settings())
   } catch (e) {
     notify(e.message)
   }
@@ -1694,22 +1882,28 @@ const removeCampus = async (campus) => {
 }
 
 const save = async () => {
+  // 前端先做范围校验：非法值不发请求，就地提示，避免服务端静默夹取后再“保存成功”
+  if (!validateSettings()) {
+    notify('有字段超出允许范围，请先修正标红项')
+    return
+  }
   saving.value = true
+  saveNotice.value = ''
+  serverWarnings.value = []
   try {
     const data = await api.saveSettings({ ...form })
-    form.claimDailyLimit = data.claimDailyLimit
-    form.releaseCooldownDays = data.releaseCooldownDays
-    form.referralRewardHours = data.referralRewardHours
-    form.referralRewardAmount = data.referralRewardAmount
-    form.dormantInactiveDays = data.dormantInactiveDays
-    form.dormantTrialDays = data.dormantTrialDays
-    form.dormantRecycleDays = data.dormantRecycleDays
-    form.wakeWecomEnabled = Boolean(data.wakeWecomEnabled)
-    form.wakeSmsEnabled = Boolean(data.wakeSmsEnabled)
-    form.attendanceLateToleranceMinutes = data.attendanceLateToleranceMinutes ?? 15
-    form.attendanceAbsentNoticeEnabled = data.attendanceAbsentNoticeEnabled ?? true
-    form.attendanceScanTime = data.attendanceScanTime || '20:30'
-    notify('设置已保存')
+    // 以服务端返回的实际生效值回填，保证页面显示与真正落库一致
+    applySettings(data)
+    serverWarnings.value = Array.isArray(data.warnings) ? data.warnings : []
+    const now = new Date().toLocaleString('zh-CN', { hour12: false })
+    if (serverWarnings.value.length) {
+      // 服务端仍做了修正时必须写明“已按 X 保存”，不能只提示成功
+      saveNotice.value = `设置已保存 · ${now}；其中 ${serverWarnings.value.length} 项按服务端规则调整：`
+        + serverWarnings.value.map((item) => item.message).join('；')
+    } else {
+      saveNotice.value = `设置已保存 · ${now}`
+    }
+    notify(serverWarnings.value.length ? '设置已保存（含服务端调整）' : '设置已保存')
   } catch (e) {
     notify(e.message)
   } finally {
@@ -1944,6 +2138,14 @@ const loadActionLogs = async () => {
 </script>
 
 <style scoped>
+.save-notice { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0 0; padding: 10px 13px; border-radius: var(--r-sm); background: var(--jade-soft, #EDF5F0); border-left: 2px solid var(--pine); color: var(--ink-1); font-size: 12.5px; line-height: 1.6; }
+.save-notice.is-warn { background: var(--amber-soft, #FDF6E7); border-left-color: var(--amber, #A97417); }
+.save-notice span { flex: 1; min-width: 0; }
+.save-notice-close { flex: none; border: 0; background: transparent; color: var(--ink-3); font-size: 16px; line-height: 1; cursor: pointer; }
+.field-error { margin-top: 4px; color: var(--cinnabar); font-size: 12px; }
+.field-warning { margin-top: 4px; color: var(--amber, #A97417); font-size: 12px; }
+.input-invalid { border-color: var(--cinnabar) !important; }
+.clear-flag { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--ink-2); font-size: 12px; }
 .rule-preview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
 .rule-item { background: #FBF8EF; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; }
 .rule-item b { font-family: var(--num); font-size: 21px; color: var(--pine-deep); }

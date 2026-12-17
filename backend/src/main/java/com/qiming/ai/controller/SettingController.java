@@ -38,8 +38,8 @@ public class SettingController {
     @PutMapping("/settings")
     public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body) {
         requireManager();
-        settingService.save(UserContext.orgId(), body);
-        return Result.ok(settingService.view(UserContext.orgId()));
+        // 返回保存后的实际生效值与 warnings，前端据此提示“已按 X 保存”
+        return Result.ok(settingService.save(UserContext.orgId(), body));
     }
 
     private void requireManager() {
