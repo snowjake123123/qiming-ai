@@ -134,7 +134,8 @@ const badgeCount = (tab) => {
 const badgeTone = (tab) => ['checkinPending', 'bossTodo', 'noticesToday', 'todos'].includes(tab.badgeKey)
 
 // 四个「中心」收成两个一级入口：待办（含审批）与消息。其余功能收进「我的」，不丢入口。
-// 课表仅教务角色可访问，销售 / 财务保留各自的主入口，第三位统一是「待办」。
+// 销售每天要回家长企微，保留一级入口「企微」；底栏仍控制在 5 个，消息并入「我的」，
+// 未读数挂在「我的」tab 与页内「消息」行上。
 const roleTabs = {
   BOSS: [
     { path: '/m/home', label: '首页', icon: 'home' },
@@ -167,9 +168,10 @@ const roleTabs = {
   SALES: [
     { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/leads', label: '线索', icon: 'leads', badgeKey: 'leadsPending' },
+    { path: '/m/wecom', label: '企微', icon: 'chat', badgeKey: 'wecomUnread' },
     { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
-    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
-    { path: '/m/more', label: '我的', icon: 'user' }
+    // 消息不再单列一级 tab：未读数挂到「我的」，页内仍有「消息」入口与同一份红点
+    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'messagesUnread' }
   ],
   PARENT: [
     { path: '/m/child', label: '孩子', icon: 'home' },

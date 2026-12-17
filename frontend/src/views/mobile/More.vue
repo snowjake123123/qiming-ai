@@ -39,7 +39,10 @@
     <div class="m-list">
       <router-link to="/m/messages" class="m-row acc">
         <Icon name="bell" :size="18" />
-        <div class="meta"><b>消息</b><span>我收到的系统通知与业务提醒</span></div>
+        <div class="meta">
+          <b>消息<i v-if="badgeFor('/m/messages') > 0" class="entry-badge" aria-hidden="true">{{ badgeFor('/m/messages') > 99 ? '99+' : badgeFor('/m/messages') }}</i></b>
+          <span>我收到的系统通知与业务提醒</span>
+        </div>
         <Icon name="arrow" :size="15" />
       </router-link>
       <button class="m-row acc" @click="pwdOpen = true">
@@ -103,6 +106,7 @@ const todayCheckins = ref(0)
 // 每个入口对应自己的未处理数量，避免只看到「我的」一个总数却不知道点哪里
 const badgeKeys = {
   '/m/todos': 'todos',
+  '/m/messages': 'messagesUnread',
   '/m/leads': 'leadsPending',
   '/m/trials': 'trialsTodo',
   '/m/wecom': 'wecomUnread',

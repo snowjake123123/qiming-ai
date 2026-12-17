@@ -1,5 +1,17 @@
 <template>
-  <div class="page">
+  <div class="page wecom-page">
+    <!-- 手机浏览器直接打开 /pc/wecom 时的独立顶栏：页面转为整屏两层布局，
+         不再让 PC 页头、模块页签把会话区压到首屏之外 -->
+    <div class="phone-bar">
+      <router-link to="/pc/dashboard" class="phone-back" aria-label="返回工作台">
+        <Icon name="arrow" :size="18" />
+      </router-link>
+      <b class="phone-title">企微会话</b>
+      <span class="spacer"></span>
+      <button class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话" @click="refreshForPhone">
+        <Icon name="renew" :size="17" />
+      </button>
+    </div>
     <div class="page-head">
       <div>
         <div class="page-title">企微会话</div>
@@ -506,6 +518,9 @@ const conversations = ref([])
 const messages = ref([])
 const active = ref(null)
 const mobileChat = ref(false)
+
+// 手机端顶栏的刷新按钮：会话中刷新消息，列表页刷新会话，和当前所处层级保持一致
+const refreshForPhone = () => (mobileChat.value && active.value ? loadMessages(active.value) : loadConversations())
 const analysis = ref(null)
 const analyzing = ref(false)
 const memoryLoading = ref(false)
@@ -1158,6 +1173,8 @@ onBeforeUnmount(() => {
 .composer .textarea { min-height: 46px; }
 .composer .btn { height: 40px; }
 .chat-back { display: none; }
+/* 手机端独立顶栏默认不占位，只在窄屏断点显形 */
+.phone-bar { display: none; }
 .minutes-summary { margin: 0; line-height: 1.75; }
 .minute-list { margin: 6px 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--ink-2); line-height: 1.65; }
 @media (max-width: 960px) {
@@ -1187,6 +1204,63 @@ onBeforeUnmount(() => {
   .attach-btn { width: 46px; height: 46px; padding: 0; }
   .msg-image { max-width: 200px; }
   .msg-video { max-width: 220px; }
+}
+/* 手机浏览器（390 / 430）直接访问 PC 企微：整屏两层布局，
+   列表与会话都在自己的容器里滚动，不出现横向滚动，也不依赖 /m 路由 */
+@media (max-width: 560px) {
+  .wecom-page {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0 !important;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--paper);
+    animation: none;
+  }
+  .phone-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-height: 56px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--paper);
+  }
+  .phone-back, .phone-icon {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--card);
+    color: var(--ink-2);
+  }
+  .phone-back :deep(svg) { transform: rotate(180deg); }
+  .phone-title { font-family: var(--kai); font-size: 18px; color: var(--pine-deep); letter-spacing: 1px; }
+  .page-head, .module-tabs { display: none !important; }
+  .chat-shell { flex: 1; min-height: 0; height: auto; display: flex; gap: 0; }
+  .chat-shell:not(.mv-chat) .chat-panel { display: none; }
+  .chat-shell.mv-chat .conv-panel { display: none; }
+  .conv-panel, .chat-panel { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
+  .conv-head { padding: 10px 12px; }
+  .conv-list { padding: 4px 8px 12px; }
+  .conv-item { padding: 11px 8px; }
+  .chat-head { padding: 8px 10px; gap: 6px; }
+  .chat-head .mono { display: none; }
+  .memory-card { display: none; }
+  .analysis { max-height: 30vh; overflow-y: auto; }
+  .messages { padding: 12px 10px; }
+  .composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .emoji-panel { left: 8px; width: min(268px, calc(100vw - 32px)); }
 }
 </style>
 

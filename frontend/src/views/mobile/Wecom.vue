@@ -1,72 +1,88 @@
 <template>
-  <div class="m-page">
+  <!-- 移动端两层结构：第一层只做「找人」，第二层只做「这段会话」。
+       整页不滚动，列表与消息各自在容器内滚动，390 宽下头部与输入框始终可见 -->
+  <div class="wecom-page">
     <template v-if="!active">
-      <div class="search-row">
-        <input v-model="keyword" class="input" placeholder="搜索家长昵称" />
-        <button class="btn btn-sm" :disabled="loading" @click="loadConversations">
-          <Icon name="renew" :size="14" />
-        </button>
+      <div class="list-head">
+        <div class="search-row">
+          <input v-model="keyword" class="input" placeholder="搜索家长昵称" />
+          <button class="icon-btn" :disabled="loading" aria-label="刷新会话" @click="loadConversations">
+            <Icon name="renew" :size="17" />
+          </button>
+        </div>
+        <div v-if="totalUnread" class="unread-summary">
+          有 <b>{{ totalUnread }}</b> 条未读家长消息，已按未读优先排序
+        </div>
       </div>
 
-      <div v-if="totalUnread" class="unread-summary">
-        有 <b>{{ totalUnread }}</b> 条未读家长消息，已按未读优先排序
-      </div>
-
-      <div class="m-list" style="margin-top: 10px">
-        <button v-for="c in filtered" :key="c.externalUserId + '|' + c.openKfId" class="m-row" @click="openConversation(c)">
-          <div class="avatar" :style="{ background: 'var(--pine)' }">{{ (c.nickname || '微').slice(0, 1) }}</div>
-          <div class="meta">
-            <b>{{ c.nickname }}</b>
-            <span class="ellipsis">{{ c.lastMessage || '暂无消息' }}</span>
-            <span class="tag" :class="c.leadId ? 'tag-jade' : 'tag-plain'" style="margin-top: 3px">
-              {{ c.leadId ? '线索 · ' + c.leadName : '未关联线索' }}
-            </span>
-          </div>
-          <div class="side">
-            <span class="small muted">{{ shortTime(c.lastMessageTime) }}</span>
+      <div class="list-scroll">
+        <div class="m-list">
+          <button v-for="c in filtered" :key="c.externalUserId + '|' + c.openKfId" class="m-row conv-item"
+                  @click="openConversation(c)">
+            <div class="avatar" :style="{ background: 'var(--pine)' }">{{ (c.nickname || '微').slice(0, 1) }}</div>
+            <div class="meta">
+              <div class="conv-line">
+                <b>{{ c.nickname }}</b>
+                <time class="conv-time">{{ shortTime(c.lastMessageTime) }}</time>
+              </div>
+              <span class="ellipsis">{{ c.lastMessage || '暂无消息' }}</span>
+              <em class="tag conv-tag" :class="c.leadId ? 'tag-jade' : 'tag-plain'">
+                {{ c.leadId ? '线索 · ' + c.leadName : '未关联线索' }}
+              </em>
+            </div>
             <span v-if="c.unread" class="unread">{{ c.unread > 99 ? '99+' : c.unread }}</span>
+          </button>
+          <div v-if="!filtered.length" class="empty">
+            <b>还没有家长会话</b>家长给客服发消息后会自动出现在这里
           </div>
-        </button>
-        <div v-if="!filtered.length" class="empty">
-          <b>还没有家长会话</b>家长给客服发消息后会自动出现在这里
         </div>
       </div>
     </template>
 
     <template v-else>
-      <div class="chat-head">
-        <button class="btn btn-sm btn-ghost" @click="back">返回</button>
-        <div>
-          <b class="small">{{ active.nickname }}</b>
-          <div class="small muted">{{ active.kfName }}</div>
-          <button class="lead-chip" :class="{ bound: active.leadId }"
-                  @click="active.leadId ? goLead(active.leadId) : openPicker(active)">
-            {{ active.leadId ? '线索：' + active.leadName + ' →' : '未关联线索 · 点击关联' }}
-          </button>
-        </div>
-        <span class="spacer"></span>
-        <button class="btn btn-sm" :disabled="analyzing" @click="analyze">
-          {{ analyzing ? '分析中…' : 'AI 分析' }}
+      <header class="chat-bar">
+        <button class="icon-btn back" aria-label="返回会话列表" @click="back">
+          <Icon name="arrow" :size="18" />
         </button>
-        <button class="btn btn-sm btn-ghost" @click="loadMessages(active, true)">刷新</button>
+        <div class="avatar" :style="{ background: 'var(--pine)' }">{{ (active.nickname || '微').slice(0, 1) }}</div>
+        <div class="chat-user">
+          <b>{{ active.nickname }}</b>
+          <span>{{ active.kfName }}</span>
+        </div>
+        <button class="icon-btn" :disabled="analyzing" :aria-label="analyzing ? 'AI 分析中' : 'AI 分析'"
+                :title="analyzing ? '分析中…' : 'AI 分析'" @click="analyze">
+          <Icon name="spark" :size="17" />
+        </button>
+        <button class="icon-btn" aria-label="刷新消息" title="刷新消息" @click="loadMessages(active, true)">
+          <Icon name="renew" :size="17" />
+        </button>
+      </header>
+
+      <div class="chat-sub">
+        <button class="lead-chip" :class="{ bound: active.leadId }"
+                @click="active.leadId ? goLead(active.leadId) : openPicker(active)">
+          {{ active.leadId ? '线索：' + active.leadName + ' →' : '未关联线索 · 点击关联' }}
+        </button>
       </div>
 
       <div v-if="analysis" class="analysis">
-        <div class="row">
+        <div class="analysis-head">
           <span class="ai-label">AI 会话分析</span>
           <span class="tag tag-amber">意向 {{ analysis.intentLevel }}</span>
           <span class="spacer"></span>
-          <button class="btn btn-sm btn-ghost" @click="analysis = null">收起</button>
+          <button class="icon-btn tiny" aria-label="收起分析" @click="analysis = null">
+            <Icon name="close" :size="14" />
+          </button>
         </div>
-        <p class="small" style="margin-top: 5px">{{ analysis.summary }}</p>
-        <div class="row" style="margin-top: 8px">
+        <p class="small analysis-text">{{ analysis.summary }}</p>
+        <div class="reply-list">
           <button v-for="(r, i) in analysis.suggestedReplies || []" :key="i" class="reply-chip" @click="draft = r">
             {{ r }}
           </button>
         </div>
       </div>
 
-      <div ref="scrollBox" class="messages">
+      <div ref="scrollBox" class="msg-scroll">
         <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.direction === 'OUT' ? 'out' : 'in'">
           <div class="bubble" :class="[m.direction === 'OUT' ? 'bubble-out' : 'bubble-in',
                                         m.mediaPath && m.msgType !== 'voice' ? 'bubble-media' : '']">
@@ -88,19 +104,23 @@
             </span>
           </div>
         </div>
-        <div v-if="!messages.length" class="empty"><b>还没有消息</b>对方发来消息后可在下方直接回复</div>
+        <div v-if="!messages.length" class="empty">
+          <b>还没有消息</b>对方发来消息后可在下方直接回复
+        </div>
       </div>
 
       <div class="composer">
-        <button class="btn attach-btn" :disabled="fileSending" title="发送图片或文件" @click="pickFile">
-          <Icon name="paperclip" :size="17" />
+        <button class="icon-btn attach" :disabled="fileSending" aria-label="发送图片或文件" title="发送图片或文件"
+                @click="pickFile">
+          <Icon name="paperclip" :size="18" />
         </button>
-        <button class="btn attach-btn" title="插入表情" @click="emojiOpen = !emojiOpen">😊</button>
+        <button class="icon-btn attach" :aria-expanded="String(emojiOpen)" aria-label="插入表情" title="插入表情"
+                @click="emojiOpen = !emojiOpen">😊</button>
         <input ref="fileInput" type="file" hidden
                accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
                @change="sendFile" />
         <textarea v-model="draft" class="textarea" rows="1" placeholder="输入回复…" @keydown.enter.exact.prevent="send"></textarea>
-        <button class="btn btn-primary" :disabled="!draft.trim() || sending" @click="send">
+        <button class="btn btn-primary send" :disabled="!draft.trim() || sending" @click="send">
           {{ sending ? '发送中' : '发送' }}
         </button>
         <div v-if="emojiOpen" class="emoji-panel">
@@ -288,6 +308,7 @@ const back = () => {
   active.value = null
   messages.value = []
   analysis.value = null
+  emojiOpen.value = false
   loadConversations()
 }
 
@@ -345,18 +366,13 @@ const sendFile = async (event) => {
   }
 }
 
-// 页面整体由 body 滚动（.messages 没有自己的滚动条），给 scrollTop 赋值是无效的，
-// 用 scrollIntoView + 窗口滚动才能保证打开会话就停在最新一条；
-// 消息里的图片/视频加载后会继续撑高页面，所以补两次延时滚动兜底
+// 消息区自己滚动，滚动的是 .msg-scroll 而不是整个页面：
+// 这样回退按钮和输入框都固定在可视区，顶部布局层也不会被内容顶走
 const scrollBottom = async () => {
   await nextTick()
   const box = scrollBox.value
   if (!box) return
-  const toBottom = () => {
-    const last = box.lastElementChild || box
-    if (last.scrollIntoView) last.scrollIntoView({ block: 'end' })
-    window.scrollTo(0, document.body.scrollHeight)
-  }
+  const toBottom = () => { box.scrollTop = box.scrollHeight }
   toBottom()
   requestAnimationFrame(toBottom)
   setTimeout(toBottom, 160)
@@ -387,45 +403,83 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* 高度扣掉移动布局顶栏（70）与底栏（61）：页面本身不再滚动，
+   列表层 / 消息层各自滚动，输入框永远贴在底栏上方 */
+.wecom-page {
+  height: calc(100vh - 131px);
+  height: calc(100dvh - 131px - env(safe-area-inset-bottom));
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 10px 16px 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.list-head { flex: none; }
+.search-row { display: flex; gap: 6px; align-items: center; }
+.search-row .input { flex: 1; min-width: 0; }
+.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 0 12px; }
+.list-scroll .m-list { padding-bottom: 4px; }
+.conv-item { position: relative; width: 100%; text-align: left; align-items: flex-start; }
+.conv-item .meta { min-width: 0; }
+.conv-line { display: flex; align-items: baseline; gap: 8px; }
+.conv-line b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.conv-time { flex: none; font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ellipsis { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; word-break: break-word; }
+.conv-tag { display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; margin-top: 5px; }
+.unread { flex: none; align-self: center; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 17px; }
 .unread-summary { margin-top: 9px; background: var(--c-warning-soft); border: 1px solid var(--c-border); color: var(--c-warning); border-radius: var(--r-sm); padding: 8px 11px; font-size: 11.5px; }
 .unread-summary b { color: var(--c-warning); }
-.search-row { display: flex; gap: 6px; }
-.m-row { width: 100%; text-align: left; border: 1px solid var(--line); }
-/* 会话行：正文自适应，时间/未读数固定宽度，避免正文被挤成逐字换行 */
-.m-row .meta { min-width: 0; overflow: hidden; }
-.m-row .meta b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: 0 0 auto; max-width: 84px; }
-.side .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 84px; }
-.ellipsis { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; word-break: break-word; }
-.unread { background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 16px; }
-.chat-head { display: flex; align-items: center; gap: 8px; padding: 2px 0 10px; }
-.lead-chip { border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 1px 7px; font-size: 11px; color: var(--ink-3); margin-top: 2px; }
-.lead-chip.bound { border-color: #CFE0DA; color: var(--pine); background: var(--pine-soft); }
-.picker-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .5); z-index: 100; display: flex; align-items: flex-end; }
-.picker-card { width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: #fff; border-radius: 16px 16px 0 0; padding: 16px; }
-.picker-list { margin-top: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-.picker-item { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; background: #fff; display: flex; flex-direction: column; gap: 2px; }
-.messages { display: flex; flex-direction: column; gap: 10px; padding: 12px 2px; min-height: calc(100vh - 320px); }
-.analysis { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
-.reply-chip { text-align: left; border: 1px dashed var(--line-2); background: #fff; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; color: var(--ink-2); }
+
+.chat-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; }
+.chat-user { flex: 1; min-width: 0; }
+.chat-user b { display: block; font-size: 14px; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-user span { display: block; font-size: 11px; color: var(--ink-3); margin-top: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.icon-btn { width: 40px; height: 40px; flex: none; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink-2); font-size: 17px; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.icon-btn:disabled { opacity: .5; cursor: not-allowed; }
+.icon-btn.back :deep(svg) { transform: rotate(180deg); }
+.icon-btn.tiny { width: 28px; height: 28px; border-radius: 50%; }
+.chat-sub { flex: none; display: flex; padding-bottom: 8px; }
+.lead-chip { max-width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 4px 9px; font-size: 11px; color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lead-chip.bound { border-color: var(--pine-soft); color: var(--pine); background: var(--pine-soft); }
+
+.analysis { flex: none; max-height: 30%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.analysis-head { display: flex; align-items: center; gap: 6px; }
+.analysis-text { margin: 5px 0 0; line-height: 1.6; }
+.reply-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.reply-chip { text-align: left; border: 1px dashed var(--line-2); background: var(--card); border-radius: 8px; padding: 6px 9px; font-size: 11.5px; color: var(--ink-2); }
+
+.msg-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 2px 0 10px; }
 .msg-row { display: flex; }
 .msg-row.out { justify-content: flex-end; }
-.bubble { max-width: 78%; padding: 9px 12px; border-radius: 12px; font-size: 13px; line-height: 1.7; word-break: break-word; }
+.bubble { max-width: 80%; padding: 9px 12px; border-radius: 12px; font-size: 13px; line-height: 1.7; word-break: break-word; }
 .bubble-media { padding: 4px; }
 .msg-text { white-space: pre-wrap; }
 .msg-image { max-width: 200px; width: 100%; border-radius: 8px; display: block; }
 .msg-video { max-width: 220px; width: 100%; border-radius: 8px; display: block; }
 .msg-file { display: flex; align-items: center; gap: 6px; padding: 5px 2px; word-break: break-all; }
-.composer { position: sticky; bottom: 64px; display: flex; gap: 8px; align-items: flex-end; background: var(--paper); padding: 8px 0; }
-.composer .textarea { height: 40px; min-height: 40px; max-height: 40px; padding: 7px 10px; line-height: 24px; resize: none; }
-.composer .btn { height: 40px; }
-.attach-btn { height: 40px; width: 42px; padding: 0; flex: none; }
-.emoji-panel { position: absolute; bottom: 58px; left: 0; width: min(300px, 92vw); display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35); z-index: 10; }
-.emoji-item { border: none; background: transparent; font-size: 20px; line-height: 32px; border-radius: 6px; }
-.image-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .8); z-index: 100; display: grid; place-items: center; padding: 18px; }
-.image-preview { max-width: 94vw; max-height: 88vh; border-radius: 8px; }
-.bubble-in { background: #fff; border: 1px solid var(--line); border-top-left-radius: 4px; }
+.bubble-in { background: var(--card); border: 1px solid var(--line); border-top-left-radius: 4px; }
 .bubble-out { background: var(--pine); color: var(--on-dark); border-top-right-radius: 4px; }
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
 .auto-mark { font-style: normal; font-size: 9.5px; background: rgba(255,255,255,.22); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+
+.composer { flex: none; position: relative; display: flex; gap: 6px; align-items: flex-end; padding: 8px 0 10px; border-top: 1px solid var(--line); background: var(--paper); }
+.composer .textarea { flex: 1; min-width: 0; height: 40px; min-height: 40px; max-height: 40px; padding: 7px 10px; line-height: 24px; resize: none; }
+.composer .icon-btn { width: 40px; height: 40px; }
+.composer .send { flex: none; height: 40px; padding: 0 14px; }
+.emoji-panel { position: absolute; bottom: 56px; left: 0; width: min(300px, calc(100vw - 32px)); display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35); z-index: 10; }
+.emoji-item { border: none; background: transparent; font-size: 20px; line-height: 32px; border-radius: 6px; }
+
+.picker-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .5); z-index: 100; display: flex; align-items: flex-end; }
+.picker-card { width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: var(--card); border-radius: 16px 16px 0 0; padding: 16px; }
+.picker-list { margin-top: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.picker-item { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; background: var(--card); display: flex; flex-direction: column; gap: 2px; }
+.image-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .8); z-index: 100; display: grid; place-items: center; padding: 18px; }
+.image-preview { max-width: 94vw; max-height: 88vh; border-radius: 8px; }
 </style>
