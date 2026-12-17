@@ -170,6 +170,33 @@
           </div>
         </div>
 
+        <div class="card">
+          <h2 class="card-title">我的待办 <span class="spacer"></span>
+            <router-link to="/pc/todos" class="btn-link">全部 →</router-link>
+          </h2>
+          <!-- 概览卡只读：与侧栏 badge、待办 Tab、消息未读同源，点进去才处理 -->
+          <div class="todo-overview">
+            <router-link :to="{ path: '/pc/todos', query: { tab: 'approval' } }" class="todo-cell">
+              <b class="mono">{{ summary.todo.byCategory?.APPROVAL || 0 }}</b><span>审批</span>
+            </router-link>
+            <router-link :to="{ path: '/pc/todos', query: { tab: 'teaching' } }" class="todo-cell">
+              <b class="mono">{{ summary.todo.byCategory?.TEACHING || 0 }}</b><span>教务</span>
+            </router-link>
+            <router-link :to="{ path: '/pc/todos', query: { tab: 'finance' } }" class="todo-cell">
+              <b class="mono">{{ summary.todo.byCategory?.FINANCE || 0 }}</b><span>财务</span>
+            </router-link>
+            <router-link :to="{ path: '/pc/todos', query: { tab: 'contract' } }" class="todo-cell">
+              <b class="mono">{{ summary.todo.byCategory?.CONTRACT || 0 }}</b><span>合同</span>
+            </router-link>
+          </div>
+          <div class="row small muted" style="margin-top: 10px">
+            <span>待处理 {{ summary.todo.total }} 条</span>
+            <span v-if="summary.todo.overdue">· 逾期 {{ summary.todo.overdue }} 条</span>
+            <span class="spacer"></span>
+            <router-link to="/pc/message-center" class="btn-link">消息未读 {{ summary.message.unread }} 条</router-link>
+          </div>
+        </div>
+
         <div v-if="isBoss" class="card">
           <h2 class="card-title">续费行动名单 <span class="spacer"></span>
             <router-link to="/pc/students" class="btn-link">全部 →</router-link>
@@ -319,6 +346,8 @@ const attendOptions = [
 
 const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
 const pending = computed(() => data.value.checkin?.pending || 0)
+// 待办 / 消息概览卡：读 /api/workbench/summary，与侧栏 badge、待办 Tab 同源
+const summary = ref({ todo: { total: 0, overdue: 0, byCategory: {} }, message: { unread: 0 } })
 // 逾期数字已并入「今日待跟进」的提示文案，指标卡不再重复出第二张
 const visibleMetrics = computed(() => (data.value.metrics || []).filter((m) => m.key !== 'followOverdue'))
 const funnelTotal = computed(() => (data.value.funnel || []).reduce((sum, s) => sum + Number(s.count), 0))
@@ -335,6 +364,11 @@ const load = async () => {
   loading.value = true
   try {
     data.value = await api.dashboard()
+    try {
+      summary.value = await api.workbenchSummary()
+    } catch (e) {
+      /* 概览卡失败不影响工作台主体 */
+    }
     return true
   } catch (e) {
     notify(e.message)
@@ -488,12 +522,12 @@ onMounted(async () => {
 .funnel { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
 .funnel-row { display: grid; grid-template-columns: 74px 1fr 40px; align-items: center; gap: 10px; }
 .f-label { font-size: 12px; color: var(--ink-2); }
-.f-bar { height: 16px; background: #F1EEE3; border-radius: 5px; overflow: hidden; }
-.f-bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--pine-hover), var(--jade)); border-radius: 5px; transition: width .4s; }
+.f-bar { height: 16px; background: #F1EEE3; border-radius: var(--r-sm); overflow: hidden; }
+.f-bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--pine-hover), var(--jade)); border-radius: var(--r-sm); transition: width .4s; }
 .funnel-row:first-child .f-bar > i { background: linear-gradient(90deg, var(--cinnabar), var(--seal-border)); }
 .f-count { text-align: right; font-size: 13px; color: var(--pine-deep); }
 .renew-row { border-bottom: 1px dashed var(--line-2); padding-bottom: 9px; }
-.follow-row { width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; }
+.follow-row { width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; }
 .follow-row:active { background: var(--table-hover); }
 .renew-row:last-child { border-bottom: none; padding-bottom: 0; }
 .checkin-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; text-align: center; }
@@ -516,10 +550,10 @@ onMounted(async () => {
 .ask-chip:hover { border-color: var(--pine); color: var(--pine); }
 .ask-bullets { margin: 6px 0 0 16px; list-style: disc; }
 .ask-bullets li { font-size: 12.5px; color: var(--ink-2); line-height: 1.75; }
-.risk-item { width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; }
+.risk-item { width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 11px; }
 .risk-item:active { background: var(--table-hover); }
 /* 风险预警骨架屏：主数据已渲染，风险数据异步补位 */
-.risk-skeleton { height: 54px; border-radius: 11px; background: linear-gradient(90deg, #F1EEE3 25%, #FAF7EE 50%, #F1EEE3 75%); background-size: 200% 100%; animation: risk-shimmer 1.2s ease-in-out infinite; }
+.risk-skeleton { height: 54px; border-radius: var(--r-sm); background: linear-gradient(90deg, #F1EEE3 25%, #FAF7EE 50%, #F1EEE3 75%); background-size: 200% 100%; animation: risk-shimmer 1.2s ease-in-out infinite; }
 @keyframes risk-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 /* 移动端：今日课程改卡片式，便于点按点名 */
@@ -533,6 +567,11 @@ onMounted(async () => {
 .lc-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lc-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .lc-go { font-size: 11.5px; color: var(--cinnabar); }
+/* 待办概览卡：四个分类是同源计数，样式与指标卡一致但不抢主视觉 */
+.todo-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.todo-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 6px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); }
+.todo-cell b { font-size: 20px; color: var(--pine-deep); }
+.todo-cell span { font-size: 11.5px; color: var(--ink-3); }
 @media (max-width: 860px) {
   .lesson-cards { display: flex; }
   .ask-row { flex-direction: column; }

@@ -4,13 +4,17 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.PageSlice;
 import com.qiming.ai.common.Result;
+import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.SysTodo;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.CampusMapper;
 import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.service.ApprovalTodoSyncService;
 import com.qiming.ai.service.TodoService;
+import com.qiming.ai.service.TodoTargetService;
+import com.qiming.ai.service.WorkbenchSummaryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -34,19 +38,41 @@ public class TodoController {
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final TodoService todoService;
+    private final ApprovalTodoSyncService approvalTodoSyncService;
+    private final WorkbenchSummaryService summaryService;
+    private final ScopeService scopeService;
     private final SysUserMapper userMapper;
     private final CampusMapper campusMapper;
 
+    /**
+     * 待办列表：审批类待办在这里与业务单据同源（读取时自动同步一次），
+     * 每行返回 category（四个 Tab 归属）与 target（统一跳转落点）。
+     */
     @GetMapping
     public Result<List<Map<String, Object>>> list(@RequestParam(required = false) String status,
+                                                  @RequestParam(required = false) String category,
                                                   @RequestParam(required = false) Integer page,
                                                   @RequestParam(required = false) Integer size) {
         if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)
                 && !List.of("PENDING", "DONE").contains(status.trim().toUpperCase())) {
             throw new BizException(400, "待办状态只能是 PENDING、DONE 或 ALL");
         }
+        if (category != null && !category.isBlank() && !"ALL".equalsIgnoreCase(category)
+                && !TodoService.CATEGORIES.contains(category.trim().toUpperCase())) {
+            throw new BizException(400, "待办分类只能是 APPROVAL、TEACHING、FINANCE、CONTRACT 或 ALL");
+        }
         PageSlice.validate(page, size, 200);
+        // 校长 / 平台管理员打开待办或工作台时，把待审批业务单同步成待办
+        if (scopeService.isBoss() || scopeService.isPlatformAdmin()) {
+            approvalTodoSyncService.syncIfDue(UserContext.orgId());
+        }
         List<SysTodo> todos = todoService.list(status);
+        String categoryFilter = category == null ? "" : category.trim().toUpperCase();
+        if (!categoryFilter.isBlank() && !"ALL".equals(categoryFilter)) {
+            todos = todos.stream()
+                    .filter(todo -> categoryFilter.equals(TodoService.categoryOf(todo.getType())))
+                    .toList();
+        }
         Map<Long, SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, UserContext.orgId())).stream()
                 .collect(Collectors.toMap(SysUser::getId, Function.identity(), (a, b) -> a));
@@ -59,10 +85,12 @@ public class TodoController {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", todo.getId());
             row.put("type", todo.getType());
+            row.put("category", TodoService.categoryOf(todo.getType()));
             row.put("title", todo.getTitle());
             row.put("content", todo.getContent());
             row.put("refType", todo.getRefType());
             row.put("refId", todo.getRefId());
+            row.put("target", TodoTargetService.target(todo.getType(), todo.getRefId()));
             row.put("campusId", todo.getCampusId());
             row.put("campusName", todo.getCampusId() == null ? "" : campuses.getOrDefault(todo.getCampusId(), ""));
             row.put("assigneeId", todo.getAssigneeId());
@@ -105,6 +133,9 @@ public class TodoController {
 
     @PutMapping("/{id}/done")
     public Result<SysTodo> done(@PathVariable Long id) {
-        return Result.ok(todoService.done(id));
+        SysTodo todo = todoService.done(id);
+        // 待办完成后 badge 立刻减 1，不等 30 秒缓存过期
+        summaryService.invalidate(UserContext.orgId());
+        return Result.ok(todo);
     }
 }

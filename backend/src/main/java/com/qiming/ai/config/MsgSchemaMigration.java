@@ -31,6 +31,8 @@ public class MsgSchemaMigration implements ApplicationRunner {
         createSendLog();
         createConfig();
         createOptout();
+        // 发送记录增加触发人：顾问 / 老师只看自己触发的记录（校长、财务、平台管理员看全机构）
+        ensureColumn("msg_send_log", "sender_id", "BIGINT NULL");
         ensureIndex("uk_msg_template", "msg_template", "(org_id, code, channel)", true);
         ensureIndex("idx_msg_log_query", "msg_send_log", "(org_id, template_code, created_at)", false);
         ensureIndex("idx_msg_log_ref", "msg_send_log", "(org_id, ref_type, ref_id)", false);
@@ -198,6 +200,15 @@ public class MsgSchemaMigration implements ApplicationRunner {
                             + "VALUES (0, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?, ?, ?)",
                     t.code(), t.name(), t.channel(), t.channels(), t.title(), t.content(), t.variables(),
                     t.strong(), t.marketing(), now);
+        }
+    }
+
+    /** 已有库补列：新列只增不改，失败说明列已存在（MySQL 不支持 ADD COLUMN IF NOT EXISTS） */
+    private void ensureColumn(String table, String column, String definition) {
+        try {
+            jdbcTemplate.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        } catch (Exception e) {
+            log.debug("msg column {}.{} already exists", table, column);
         }
     }
 

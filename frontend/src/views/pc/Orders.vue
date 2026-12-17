@@ -19,28 +19,38 @@
     <ModuleTabs :items="moduleTabs" label="收费模块" />
 
     <div v-if="canCreateOrder" class="grid grid-4" style="margin-bottom: 14px">
-      <div class="metric">
-        <div class="m-label">应收合计</div>
-        <div class="m-value">￥{{ money(summary.receivable) }}</div>
-        <div class="m-hint muted">
-          原价 ￥{{ money(summary.grossAmount) }} · 优惠 ￥{{ money(summary.discount) }} · {{ summary.count || 0 }} 张单
+      <!-- 加载中先给骨架，避免 0 元 + 空表被误读为真实数据 -->
+      <template v-if="loading && !orders.length">
+        <div v-for="n in 4" :key="'sk-' + n" class="metric">
+          <div class="skeleton" style="width: 56%; height: 12px"></div>
+          <div class="skeleton" style="width: 46%; height: 26px; margin-top: 10px"></div>
+          <div class="skeleton" style="width: 72%; height: 11px; margin-top: 10px"></div>
         </div>
-      </div>
-      <div class="metric">
-        <div class="m-label">实收合计</div>
-        <div class="m-value">￥{{ money(summary.received) }}</div>
-        <div class="m-hint" style="color: var(--jade)">已到账</div>
-      </div>
-      <div class="metric">
-        <div class="m-label">欠费</div>
-        <div class="m-value">￥{{ money(summary.unpaid) }}</div>
-        <div class="m-hint">待跟进催收</div>
-      </div>
-      <div class="metric accent">
-        <div class="m-label">退费</div>
-        <div class="m-value">￥{{ money(summary.refunded) }}<small>元</small></div>
-        <div class="m-hint">已办理退费</div>
-      </div>
+      </template>
+      <template v-else>
+        <div class="metric">
+          <div class="m-label">应收合计</div>
+          <div class="m-value">￥{{ money(summary.receivable) }}</div>
+          <div class="m-hint muted">
+            原价 ￥{{ money(summary.grossAmount) }} · 优惠 ￥{{ money(summary.discount) }} · {{ summary.count || 0 }} 张单
+          </div>
+        </div>
+        <div class="metric">
+          <div class="m-label">实收合计</div>
+          <div class="m-value">￥{{ money(summary.received) }}</div>
+          <div class="m-hint" style="color: var(--jade)">已到账</div>
+        </div>
+        <div class="metric">
+          <div class="m-label">欠费</div>
+          <div class="m-value">￥{{ money(summary.unpaid) }}</div>
+          <div class="m-hint">待跟进催收</div>
+        </div>
+        <div class="metric">
+          <div class="m-label">退费</div>
+          <div class="m-value">￥{{ money(summary.refunded) }}<small>元</small></div>
+          <div class="m-hint muted">已办理退费，需关注时用标签提示</div>
+        </div>
+      </template>
     </div>
 
     <div class="seg" style="margin-bottom: 12px">
@@ -54,10 +64,10 @@
         <b class="card-title">收费订单</b>
         <div class="chip-tabs" style="margin-left: 6px">
           <button v-for="s in statusOptions" :key="s.value" :class="{ on: status === s.value }"
-                  @click="status = s.value; loadOrders()">
+                  @click="status = s.value; resetPage(); loadOrders()">
             {{ s.label }}
           </button>
-          <button v-if="canCreateOrder" :class="{ on: enrollOnly }" @click="enrollOnly = !enrollOnly">
+          <button v-if="canCreateOrder" :class="{ on: enrollOnly }" @click="enrollOnly = !enrollOnly; resetPage()">
             报名单待补录 ({{ enrollPending.length }})
           </button>
         </div>
@@ -66,18 +76,29 @@
         <span class="small muted">共 {{ displayOrders.length }} 单</span>
       </div>
 
-      <div v-if="displayOrders.length" class="table-wrap" style="margin-top: 10px">
+      <div v-if="loadError" class="error-panel" role="alert" style="margin-top: 10px">
+        <b>订单加载失败</b>
+        <span>{{ loadError }}</span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" @click="refresh">重试</button>
+      </div>
+
+      <div v-if="loading && !orders.length" class="card pad-sm" style="margin-top: 10px" aria-busy="true" aria-label="订单加载中">
+        <div v-for="n in 6" :key="'sk-row-' + n" class="skeleton skeleton-row"></div>
+      </div>
+
+      <div v-if="displayOrders.length" class="table-wrap table-scroll" style="margin-top: 10px">
         <table class="table">
           <thead>
             <tr>
               <th>单号</th><th>学员</th><th>类型</th><th>课时</th>
               <th v-if="canCreateOrder">应收</th><th v-if="canCreateOrder">优惠</th>
               <th v-if="canCreateOrder">实收</th><th v-if="canCreateOrder">欠费</th>
-              <th>状态</th><th>备注</th><th>开单时间</th><th></th>
+              <th>状态</th><th>备注</th><th>开单时间</th><th class="col-actions">操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="o in displayOrders" :key="o.id">
+            <tr v-for="o in pagedOrders" :key="o.id">
               <td class="mono small">{{ o.orderNo }}</td>
               <td>
                 <div class="row" style="gap: 6px">
@@ -109,7 +130,7 @@
               </td>
               <td class="small muted" style="max-width: 190px">{{ o.remark || '-' }}</td>
               <td class="small muted">{{ (o.createdAt || '').slice(0, 10) }}</td>
-              <td>
+              <td class="col-actions">
                 <div class="row" style="gap: 4px">
                   <button class="btn btn-sm btn-ghost" @click="openDetail(o)">详情</button>
                   <button v-if="canCreateOrder && !['CANCELLED', 'REFUNDED'].includes(o.status) && (o.status === 'UNPAID' || o.status === 'PENDING_PRICING')"
@@ -118,7 +139,7 @@
                           class="btn btn-sm btn-ghost" @click="applyGift(o)">转赠课</button>
                   <button v-if="canCreateOrder && o.status === 'PENDING_PRICING'"
                           class="btn btn-sm btn-ghost" @click="waiveOrder(o)">减免</button>
-                  <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm btn-primary" @click="reviewGift(o, true)">通过赠课</button>
+                  <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm" @click="reviewGift(o, true)">通过赠课</button>
                   <button v-if="canCreateOrder && o.status === 'PENDING_GIFT'" class="btn btn-sm btn-ghost" @click="reviewGift(o, false)">驳回</button>
                   <button v-if="canCreateOrder && ['UNPAID', 'PARTIAL'].includes(o.status)" class="btn btn-sm" @click="openPay(o)">收款</button>
                   <button v-if="canCreateOrder && o.status === 'UNPAID' && Number(o.paid) === 0"
@@ -130,9 +151,25 @@
           </tbody>
         </table>
       </div>
-      <div v-else class="empty">
+      <div v-if="displayOrders.length" class="pager">
+        <span class="pager-info">共 {{ displayOrders.length }} 单 · 第 {{ page }} / {{ totalPages }} 页</span>
+        <span class="spacer"></span>
+        <select v-model.number="pageSize" class="select" style="width: 96px" aria-label="每页条数" @change="resetPage">
+          <option :value="20">20 条/页</option>
+          <option :value="50">50 条/页</option>
+        </select>
+        <button class="btn btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
+        <button class="btn btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
+      </div>
+      <div v-else-if="!loading && !loadError" class="empty">
         <b>还没有收费订单</b>
-        点右上角「开收费单」，收款到账后自动发放课时
+        当前筛选条件下没有订单，点下方按钮开第一张收费单
+        <div class="empty-actions">
+          <button v-if="canCreateOrder" class="btn btn-sm btn-primary" @click="openCreateOrder">
+            <Icon name="plus" :size="14" /> 开收费单
+          </button>
+          <button class="btn btn-sm" @click="restoreRange">恢复本月筛选</button>
+        </div>
       </div>
     </div>
 
@@ -180,12 +217,12 @@
           <span class="spacer"></span>
           <span class="small muted">审批通过后自动扣课时并作废订单</span>
         </div>
-        <div v-if="refunds.length" class="table-wrap" style="margin-top: 10px">
+        <div v-if="refunds.length" class="table-wrap table-scroll" style="margin-top: 10px">
           <table class="table">
             <thead>
               <tr>
                 <th>申请时间</th><th>学员</th><th>单号</th><th>申请金额</th><th>审批金额</th><th>扣回课时</th>
-                <th>状态</th><th>退款方式</th><th>流水号</th><th>申请人 / 审批人</th><th></th>
+                <th>状态</th><th>退款方式</th><th>流水号</th><th>申请人 / 审批人</th><th class="col-actions">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -203,10 +240,10 @@
                 </td>
                 <td class="small muted">{{ r.refundNo || '-' }}</td>
                 <td class="small muted">{{ r.applicantName || '-' }} / {{ r.reviewerName || '-' }}</td>
-                <td>
+                <td class="col-actions">
                   <button class="btn btn-sm btn-ghost" @click="openRefundDetail(r)">详情</button>
                   <button v-if="canCreateOrder && r.backfillPending" class="btn btn-sm" @click="backfillRefundRow(r)">回填</button>
-                  <button v-if="canCreateOrder && r.status === 'PENDING'" class="btn btn-sm btn-primary" @click="openReview(r)">审批</button>
+                  <button v-if="canCreateOrder && r.status === 'PENDING'" class="btn btn-sm" @click="openReview(r)">审批</button>
                 </td>
               </tr>
             </tbody>
@@ -339,13 +376,20 @@
     <Drawer :open="orderOpen" title="开收费单" @close="orderOpen = false">
       <div class="stack">
         <div class="field">
-          <label>学员</label>
-          <select v-model="orderForm.studentId" class="select" @change="loadOrderPreview">
-            <option :value="null">选择学员</option>
-            <option v-for="s in students" :key="s.id" :value="s.id">
-              {{ s.name }}（余 {{ s.remainingLessons }} 课时）
-            </option>
-          </select>
+          <label for="order-student">学员</label>
+          <!-- 30+ 学员改用可搜索 combobox：按姓名 / 家长 / 手机号过滤，必须点选后才允许提交 -->
+          <input id="order-student" v-model="studentQuery" class="input" autocomplete="off"
+                 placeholder="搜索姓名 / 家长 / 手机号" role="combobox" aria-controls="order-student-list"
+                 :aria-expanded="studentListOpen" @focus="studentListOpen = true" @input="onStudentInput" />
+          <div v-if="studentListOpen" id="order-student-list" class="combo-list" role="listbox" aria-label="学员候选">
+            <button v-for="s in studentMatches" :key="s.id" class="combo-item"
+                    :class="{ on: orderForm.studentId === s.id }" role="option"
+                    :aria-selected="orderForm.studentId === s.id" @click="pickOrderStudent(s)">
+              <b>{{ s.name }}</b>
+              <span>{{ s.className || '未分班' }} · 余 {{ s.remainingLessons }} 课时<template v-if="s.parentPhone"> · {{ String(s.parentPhone).slice(-4) }}</template></span>
+            </button>
+            <div v-if="!studentMatches.length" class="combo-empty">没有匹配的学员</div>
+          </div>
         </div>
         <div class="field-row">
           <div class="field">
@@ -845,7 +889,7 @@
               </template>
             </div>
           </div>
-          <div v-else class="empty">撤销后回收课时并冲减台账成本，不影响订单实收与退款额</div>
+          <div v-else class="empty"><b>还没有赠课撤销记录</b>撤销后回收课时并冲减台账成本，不影响订单实收与退款额</div>
         </div>
 
         <div class="card pad-sm">
@@ -870,7 +914,7 @@
               </div>
             </div>
           </div>
-          <div v-else class="empty">家长申请后这里会出现开票任务</div>
+          <div v-else class="empty"><b>还没有开票任务</b>家长申请后这里会出现开票任务</div>
           <div v-if="issueTarget" class="stack" style="margin-top: 12px">
             <div class="field-row">
               <div class="field">
@@ -897,7 +941,7 @@
         <button class="btn btn-sm" @click="detailOpen = false">关闭</button>
         <button v-if="Number(detailOrder.unpaid) > 0" class="btn btn-sm btn-primary"
                 @click="openPay(detailOrder)">去收款</button>
-        <button v-else class="btn btn-sm" @click="openRefund(detailOrder)">发起退费</button>
+        <button v-else class="btn btn-sm btn-danger" @click="confirmRefund(detailOrder)">发起退费</button>
       </div>
     </Drawer>
 
@@ -957,7 +1001,7 @@
   </div>
 </template>
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, downloadCsv } from '../../api'
 import { promotionApi } from '../../api/promotion'
@@ -1000,6 +1044,12 @@ const saving = ref(false)
 const toast = ref('')
 const status = ref('ALL')
 const enrollOnly = ref(false)
+// 三态与分页：error 只在请求失败时出现，空态只在成功且无数据时出现
+const loadError = ref('')
+const page = ref(1)
+const pageSize = ref(20)
+const studentQuery = ref('')
+const studentListOpen = ref(false)
 const range = reactive({ from: monthStart(), to: today() })
 const summary = ref({})
 const orders = ref([])
@@ -1143,7 +1193,7 @@ const refundStatusOptions = [
 const reviewOpen = ref(false)
 const reviewTarget = ref(null)
 const reviewForm = reactive({
-  refundMethod: 'WECHAT', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
+  refundMethod: 'CASH', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
 })
 
 // 退费详情只读：申请金额与审批金额分开看，审批后金额被改过也能追溯原始申请
@@ -1606,6 +1656,21 @@ const enrollPending = computed(() => orders.value.filter((o) => (
   && o.status === 'PENDING_PRICING'
 )))
 const displayOrders = computed(() => (enrollOnly.value ? enrollPending.value : orders.value))
+const totalPages = computed(() => Math.max(1, Math.ceil(displayOrders.value.length / pageSize.value)))
+const pagedOrders = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return displayOrders.value.slice(start, start + pageSize.value)
+})
+const studentMatches = computed(() => {
+  const kw = studentQuery.value.trim().toLowerCase()
+  const list = kw
+    ? students.value.filter((s) => `${s.name || ''} ${s.parentName || ''} ${s.parentPhone || ''}`.toLowerCase().includes(kw))
+    : students.value.slice(0, 8)
+  return list.slice(0, 20)
+})
+const resetPage = () => { page.value = 1 }
+// 筛选或数据变化后页码越界时收回有效范围
+watch(totalPages, (n) => { if (page.value > n) page.value = n })
 
 const notify = (text) => {
   toast.value = text
@@ -1626,6 +1691,7 @@ const statusTone = (s) => ({
 // 返回是否加载成功，供查询按钮判断是否提示「已刷新」
 const loadOrders = async () => {
   loading.value = true
+  loadError.value = ''
   try {
     const data = await api.orders({ status: status.value, from: range.from, to: range.to })
     orders.value = data.items || []
@@ -1633,7 +1699,13 @@ const loadOrders = async () => {
     await loadRevokeMap()
     return true
   } catch (e) {
-    notify(e.message)
+    loadError.value = e.message || '网络异常，请检查网络后重试'
+    // 失败时同步清空关联计数，避免「收费订单 0 / 退费台账 27」并存
+    orders.value = []
+    summary.value = {}
+    refunds.value = []
+    refundSummary.value = {}
+    notify(loadError.value)
     return false
   } finally {
     loading.value = false
@@ -1671,14 +1743,24 @@ const refresh = async () => {
   if (refreshing.value) return
   const started = Date.now()
   refreshing.value = true
+  page.value = 1
   try {
-    let ok = await loadOrders()
-    if (canCreateOrder.value) ok = (await loadRefunds()) && ok
+    const ok = await loadOrders()
+    // 订单失败时不再单独拉退费台账，避免出现「收费订单 0 / 退费台账 27」的错位计数
+    if (ok && canCreateOrder.value) await loadRefunds()
     if (ok) notify('已刷新')
   } finally {
     await holdMin(started)
     refreshing.value = false
   }
+}
+
+// 空态里的「恢复本月筛选」：把日期拨回本月并重新查询
+const restoreRange = () => {
+  range.from = monthStart()
+  range.to = today()
+  page.value = 1
+  loadOrders()
 }
 
 const loadStudents = async () => {
@@ -1704,6 +1786,9 @@ const selectStudent = async (student) => {
 
 const openCreateOrder = async () => {
   if (!students.value.length) await loadStudents()
+  const preset = students.value.find((s) => s.id === activeStudentId.value)
+  studentQuery.value = preset ? preset.name : ''
+  studentListOpen.value = false
   Object.assign(orderForm, {
     studentId: activeStudentId.value, courseId: null, type: 'ENROLL', lessons: 96,
     amount: 0, discount: 0, paid: 0, payMethod: 'WECHAT', remark: '', addLessons: true, promotionId: null,
@@ -1714,6 +1799,26 @@ const openCreateOrder = async () => {
   orderPreviewHint.value = ''
   orderOpen.value = true
   await loadOrderPreview()
+}
+
+// 学员 combobox：输入即过滤，未点选候选项时清空 studentId，避免提交到上一个学员
+const onStudentInput = () => {
+  studentListOpen.value = true
+  orderForm.studentId = null
+  orderForm.promotionId = null
+  orderPreview.value = []
+}
+const pickOrderStudent = (student) => {
+  orderForm.studentId = student.id
+  studentQuery.value = student.name
+  studentListOpen.value = false
+  loadOrderPreview()
+}
+
+// 退费是破坏性操作：先二次确认，再打开退费申请
+const confirmRefund = (order) => {
+  if (!window.confirm(`确认为「${order.studentName}」发起退费？审批通过后会扣回课时并作废订单。`)) return
+  openRefund(order)
 }
 
 // 下单页试算：按当前学员与应收金额拉出可用优惠，供开单人选择
@@ -2032,7 +2137,11 @@ const loadRefunds = async () => {
     refundSummary.value = data.summary || {}
     return true
   } catch (e) {
-    notify(e.message)
+    // 与订单列表保持同一口径：失败时两边都归零并展示错误态
+    refunds.value = []
+    refundSummary.value = {}
+    loadError.value = e.message || '退费台账加载失败'
+    notify(loadError.value)
     return false
   }
 }
@@ -2056,7 +2165,7 @@ const openReview = (record) => {
   reviewTarget.value = record
   reviewForm.amount = Number(record.amount) || 0
   reviewForm.refundLessons = Number(record.lessons) || 0
-  reviewForm.refundMethod = record.refundMethod || 'WECHAT'
+  reviewForm.refundMethod = record.refundMethod || 'CASH'
   reviewForm.refundNo = record.refundNo || ''
   reviewForm.reviewRemark = ''
   reviewForm.reason = ''
@@ -2123,7 +2232,20 @@ onMounted(async () => {
     from.setDate(from.getDate() - 90)
     range.from = from.toISOString().slice(0, 10)
   }
-  await Promise.all([loadOrders(), loadStudents(), canCreateOrder.value ? loadRefunds() : Promise.resolve()])
+  // 待办「去处理」跳转：?tab=refund&refundId=123 直接打开退费台账的审批抽屉（字段完整，一次通过）
+  const wantRefund = String(route.query.tab || '') === 'refund'
+  // 先订单后退费：订单失败时两处计数一起归零，不出现 0 与 27 并存
+  const ok = await loadOrders()
+  if (ok && canCreateOrder.value) {
+    await loadRefunds()
+    if (wantRefund) {
+      tab.value = 'refunds'
+      const refundId = Number(route.query.refundId || 0)
+      const record = refundId ? refunds.value.find((item) => Number(item.id) === refundId) : null
+      if (record) openReview(record)
+    }
+  }
+  await loadStudents()
   api.payChannels().then((data) => { payChannels.value = data || {} }).catch(() => {})
   try {
     courses.value = await api.courses()
@@ -2137,11 +2259,18 @@ onUnmounted(stopOnlinePoll)
 .hours-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 12px; align-items: start; }
 @media (max-width: 1080px) { .hours-grid { grid-template-columns: 1fr; } }
 .stu-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 620px; overflow-y: auto; }
-.stu-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; background: var(--card); text-align: left; cursor: pointer; }
+.stu-item { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; background: var(--card); text-align: left; cursor: pointer; }
 .stu-item.on { border-color: var(--pine); background: var(--jade-soft); }
 .stu-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.mini { background: var(--paper); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.mini { background: var(--paper); border-radius: var(--r-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .mini b { font-size: 22px; color: var(--pine-deep); }
 .cls-title { font-size: 15.5px; }
-.quote-box { background: var(--paper); border: 1px dashed var(--line-2); border-radius: 11px; padding: 10px 12px; }
+.quote-box { background: var(--paper); border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: 10px 12px; }
+/* 学员搜索候选：浮层限制高度，避免撑高抽屉 */
+.combo-list { margin-top: 4px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); max-height: 220px; overflow-y: auto; box-shadow: var(--shadow-1); }
+.combo-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 8px 11px; border: 0; background: transparent; color: var(--ink); }
+.combo-item:hover, .combo-item.on { background: var(--c-surface-2); }
+.combo-item b { font-size: 13px; }
+.combo-item span { font-size: 11.5px; color: var(--ink-3); }
+.combo-empty { padding: 10px 11px; font-size: 12px; color: var(--ink-3); }
 </style>

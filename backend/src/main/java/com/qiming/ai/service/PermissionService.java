@@ -73,7 +73,8 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/leave", "请假审批");
         MENU_CATALOG.put("/pc/makeups", "补课管理");
         MENU_CATALOG.put("/pc/student-changes", "学员异动");
-        MENU_CATALOG.put("/pc/approvals", "审批中心");
+        MENU_CATALOG.put("/pc/todos", "待办");
+        MENU_CATALOG.put("/pc/message-center", "消息");
         MENU_CATALOG.put("/pc/checkin", "打卡纠音");
         MENU_CATALOG.put("/pc/feedback", "课后反馈");
         MENU_CATALOG.put("/pc/homework", "作业批改");
@@ -87,7 +88,7 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/renewals", "续费管理");
         MENU_CATALOG.put("/pc/inventory", "教具库存");
         MENU_CATALOG.put("/pc/purchase", "采购单");
-        MENU_CATALOG.put("/pc/notices", "提醒中心");
+        MENU_CATALOG.put("/pc/notices", "上课提醒");
         MENU_CATALOG.put("/pc/reports", "教务报表");
         MENU_CATALOG.put("/pc/payroll", "教师课酬");
         MENU_CATALOG.put("/pc/staff", "员工与岗位");

@@ -14,10 +14,10 @@
     </div>
 
     <router-link v-if="auth.user?.role !== 'PARENT'" to="/m/todos" class="m-row acc todo-entry"
-                 :aria-label="`待办中心，待处理 ${todosCount} 条，共 ${todosTotal} 条`">
+                 :aria-label="`待办，待处理 ${todosCount} 条，共 ${todosTotal} 条`">
       <Icon name="bell" :size="18" />
       <div class="meta">
-        <b class="todo-title">待办中心 ·<i class="todo-count" :class="{ zero: !todosCount }" aria-hidden="true">{{ todosCount }}</i></b>
+        <b class="todo-title">待办 ·<i class="todo-count" :class="{ zero: !todosCount }" aria-hidden="true">{{ todosCount }}</i></b>
         <span>{{ todoSub }}</span>
       </div>
       <Icon name="arrow" :size="15" />
@@ -37,6 +37,11 @@
 
     <h2 class="m-sec">账号与设置</h2>
     <div class="m-list">
+      <router-link to="/m/messages" class="m-row acc">
+        <Icon name="bell" :size="18" />
+        <div class="meta"><b>消息</b><span>我收到的系统通知与业务提醒</span></div>
+        <Icon name="arrow" :size="15" />
+      </router-link>
       <button class="m-row acc" @click="pwdOpen = true">
         <Icon name="user" :size="18" />
         <div class="meta"><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
@@ -126,7 +131,7 @@ const todoSub = computed(() => {
     const leave = Number(badges.value.leavesTodo || 0)
     // 点评 / 作业 / 请假是独立业务待办，不在待办中心总数里：
     // 用「另有」并列展示，不再用「其中」制造归属关系，避免 9+1+1 与总数对不上
-    return `待办中心 待处理 ${todosCount.value} / 共 ${todosTotal.value}；另有待点评 ${checkin} 条、待批改作业 ${homework} 条、待审请假 ${leave} 条`
+    return `待办 待处理 ${todosCount.value} / 共 ${todosTotal.value}；另有待点评 ${checkin} 条、待批改作业 ${homework} 条、待审请假 ${leave} 条`
   }
   return todosCount.value > 0
     ? `待处理 ${todosCount.value} 条 / 共 ${todosTotal.value} 条，点进来看具体待办`
@@ -138,13 +143,8 @@ const itemSub = (item) => (item.path === '/m/review'
   ? `今日打卡 ${todayCheckins.value} / 待点评 ${checkinPending.value}`
   : item.sub)
 
-// 宫格按实际项数选列数：1~3 项用 3 列，整行铺满；剩余行只有 1 个时也降到 3 列，避免整行空位
-const gridCols = (count) => {
-  if (count <= 4) return count === 4 ? 4 : 3
-  if (count % 4 === 0) return 4
-  if (count % 3 === 0) return 3
-  return count % 4 === 1 ? 3 : 4
-}
+// 宫格统一 4 列：同一页不再 3/4 列混排，说明文字统一 12px，纵向节奏一致
+const gridCols = () => 4
 
 onMounted(async () => {
   try {
@@ -190,7 +190,7 @@ const menus = {
         { path: '/m/leaves', label: '请假审批', sub: '家长请假处理', icon: 'check' },
         { path: '/m/coursewares', label: '在线课件', sub: '上课直接打开', icon: 'book' },
         { path: '/m/album', label: '课堂相册', sub: '照片视频分享', icon: 'image' },
-        { path: '/m/notices', label: '提醒中心', sub: '上课提醒触达', icon: 'bell' },
+        { path: '/m/notices', label: '上课提醒', sub: '上课提醒触达', icon: 'bell' },
         { path: '/m/feedback', label: '课后反馈', sub: '一键生成反馈', icon: 'feedback' },
         { path: '/m/checkin', label: '打卡纠音', sub: '录音与评分', icon: 'mic' },
         { path: '/m/review', label: '打卡点评', sub: '确认老师点评', icon: 'checkin' }
@@ -219,7 +219,7 @@ const menus = {
         { path: '/m/feedback', label: '课后反馈', sub: '说一句就够', icon: 'feedback' },
         { path: '/m/payroll', label: '我的工资条', sub: '已确认 / 已发放课酬', icon: 'wallet' },
         { path: '/m/album', label: '课堂相册', sub: '上传照片视频', icon: 'image' },
-        { path: '/m/notices', label: '提醒中心', sub: '上课提醒', icon: 'bell' },
+        { path: '/m/notices', label: '上课提醒', sub: '上课提醒', icon: 'bell' },
         { path: '/m/leaves', label: '请假审批', sub: '本班请假处理', icon: 'check' }
       ]
     },
@@ -237,7 +237,8 @@ const menus = {
       items: [
         { path: '/m/leads', label: '线索跟进', sub: '我的线索与公海', icon: 'leads' },
         { path: '/m/trials', label: '试听跟进', sub: '邀约与到店', icon: 'target' },
-        { path: '/m/wecom', label: '企微消息', sub: '直接回复家长', icon: 'chat' }
+        { path: '/m/wecom', label: '企微消息', sub: '直接回复家长', icon: 'chat' },
+        { path: '/m/renewal', label: '续费方案', sub: '课时不足与到期跟进', icon: 'renew' }
       ]
     }
   ],
@@ -327,11 +328,11 @@ const logout = () => {
 .todo-count { display: inline-block; vertical-align: 1px; font-style: normal; font-size: 10.5px; line-height: 16px; min-width: 16px; padding: 0 5px; margin-left: 6px; border-radius: 999px; background: var(--cinnabar); color: #fff; text-align: center; font-weight: 600; }
 .todo-count.zero { background: #F1EEE3; color: var(--ink-3); }
 .tile-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.tile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 13px; padding: 12px 4px 10px; text-align: center; }
+.tile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 4px 10px; text-align: center; }
 .tile b { font-size: 12px; color: var(--ink); font-weight: 600; position: relative; display: inline-flex; align-items: center; gap: 3px; }
 .entry-badge { font-style: normal; font-size: 9px; line-height: 14px; min-width: 14px; padding: 0 4px; border-radius: 999px; background: var(--cinnabar); color: #fff; text-align: center; }
-.tile span { font-size: 9.5px; color: var(--ink-3); line-height: 1.35; }
-.tile-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--pine-soft); color: var(--pine); }
+.tile span { font-size: 12px; color: var(--ink-3); line-height: 1.35; }
+.tile-icon { width: 34px; height: 34px; border-radius: var(--r-sm); display: grid; place-items: center; background: var(--pine-soft); color: var(--pine); }
 .acc { cursor: pointer; text-align: left; }
 .acc b { font-size: 14px; }
 .acc.danger b, .acc.danger :deep(svg) { color: var(--cinnabar); }

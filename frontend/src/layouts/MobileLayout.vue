@@ -62,7 +62,7 @@
             </router-link>
             <router-link to="/m/messages" class="acc-item" @click="closeAccount">
               <Icon name="bell" :size="17" />
-              <div><b>站内信</b><span>系统通知与业务提醒</span></div>
+              <div><b>消息</b><span>我收到的系统通知与业务提醒</span></div>
               <Icon name="arrow" :size="15" />
             </router-link>
             <button class="acc-item" @click="pwdOpen = !pwdOpen">
@@ -123,52 +123,53 @@ const hideTopBar = computed(() => isParent.value && route.path === '/m/child/me'
 
 const badgeCount = (tab) => {
   if (!tab.badgeKey) return 0
-  // 「教务」入口关心的是今天要处理的三件事：待点评 + 待批改作业 + 待审请假
+  // 课表角标只统计课表自身的待处理项（待点名 / 待点评课次）；
+  // 待审请假、待批改作业属于审批与作业流程，统一归「待办」，避免同一件事在两处重复计数
   if (tab.badgeKey === 'bossTodo') {
     return Number(badges.value.checkinPending || 0)
-        + Number(badges.value.homeworkTodo || 0) + Number(badges.value.leavesTodo || 0)
   }
   return Number(badges.value[tab.badgeKey] || 0)
 }
 
 const badgeTone = (tab) => ['checkinPending', 'bossTodo', 'noticesToday', 'todos'].includes(tab.badgeKey)
 
-// 每个角色最多 5 个底部入口，其余功能收进「我的」，避免底部栏挤成一排
+// 四个「中心」收成两个一级入口：待办（含审批）与消息。其余功能收进「我的」，不丢入口。
+// 课表仅教务角色可访问，销售 / 财务保留各自的主入口，第三位统一是「待办」。
 const roleTabs = {
   BOSS: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
-    { path: '/m/leads', label: '招生', icon: 'leads', badgeKey: 'leadsPending' },
-    { path: '/m/schedule', label: '教务', icon: 'clock', badgeKey: 'bossTodo' },
-    { path: '/m/reports', label: '经营', icon: 'chart' },
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/home', label: '首页', icon: 'home' },
+    { path: '/m/schedule', label: '课表', icon: 'clock', badgeKey: 'bossTodo' },
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   PLATFORM_ADMIN: [
-    { path: '/m/platform', label: '平台', icon: 'dashboard' },
-    { path: '/m/home', label: '工作台', icon: 'home' },
-    { path: '/m/reports', label: '经营', icon: 'chart' },
-    // 「我的」气泡与「我的」页待办中心同源（badges.todos）
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/home', label: '首页', icon: 'home' },
+    { path: '/m/schedule', label: '课表', icon: 'clock', badgeKey: 'bossTodo' },
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   TEACHER: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/schedule', label: '课表', icon: 'clock' },
-    { path: '/m/review', label: '点评', icon: 'checkin', badgeKey: 'checkinPending' },
-    { path: '/m/feedback', label: '反馈', icon: 'feedback' },
-    // 「我的」气泡只显示待办总数，与「我的」页待办中心数字一致，不再叠加作业 / 请假
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   FINANCE: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/reports', label: '报表', icon: 'chart' },
-    { path: '/m/month-close', label: '月结', icon: 'wallet' },
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   SALES: [
-    { path: '/m/home', label: '工作台', icon: 'home' },
+    { path: '/m/home', label: '首页', icon: 'home' },
     { path: '/m/leads', label: '线索', icon: 'leads', badgeKey: 'leadsPending' },
-    { path: '/m/trials', label: '试听', icon: 'target', badgeKey: 'trialsTodo' },
-    { path: '/m/wecom', label: '企微', icon: 'chat', badgeKey: 'wecomUnread' },
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'todos' }
+    { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
+    { path: '/m/messages', label: '消息', icon: 'bell', badgeKey: 'messagesUnread' },
+    { path: '/m/more', label: '我的', icon: 'user' }
   ],
   PARENT: [
     { path: '/m/child', label: '孩子', icon: 'home' },
@@ -183,7 +184,9 @@ const roleTabs = {
 const tabs = computed(() => roleTabs[auth.user?.role] || roleTabs.TEACHER)
 
 // 底部 tab 一律精确匹配当前路径：/m/child/me 下只有「我的」高亮，「孩子」不再跟着亮
-const isActive = (tab) => !!tab.path && route.path === tab.path
+// 二级页（上课提醒等）归属父级 tab，进入后父级仍高亮，避免出现「没有任何 tab 选中」的死胡同
+const SUB_PAGE_PARENT = { '/m/notices': '/m/more', '/m/leaves': '/m/todos', '/m/renewal': '/m/todos' }
+const isActive = (tab) => !!tab.path && (route.path === tab.path || SUB_PAGE_PARENT[route.path] === tab.path)
 
 const roleName = (role) => ({
   BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
@@ -301,7 +304,7 @@ watch(() => route.path, () => {
 .avatar.account-btn { border: none; font-size: 13px; font-weight: 600; cursor: pointer; width: 44px; height: 44px; border-radius: 12px; }
 .account-btn { border: none; font-size: 12px; font-weight: 600; cursor: pointer; }
 .m-tabs { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: min(560px, 100%); display: grid; grid-template-columns: repeat(5, 1fr); background: rgba(255,253,247,.96); border-top: 1px solid var(--line); padding: 7px 4px calc(7px + env(safe-area-inset-bottom)); backdrop-filter: blur(10px); z-index: 40; }
-.m-tab { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--ink-3); padding: 4px 0; border-radius: 9px; position: relative; background: none; border: 0; font-family: inherit; cursor: pointer; }
+.m-tab { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; color: var(--ink-3); padding: 4px 0; border-radius: var(--r-sm); position: relative; background: none; border: 0; font-family: inherit; cursor: pointer; }
 .m-tab.on { color: var(--cinnabar); }
 .tab-badge { position: absolute; top: 0; right: 50%; transform: translateX(16px); background: var(--cinnabar); color: #fff; font-size: 9px; font-style: normal; line-height: 14px; min-width: 14px; text-align: center; border-radius: 999px; padding: 0 3px; box-shadow: 0 0 0 2px rgba(255,253,247,.96); }
 .tab-badge.amber { background: var(--amber, #B7791F); }
@@ -314,7 +317,7 @@ watch(() => route.path, () => {
 .acc-item.danger { color: var(--cinnabar); border-color: var(--warn-border); background: #FFF8F5; }
 .acc-item.danger b { color: var(--cinnabar); }
 .acc-tip { margin-top: 14px; text-align: center; }
-.acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+.acc-pwd { margin-top: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); }
 /* 整屏个人中心：覆盖顶部标题与底部导航，家长点「我的」后看到的是独立页面而不是孩子页 */
 .acc-page { position: fixed; inset: 0; z-index: 70; background: var(--paper); display: flex; flex-direction: column; animation: accIn .18s ease; }
 @keyframes accIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }

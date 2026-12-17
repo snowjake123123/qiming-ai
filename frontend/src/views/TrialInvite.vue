@@ -191,7 +191,7 @@ onMounted(async () => {
 .invite { min-height: 100vh; background: var(--paper); padding: 20px 14px 40px; display: flex; justify-content: center; }
 .invite-card { width: 100%; max-width: 480px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; height: fit-content; }
 .invite-head { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; border-bottom: 1px dashed var(--line-2); }
-.invite-head .seal { width: 36px; height: 36px; border: 1.4px solid var(--seal-border); color: var(--cinnabar); border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 14px; transform: rotate(-4deg); }
+.invite-head .seal { width: 36px; height: 36px; border: 1.4px solid var(--seal-border); color: var(--cinnabar); border-radius: var(--r-sm); display: grid; place-items: center; font-family: var(--kai); font-size: 14px; transform: rotate(-4deg); }
 .invite-head b { display: block; font-size: 15px; color: var(--pine-deep); }
 .invite-head span { font-size: 11px; color: var(--ink-3); }
 .invite-title { margin-top: 14px; font-size: 19px; font-weight: 700; color: var(--pine-deep); }

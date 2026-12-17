@@ -441,9 +441,9 @@ onMounted(loadMeta)
 .timeline { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; max-height: 560px; overflow-y: auto; }
 .tl-row { display: flex; align-items: stretch; gap: 10px; }
 .tl-time { width: 46px; flex: none; font-size: 12px; color: var(--ink-3); padding-top: 9px; text-align: right; }
-.tl-slot { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; padding: 0 12px; border: 1px dashed var(--line-2); border-radius: 9px; background: #fff; color: var(--ink-2); font-size: 12.5px; cursor: pointer; transition: .16s; }
+.tl-slot { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; padding: 0 12px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); background: #fff; color: var(--ink-2); font-size: 12.5px; cursor: pointer; transition: .16s; }
 .tl-slot:hover { border-color: var(--pine); color: var(--pine); background: var(--jade-soft); }
-.tl-busy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 12px; border-radius: 9px; border: 1px solid var(--line); border-left: 3px solid var(--pine); background: var(--card); }
+.tl-busy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); border-left: 3px solid var(--pine); background: var(--card); }
 .tl-busy b { font-size: 12.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-busy.makeup { border-left-color: var(--amber); }
 .tl-busy.trial { border-left-color: var(--cinnabar); }

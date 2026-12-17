@@ -159,14 +159,17 @@ public class ApprovalCenterService {
     /**
      * 统一审批入口：不管来自审批中心还是原业务页面，都走同一套服务端逻辑。
      * lessonId 仅在请假审批时使用：审批人在通过前补选的课次。
+     * 退费通过时可带退款方式 / 流水号 / 实退金额与课时，缺省沿用申请单上的值。
      */
     @Transactional
-    public Map<String, Object> review(String type, Long id, boolean approve, String remark, Long lessonId) {
+    public Map<String, Object> review(String type, Long id, boolean approve, String remark, Long lessonId,
+                                      String refundMethod, String refundNo,
+                                      BigDecimal amount, Integer refundLessons) {
         String kind = safe(type).toUpperCase();
         return switch (kind) {
             case TYPE_LEAVE -> reviewLeave(id, approve, remark, lessonId);
             case TYPE_REFUND -> reviewRefund(id, approve ? "DONE" : "REJECTED",
-                    null, null, null, null, remark);
+                    refundMethod, refundNo, amount, refundLessons, remark);
             case TYPE_CHANGE -> studentChangeService.review(id, approve, remark);
             default -> throw new BizException("审批类型不合法");
         };

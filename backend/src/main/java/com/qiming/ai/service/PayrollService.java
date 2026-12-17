@@ -189,9 +189,11 @@ public class PayrollService {
                         "该月课酬已作废，重算不覆盖作废记录；如需恢复请重新生成或走补发"));
                 continue;
             }
-            boolean createNewVersion = latest != null && STATUS_CONFIRMED.equals(latest.getStatus());
+            boolean createNewVersion = latest != null
+                    && (STATUS_CONFIRMED.equals(latest.getStatus()) || STATUS_SUPERSEDED.equals(latest.getStatus()));
             if (createNewVersion) {
-                // 已确认的版本不覆盖：生成新版本，旧版置 SUPERSEDED
+                // 已确认的版本不覆盖：生成新版本，旧版置 SUPERSEDED；
+                // 已经是 SUPERSEDED 的历史版本金额与课时必须冻结，只链接新版本，不再改写
                 EduTeacherPayroll version = new EduTeacherPayroll();
                 version.setOrgId(orgId);
                 version.setTeacherId(teacherId);
@@ -203,11 +205,13 @@ public class PayrollService {
                 version.setCreatedAt(now);
                 fillCalculation(version, rule, lessonCount, consumedCount, attendanceCount, amount, userId, now);
                 payrollMapper.insert(version);
-                latest.setStatus(STATUS_SUPERSEDED);
-                latest.setSupersededById(version.getId());
-                latest.setUpdatedAt(now);
-                payrollMapper.updateById(latest);
-                superseded++;
+                if (!STATUS_SUPERSEDED.equals(latest.getStatus())) {
+                    latest.setStatus(STATUS_SUPERSEDED);
+                    latest.setSupersededById(version.getId());
+                    latest.setUpdatedAt(now);
+                    payrollMapper.updateById(latest);
+                    superseded++;
+                }
                 created++;
                 continue;
             }

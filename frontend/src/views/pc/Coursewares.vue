@@ -687,12 +687,12 @@ onMounted(load)
 .cw-meta { min-height: 16px; }
 .cw-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; }
 .preview-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; align-items: center; }
-.preview-strip img { width: 92px; height: 60px; object-fit: cover; object-position: top; border-radius: 7px; border: 1px solid var(--line); }
+.preview-strip img { width: 92px; height: 60px; object-fit: cover; object-position: top; border-radius: var(--r-sm); border: 1px solid var(--line); }
 .version-list { display: flex; flex-direction: column; gap: 8px; }
-.version-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--card); }
+.version-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: var(--card); }
 .version-main { flex: 1; min-width: 0; }
 .version-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-.grant-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px; border: 1px dashed var(--line-2); border-radius: 10px; }
+.grant-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); }
 .check { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); }
 @media (max-width: 700px) {
   .stat-strip { grid-template-columns: repeat(2, 1fr); }

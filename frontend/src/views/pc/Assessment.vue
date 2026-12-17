@@ -173,7 +173,7 @@ onMounted(async () => {
 .dim-label { font-size: 12.5px; color: var(--ink-2); }
 .range { width: 100%; accent-color: var(--cinnabar); }
 .num-input { text-align: center; padding: 5px 6px; }
-.history-item { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 9px 11px; }
+.history-item { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 9px 11px; }
 .history-item:hover { border-color: var(--pine); }
 .suggest { margin-top: 12px; }
 .suggest ol { margin-top: 6px; display: flex; flex-direction: column; gap: 5px; counter-reset: item; }

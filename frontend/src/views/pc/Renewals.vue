@@ -356,7 +356,7 @@ onMounted(async () => {
 .reason { max-width: 260px; font-size: 12.5px; color: var(--ink-2); }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .tiers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.tier { border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px; }
+.tier { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 11px; }
 .tier.hot { border: 1.5px solid var(--cinnabar); background: #FFF8F4; }
 .tier-num { font-size: 22px; color: var(--pine-deep); margin: 2px 0; }
 .tier-num small { font-size: 10px; color: var(--ink-3); margin-left: 2px; }

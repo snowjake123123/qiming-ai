@@ -148,7 +148,7 @@
           <div class="card-title">续费判断</div>
           <div class="info-line" style="margin-top: 8px">{{ report.reason }}</div>
           <div class="info-line" style="margin-top: 8px"><b>建议动作：</b>{{ report.suggestion }}</div>
-          <div class="small muted" style="margin-top: 8px">系统已生成续费任务与负责人待办，可在「续费管理 / 待办中心」继续跟进。</div>
+          <div class="small muted" style="margin-top: 8px">系统已生成续费任务与负责人待办，可在「续费管理 / 待办」继续跟进。</div>
         </div>
 
         <div class="row" style="gap: 8px">

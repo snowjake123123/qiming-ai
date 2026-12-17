@@ -904,21 +904,21 @@ onMounted(() => {
 .danger:hover { border-color: var(--cinnabar); color: var(--cinnabar); background: var(--cinnabar-soft); }
 .servicer-box { border-top: 1px dashed var(--line-2); padding-top: 10px; }
 .servicer-error { color: var(--cinnabar); }
-.servicer-error-box { border: 1px solid #E7C9BF; background: var(--cinnabar-soft); border-radius: 10px; padding: 9px 11px; }
-.member-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; }
+.servicer-error-box { border: 1px solid #E7C9BF; background: var(--cinnabar-soft); border-radius: var(--r-sm); padding: 9px 11px; }
+.member-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; background: #fff; }
 .divider { height: 1px; background: var(--line); }
 .qr { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px; }
-.qr img { width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.qr img { width: 180px; height: 180px; border: 1px solid var(--line); border-radius: var(--r-sm); background: #fff; }
 .scope-chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 12px; color: var(--ink-2); cursor: pointer; background: var(--card); }
 .scope-chip.on { border-color: var(--pine); background: var(--jade-soft); color: var(--pine-deep); }
 
-.ai-hero { background: linear-gradient(135deg, #EAF3EE, #F7F3E7); border: 1px solid #DCE7DD; border-radius: 14px; padding: 12px 14px; }
+.ai-hero { background: linear-gradient(135deg, #EAF3EE, #F7F3E7); border: 1px solid #DCE7DD; border-radius: var(--r-lg); padding: 12px 14px; }
 .ai-hero-stats { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--ink-3); }
 .ai-hero-stats b { color: var(--pine-deep); margin-left: 3px; }
-.ai-section { border: 1px solid var(--line); border-radius: 13px; padding: 12px 13px; background: var(--card); display: flex; flex-direction: column; gap: 10px; }
+.ai-section { border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 13px; background: var(--card); display: flex; flex-direction: column; gap: 10px; }
 .ai-title { font-size: 13px; font-weight: 600; color: var(--pine-deep); display: flex; align-items: center; gap: 6px; }
 .tone-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-.tone-chip { text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; background: var(--card); display: flex; flex-direction: column; gap: 1px; }
+.tone-chip { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px 9px; background: var(--card); display: flex; flex-direction: column; gap: 1px; }
 .tone-chip b { font-size: 12px; color: var(--ink); }
 .tone-chip span { font-size: 10.5px; color: var(--ink-3); }
 .tone-chip.on { border-color: var(--pine); background: var(--jade-soft); }
@@ -929,7 +929,7 @@ onMounted(() => {
 .mini-toggle { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: #fff; font-size: 11.5px; color: var(--ink-2); }
 .mini-toggle.on { border-color: var(--pine); background: var(--jade-soft); color: var(--pine-deep); }
 .source-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-.source-card { position: relative; border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 8px 9px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
+.source-card { position: relative; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); padding: 8px 9px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
 .source-card.on { border-color: var(--pine); background: var(--jade-soft); }
 .source-card.off { opacity: .72; }
 .source-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -947,7 +947,7 @@ onMounted(() => {
 .dot-online { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #3FA46A; margin-right: 3px; }
 .chat-body { height: 268px; overflow-y: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 9px; }
 .chat-time { text-align: center; font-size: 10px; color: var(--ink-3); }
-.chat-guide { background: #F7FAF7; border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.chat-guide { background: #F7FAF7; border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: 10px; display: flex; flex-direction: column; gap: 4px; }
 .guide-title { font-size: 12px; font-weight: 600; color: var(--pine-deep); }
 .guide-tips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .guide-tips span { font-size: 9.5px; color: var(--pine); background: var(--jade-soft); border-radius: 999px; padding: 2px 7px; }

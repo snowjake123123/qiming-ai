@@ -14,7 +14,7 @@
         <div class="row" style="margin-bottom: 14px">
           <h3 :id="titleId" style="font-size: 17px; color: var(--pine-deep)">{{ title }}</h3>
           <span class="spacer"></span>
-          <button class="btn btn-sm btn-ghost" aria-label="关闭弹窗" title="关闭弹窗" @click="close"><Icon name="close" :size="15" /></button>
+          <button class="btn btn-sm btn-ghost drawer-close" aria-label="关闭弹窗" title="关闭弹窗" @click="close"><Icon name="close" :size="16" /></button>
         </div>
         <slot />
       </div>
@@ -135,4 +135,9 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 移动端底部 sheet：宽屏下不再铺满整屏，限制到与移动布局一致的 560px 并居中 */
 .sheet { max-width: 560px; margin: 0 auto; }
+/* 关闭按钮做大到 40×40（移动端 44×44），避免右上角难点中 */
+.drawer-close { width: 40px; height: 40px; padding: 0; flex: none; }
+@media (max-width: 860px) {
+  .drawer-close { width: 44px; height: 44px; }
+}
 </style>

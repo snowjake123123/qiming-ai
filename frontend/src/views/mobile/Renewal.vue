@@ -1,9 +1,15 @@
 <template>
   <div class="m-page calm-m-renewal">
+    <!-- 汇总卡：待跟进作为卡片标题，下面两个数值并列，避免标签夹在两个 0 之间读错 -->
     <div class="overview">
-      <div><b class="mono">{{ highRisk }}</b><span>高风险</span></div>
-      <div><b class="mono">{{ statusCount.TODO }}</b><span>待跟进</span></div>
-      <div><b class="mono">{{ dueSoon }}</b><span>7 天内到期</span></div>
+      <div class="overview-head">
+        <span>待跟进</span>
+        <b class="mono">{{ statusCount.TODO }}</b>
+      </div>
+      <div class="overview-stats">
+        <div><b class="mono">{{ highRisk }}</b><span>高风险</span></div>
+        <div><b class="mono">{{ dueSoon }}</b><span>7 天内到期</span></div>
+      </div>
     </div>
 
     <!-- 状态筛选：默认只看待跟进，标记联系后这条会从当前列表移出，避免「点完没变化」 -->
@@ -31,7 +37,7 @@
         </div>
         <Icon name="arrow" :size="16" />
       </button>
-      <div v-if="!visible.length" class="empty">{{ emptyText }}</div>
+      <div v-if="!visible.length" class="empty"><b>{{ emptyText }}</b>切换上方筛选可查看其他状态的续费任务</div>
     </div>
 
     <Teleport to="body">
@@ -258,23 +264,27 @@ onMounted(load)
 </script>
 
 <style scoped>
-.overview { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px 0; }
-.overview b { display: block; font-size: 23px; color: var(--pine-deep); }
+.overview { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px; }
+.overview-head { display: flex; flex-direction: column; gap: 2px; padding-right: 12px; border-right: 1px solid var(--line); }
+.overview-head span { font-size: 12px; color: var(--ink-3); }
+.overview-head b { font-size: 26px; color: var(--pine-deep); line-height: 1.15; }
+.overview-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: 1; text-align: center; }
+.overview b { display: block; font-size: 21px; color: var(--pine-deep); line-height: 1.2; }
 .overview div:first-child b { color: var(--cinnabar); }
-.overview span { font-size: 10.5px; color: var(--ink-3); }
+.overview span { font-size: 12px; color: var(--ink-3); }
 .status-chips { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 8px; }
 /* chips 命中区统一 44px，与线索页筛选带一致 */
 .status-chips .chip { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 44px; min-width: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); font-size: 12.5px; }
 .status-chips .chip b { font-family: var(--num); font-size: 12.5px; color: var(--ink-3); }
-.status-chips .chip.on { border-color: var(--pine); background: var(--jade-soft); color: var(--pine-deep); font-weight: 600; }
-.status-chips .chip.on b { color: var(--pine-deep); }
+.status-chips .chip.on { border-color: var(--pine); background: var(--pine); color: var(--on-dark); font-weight: 600; }
+.status-chips .chip.on b { color: var(--on-dark); }
 .renew-row { width: 100%; text-align: left; border: 1px solid var(--line); }
 .renew-row .meta b { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .tiers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
-.tier { background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px; }
+.tier { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 11px; }
 .tier.hot { border: 1.5px solid var(--cinnabar); background: #FFF8F4; }
 .tier b { font-size: 12.5px; }
-.renew-form { margin-top: 10px; border: 1px dashed var(--line-2); border-radius: 11px; padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
+.renew-form { margin-top: 10px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
 .tier-num { font-size: 22px; color: var(--pine-deep); margin: 2px 0; }
 .tier-num small { font-size: 10px; color: var(--ink-3); margin-left: 2px; }
 </style>

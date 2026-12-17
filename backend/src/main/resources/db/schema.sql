@@ -21,9 +21,12 @@ CREATE TABLE IF NOT EXISTS sys_user (
   password VARCHAR(160) NOT NULL,
   role VARCHAR(16) NOT NULL COMMENT 'BOSS/SALES/TEACHER/PARENT/PLATFORM_ADMIN',
   student_id BIGINT COMMENT '家长账号绑定的学员',
+  campus_id BIGINT COMMENT '员工所属校区，由 CampusSchemaMigration 维护',
   phone VARCHAR(32),
   title VARCHAR(32),
   status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+  handover_to_id BIGINT COMMENT '离职交接去向，由 P1DormantHandoverSchemaMigration 维护',
+  handover_at DATETIME,
   last_login_at DATETIME,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_username (username)

@@ -91,7 +91,7 @@
           <span class="spacer"></span>
         </div>
         <div class="small muted" style="margin-top: 6px; line-height: 1.7">
-          和提醒中心共用一份数据：这里会把「待发送」的上课提醒通过模板消息推给已绑定 openid 的家长，
+          和「上课提醒」共用一份数据：这里会把「待发送」的上课提醒通过模板消息推给已绑定 openid 的家长，
           没有绑定 openid 的会跳过并提示，不会影响其他家长。
         </div>
         <button class="btn btn-primary btn-block" style="margin-top: 12px" :disabled="pushing" @click="pushNotices">
@@ -366,6 +366,6 @@ onMounted(load)
 
 <style scoped>
 .switch-row { display: flex; align-items: center; gap: 8px; height: 38px; }
-.push-result { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #FBF8EF; }
+.push-result { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #FBF8EF; }
 .detail-list { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; max-height: 160px; overflow-y: auto; }
 </style>

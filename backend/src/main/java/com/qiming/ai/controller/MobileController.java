@@ -55,6 +55,7 @@ public class MobileController {
     private final TodoService todoService;
     private final NotificationService notificationService;
     private final LeadFollowupService followupService;
+    private final com.qiming.ai.service.WorkbenchSummaryService summaryService;
 
     @GetMapping("/badges")
     public Result<Map<String, Object>> badges() {
@@ -189,6 +190,17 @@ public class MobileController {
         // 待办总数（待处理 + 已完成）：移动端标注「待处理 10 / 共 11」，
         // 与 PC 待办中心「待处理 10 + 已完成 1」同口径
         result.put("todosTotal", todoService.totalCount());
+
+        // 待办 badge 与消息未读统一取 /api/workbench/summary 的同一份数据：
+        // 同一事件在移动底栏、PC 侧栏、工作台卡、待办 Tab 数量一致
+        Map<String, Object> summary = summaryService.summary();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> todoSummary = (Map<String, Object>) summary.get("todo");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> messageSummary = (Map<String, Object>) summary.get("message");
+        result.put("todos", todoSummary.get("total"));
+        result.put("todosByCategory", todoSummary.get("byCategory"));
+        result.put("messagesUnread", messageSummary.get("unread"));
         return Result.ok(result);
     }
 

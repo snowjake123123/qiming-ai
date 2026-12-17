@@ -500,7 +500,7 @@ onMounted(load)
 .kv div { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
 .kv span { color: var(--ink-3); }
 .trial-summary { display: flex; gap: 8px; margin-bottom: 10px; }
-.trial-summary span { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 7px 8px; font-size: 10px; color: var(--ink-3); text-align: center; }
+.trial-summary span { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px 8px; font-size: 10px; color: var(--ink-3); text-align: center; }
 .trial-summary b { display: block; font-size: 17px; color: var(--pine-deep); margin-bottom: 1px; }
 .trial-summary b.danger { color: var(--cinnabar); }
 .trial.today { border-left: 3px solid var(--cinnabar); background: #FFFBF8; }
@@ -511,14 +511,14 @@ onMounted(load)
 .ip-brand { font-size: 10.5px; opacity: .78; letter-spacing: .5px; }
 .ip-title { font-family: var(--kai); font-size: 21px; margin-top: 6px; }
 .ip-sub { font-size: 10.5px; opacity: .8; margin-top: 4px; line-height: 1.5; }
-.ip-field { display: flex; align-items: center; justify-content: space-between; background: rgba(255,255,255,.12); border-radius: 9px; padding: 9px 10px; margin-top: 8px; font-size: 11.5px; }
+.ip-field { display: flex; align-items: center; justify-content: space-between; background: rgba(255,255,255,.12); border-radius: var(--r-sm); padding: 9px 10px; margin-top: 8px; font-size: 11.5px; }
 .ip-field i { font-style: normal; opacity: .6; font-size: 10.5px; }
-.ip-btn { margin-top: 11px; background: #E8C483; color: #4A3513; text-align: center; border-radius: 9px; padding: 10px; font-size: 13px; font-weight: 600; }
+.ip-btn { margin-top: 11px; background: #E8C483; color: #4A3513; text-align: center; border-radius: var(--r-sm); padding: 10px; font-size: 13px; font-weight: 600; }
 .ip-note { text-align: center; font-size: 9.5px; opacity: .65; margin-top: 7px; }
 .invite-sheet { max-height: 92vh; overflow-y: auto; }
-.invite-url { margin-top: 11px; background: #F7F5EE; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font-size: 10.5px; color: var(--pine-deep); word-break: break-all; font-family: var(--mono); }
+.invite-url { margin-top: 11px; background: #F7F5EE; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; font-size: 10.5px; color: var(--pine-deep); word-break: break-all; font-family: var(--mono); }
 .disabled-reason { margin-top: 6px; font-size: 12px; color: var(--cinnabar); text-align: center; }
 /* 转化课时区：点开「一键转报名学员」后才出现的第二步 */
-.convert-box { margin-top: 8px; border: 1px dashed var(--line-2); border-radius: 11px; padding: 10px 11px; display: flex; flex-direction: column; gap: 6px; }
+.convert-box { margin-top: 8px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: 10px 11px; display: flex; flex-direction: column; gap: 6px; }
 .check-line { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
 </style>

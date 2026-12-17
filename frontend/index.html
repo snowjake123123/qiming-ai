@@ -4,15 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>启明AI · 教育机构的三个AI员工</title>
-  <script>
-    // 首屏前应用主题，避免默认 calm 与本地 legacy 偏好之间闪屏
-    try {
-      var savedTheme = localStorage.getItem('qm_theme')
-      document.documentElement.setAttribute('data-theme', savedTheme === 'legacy' ? 'legacy' : 'calm')
-    } catch (e) {
-      document.documentElement.setAttribute('data-theme', 'calm')
-    }
-  </script>
+  <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+  <!-- 首屏主题：外部同源脚本，避免 CSP script-src 'self' 拦截内联脚本导致主题闪屏 -->
+  <script src="%BASE_URL%theme-boot.js"></script>
 </head>
 <body>
   <div id="app"></div>

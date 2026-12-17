@@ -1,0 +1,14 @@
+# 空库 H2 启动证据（删除 backend/data 后首次启动）
+# generated 2026-12-17 09:42:40 +0800
+
+43:2026-12-17T09:38:51.862+08:00  INFO 22402 --- [qiming-ai] [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on port 8080 (http) with context path '/'
+1161:2026-12-17T09:38:51.877+08:00  INFO 22402 --- [qiming-ai] [           main] com.qiming.ai.QimingApplication          : Started QimingApplication in 4.828 seconds (process running for 5.3)
+1164:2026-12-17T09:38:51.966+08:00  INFO 22402 --- [qiming-ai] [           main] com.qiming.ai.config.H2DataSeeder        : h2 seed data imported
+1277:2026-12-17T09:38:52.135+08:00  INFO 22402 --- [qiming-ai] [           main] c.q.ai.config.CampusSchemaMigration      : campus schema ready
+1345:2026-12-17T09:38:52.173+08:00  INFO 22402 --- [qiming-ai] [           main] c.q.a.c.MarketingCampusSchemaMigration   : marketing campus schema ready
+1417:2026-12-17T09:38:52.290+08:00  INFO 22402 --- [qiming-ai] [           main] c.q.a.c.P1DormantHandoverSchemaMigration : p1 dormant & handover schema ready
+
+# 删除 seed 中 admin 后重启（验证初始化器在全部迁移之后创建账号）
+2396:2026-12-17T09:43:06.755+08:00  INFO 25000 --- [qiming-ai] [           main] c.q.ai.config.PlatformAdminInitializer   : platform admin created: admin / 123456
+# Column not found 出现次数: 0
+# POST /api/auth/login admin/123456 -> 200, role=PLATFORM_ADMIN

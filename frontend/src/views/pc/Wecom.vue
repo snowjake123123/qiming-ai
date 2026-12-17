@@ -1090,13 +1090,13 @@ onBeforeUnmount(() => {
 .steps li { font-size: 13px; color: var(--ink-2); padding-left: 28px; position: relative; line-height: 1.7; }
 .steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: 3px; width: 18px; height: 18px; border-radius: 6px; background: var(--pine-soft); color: var(--pine); font-size: 11px; display: grid; place-items: center; }
 .steps b { color: var(--ink); }
-.callback { margin-top: 16px; background: #F1EEE3; border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+.callback { margin-top: 16px; background: #F1EEE3; border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .callback code { font-size: 12px; color: var(--pine-deep); word-break: break-all; }
 .chat-shell { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; height: calc(100vh - 190px); min-height: 520px; }
-.conv-panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+.conv-panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; }
 .conv-head { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
 .conv-list { flex: 1; overflow-y: auto; padding: 6px; }
-.conv-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 9px; border-radius: 10px; border: none; background: transparent; text-align: left; }
+.conv-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 9px; border-radius: var(--r-sm); border: none; background: transparent; text-align: left; }
 .conv-item:hover { background: var(--table-hover); }
 .conv-item.on { background: var(--pine-soft); }
 .conv-meta { flex: 1; min-width: 0; }
@@ -1109,26 +1109,26 @@ onBeforeUnmount(() => {
 .kf-tag { display: inline-block; font-style: normal; font-size: 10px; color: var(--pine); background: var(--pine-soft); border-radius: 4px; padding: 0 5px; margin-top: 3px; }
 .lead-tag { color: #1F6B4F; background: #E4F1E9; }
 .lead-tag.off { color: var(--ink-3); background: #F1EFE7; }
-.lead-link { border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 1px 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
+.lead-link { border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 1px 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
 .lead-link:hover { border-color: var(--pine); color: var(--pine); }
 .lead-link.bound { border-color: #CFE0DA; color: var(--pine); background: var(--pine-soft); }
 /* 学员家长标签与入口，用蓝色系与线索的绿色区分 */
 .student-tag { color: #1D6FA8; background: #E5F0FA; }
 .student-tag.off { color: var(--ink-3); background: #F1EFE7; }
-.student-link { border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 1px 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
+.student-link { border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 1px 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
 .student-link:hover { border-color: #1D6FA8; color: #1D6FA8; }
 .student-link.bound { border-color: #CFE0EA; color: #1D6FA8; background: #E5F0FA; }
 .student-btn { padding: 0 7px; }
 .lead-picker-mask { position: fixed; inset: 0; background: rgba(30, 41, 38, .34); display: grid; place-items: center; z-index: 1400; padding: 18px; }
 .lead-picker-card { width: 100%; max-width: 520px; max-height: 78vh; display: flex; flex-direction: column; background: #fff; border-radius: 16px; padding: 18px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
 .lead-picker-list { margin-top: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-.lead-picker-option { text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; background: #fff; cursor: pointer; }
+.lead-picker-option { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 12px; background: #fff; cursor: pointer; }
 .lead-picker-option:hover { border-color: var(--pine); }
 .auto-reply { display: inline-flex; align-items: center; gap: 6px; }
 .auto-mark { font-style: normal; font-size: 9.5px; background: rgba(255,255,255,.22); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
 .divider { height: 1px; background: var(--line); margin: 4px 0; }
 .unread { background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 16px; }
-.chat-panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+.chat-panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; }
 .chat-head { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #FBF8EF; }
 .analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }

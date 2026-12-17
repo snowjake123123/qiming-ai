@@ -136,7 +136,7 @@ onMounted(async () => {
 .hours-main { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; }
 .hours-main b { font-size: 30px; color: var(--pine-deep); }
 .hours-main span { font-size: 11.5px; color: var(--ink-3); }
-.m-metric { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.m-metric { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
 .m-metric b { font-size: 20px; color: var(--pine-deep); }
 .order { padding: 12px 14px; }
 .order-money { display: flex; gap: 14px; margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }

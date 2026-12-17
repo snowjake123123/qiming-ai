@@ -513,7 +513,7 @@ onMounted(async () => {
 .next-meta { margin-top: 3px; }
 .quick-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 12px; }
 .more-grid { margin-top: 8px; }
-.quick-item { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 10px; display: flex; flex-direction: column; gap: 3px; color: var(--pine); }
+.quick-item { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 10px; display: flex; flex-direction: column; gap: 3px; color: var(--pine); }
 .quick-item b { font-size: 14px; color: var(--ink); }
 .quick-item span { font-size: 11px; color: var(--ink-3); }
 .more-item { font-family: inherit; text-align: left; cursor: pointer; }
@@ -538,7 +538,7 @@ onMounted(async () => {
 .pay-channel { display: flex; flex-direction: column; gap: 2px; text-align: left; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font: inherit; cursor: pointer; }
 .pay-channel:disabled { opacity: .5; cursor: not-allowed; }
 .pay-result { display: flex; flex-direction: column; align-items: center; gap: 8px; border-top: 1px dashed var(--line); padding-top: 10px; }
-.pay-qr { width: 200px; height: 200px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.pay-qr { width: 200px; height: 200px; border: 1px solid var(--line); border-radius: var(--r-sm); background: #fff; }
 .doc-row { display: flex; align-items: center; gap: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
 .doc-row:first-child { border-top: none; padding-top: 0; }
 .doc-meta { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }

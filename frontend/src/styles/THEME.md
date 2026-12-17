@@ -23,6 +23,10 @@
 
 字体、圆角、阴影、动效同样走 token：`--font-sans`、`--font-mono`、`--r-sm`、`--r-lg`、`--shadow-1/2`、`--dur-fast/base`。
 
+字体与几何两套主题完全一致：`--font-sans` 使用系统字体栈（`-apple-system / PingFang SC / Microsoft YaHei / Noto Sans SC`），`--font-mono` 使用系统等宽栈，不声明未随包发布的 Inter / JetBrains Mono；`--r-sm: 8px`、`--r-lg: 12px` 两套主题共用，主题只负责颜色、阴影与语义色。
+
+结构性规则（设置分节导航、抽屉底部操作、表格吸顶、主题预览卡）放在 `global.css`，禁止在主题层用 `display:none` 或改布局来表达主题差异。
+
 ## 旧变量与 `--cinnabar` 拆分
 
 `--paper / --card / --ink* / --pine* / --line* / --kai / --num` 作为旧变量别名保留，值指向语义 token，历史页面无需逐个改模板。

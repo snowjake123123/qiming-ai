@@ -337,7 +337,7 @@ watch(() => props.lead?.id, () => {
 .bind-mask { position: fixed; inset: 0; background: rgba(30, 41, 38, .34); display: grid; place-items: center; z-index: 1400; padding: 18px; }
 .bind-card { width: 100%; max-width: 520px; max-height: 76vh; display: flex; flex-direction: column; background: #fff; border-radius: 16px; padding: 18px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
 .candidate-list { margin-top: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-.candidate { text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; cursor: pointer; }
+.candidate { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #fff; cursor: pointer; }
 .candidate:disabled { opacity: .55; cursor: not-allowed; }
 .candidate:hover:not(:disabled) { border-color: var(--pine); }
 </style>

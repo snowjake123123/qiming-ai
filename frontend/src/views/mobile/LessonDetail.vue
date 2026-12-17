@@ -253,7 +253,7 @@ onMounted(load)
 .stu { padding: 10px 12px; flex-direction: column; align-items: stretch; gap: 6px; }
 .stu-main { display: flex; align-items: center; gap: 8px; }
 .stu-extra { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.stu-photo { width: 30px; height: 30px; object-fit: cover; border-radius: 7px; border: 1px solid var(--line-2); }
+.stu-photo { width: 30px; height: 30px; object-fit: cover; border-radius: var(--r-sm); border: 1px solid var(--line-2); }
 .mini-btn { border: 1px solid var(--line-2); background: #fff; border-radius: 8px; padding: 3px 9px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
 .seg { display: flex; gap: 4px; flex: none; }
 .seg button { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; font-size: 12px; color: var(--ink-2); padding: 0; }

@@ -137,7 +137,7 @@ public class WechatMpController {
         List<Notice> notices = noticeMapper.selectList(query.orderByAsc(Notice::getId).last("limit 100"));
         if (notices.isEmpty()) {
             return Result.ok(Map.of("total", 0, "sent", 0, "skipped", 0, "failed", 0,
-                    "message", "没有待发送的提醒，先到提醒中心生成上课提醒"));
+                    "message", "没有待发送的提醒，先到「上课提醒」页生成上课提醒"));
         }
         String token;
         try {

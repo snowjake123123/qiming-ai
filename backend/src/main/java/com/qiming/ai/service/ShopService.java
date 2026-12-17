@@ -379,7 +379,8 @@ public class ShopService {
         Long bestPromotionId = null;
         BigDecimal bestDiscount = BigDecimal.ZERO;
         if (price != null && price.compareTo(BigDecimal.ZERO) > 0) {
-            Map<String, Object> preview = promotionService.preview(orgId, null, price, LocalDate.now());
+            // 公网商城只展示对外方案：测试 / 联调券不参与展示与自动选优
+            Map<String, Object> preview = promotionService.publicPreview(orgId, null, price, LocalDate.now());
             Object rawItems = preview.get("items");
             if (rawItems instanceof List<?> list) {
                 for (Object raw : list) {
@@ -660,14 +661,14 @@ public class ShopService {
             boolean autoPicked = promotionId == null;
             if (amount.compareTo(BigDecimal.ZERO) > 0) {
                 if (promotionId == null) {
-                    Map<String, Object> preview = promotionService.preview(orgId, student.getId(), amount, LocalDate.now());
+                    Map<String, Object> preview = promotionService.publicPreview(orgId, student.getId(), amount, LocalDate.now());
                     if (preview.get("bestPromotionId") instanceof Long bestId) {
                         promotionId = bestId;
                     }
                 }
                 if (promotionId != null) {
                     try {
-                        PromotionService.Applied applied = promotionService.resolve(orgId, promotionId,
+                        PromotionService.Applied applied = promotionService.publicResolve(orgId, promotionId,
                                 amount, LocalDate.now(), student.getId());
                         discount = nz(applied.discountAmount());
                     } catch (BizException e) {
@@ -871,14 +872,14 @@ public class ShopService {
             boolean autoPicked = promotionId == null;
             if (amount.compareTo(BigDecimal.ZERO) > 0) {
                 if (promotionId == null) {
-                    Map<String, Object> preview = promotionService.preview(orgId, student.getId(), amount, LocalDate.now());
+                    Map<String, Object> preview = promotionService.publicPreview(orgId, student.getId(), amount, LocalDate.now());
                     if (preview.get("bestPromotionId") instanceof Long bestId) {
                         promotionId = bestId;
                     }
                 }
                 if (promotionId != null) {
                     try {
-                        PromotionService.Applied applied = promotionService.resolve(orgId, promotionId,
+                        PromotionService.Applied applied = promotionService.publicResolve(orgId, promotionId,
                                 amount, LocalDate.now(), student.getId());
                         discount = nz(applied.discountAmount());
                     } catch (BizException e) {

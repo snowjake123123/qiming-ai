@@ -225,7 +225,7 @@ onMounted(async () => {
 <style scoped>
 .course-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
 .course-card { display: flex; flex-direction: column; }
-.course-badge { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); font-family: var(--kai); font-size: 14px; flex: none; }
+.course-badge { width: 40px; height: 40px; border-radius: var(--r-sm); display: grid; place-items: center; background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); font-family: var(--kai); font-size: 14px; flex: none; }
 .course-name { display: block; font-size: 14.5px; color: var(--ink); }
 .course-desc { margin: 10px 0; font-size: 12px; line-height: 1.7; color: var(--ink-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 </style>

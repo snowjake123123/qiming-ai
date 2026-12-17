@@ -794,7 +794,7 @@ watch(courseId, async (id) => {
 .mat-item { border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; margin-top: 10px; background: var(--card); }
 .mat-name { font-size: 13.5px; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mat-summary { font-size: 12px; color: var(--ink-2); line-height: 1.7; margin-top: 6px; }
-.mat-text { margin-top: 8px; max-height: 220px; overflow: auto; background: var(--paper); border-radius: 9px; padding: 9px 10px; font-size: 11.5px; line-height: 1.7; white-space: pre-wrap; color: var(--ink-2); }
+.mat-text { margin-top: 8px; max-height: 220px; overflow: auto; background: var(--paper); border-radius: var(--r-sm); padding: 9px 10px; font-size: 11.5px; line-height: 1.7; white-space: pre-wrap; color: var(--ink-2); }
 .unit-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; }
 .unit-chip { cursor: pointer; border: 1px solid var(--line); background: #F1EEE3; color: var(--ink-2); }
 .unit-chip.picked { background: var(--pine); color: var(--on-dark); border-color: var(--pine); }
@@ -814,7 +814,7 @@ watch(courseId, async (id) => {
 .course-pick-item b { font-size: 13.5px; color: var(--ink); }
 .course-pick-item span { font-size: 11px; color: var(--ink-3); }
 .quiz-type { cursor: pointer; }
-.quiz-preview { background: var(--paper); border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+.quiz-preview { background: var(--paper); border-radius: var(--r-sm); padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
 .quiz-line { font-size: 12.5px; color: var(--ink); line-height: 1.7; display: flex; gap: 7px; align-items: flex-start; }
 .quiz-no { width: 18px; height: 18px; border-radius: 50%; background: var(--jade-soft); color: var(--pine-deep); display: inline-grid; place-items: center; font-size: 10.5px; flex: none; margin-top: 2px; }
 .quiz-line .answer { color: var(--jade); }

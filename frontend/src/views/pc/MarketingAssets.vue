@@ -239,7 +239,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.gift-icon { width: 36px; height: 36px; border-radius: 10px; background: var(--amber-soft); color: var(--amber); display: grid; place-items: center; flex: none; }
+.gift-icon { width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--amber-soft); color: var(--amber); display: grid; place-items: center; flex: none; }
 .gift-desc { margin-top: 6px; line-height: 1.7; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.recommend-item { border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; background: #fff; }
+.recommend-item { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #fff; }
 </style>

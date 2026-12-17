@@ -303,13 +303,13 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
 }
 .options { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 .option {
-  padding: 12px 14px; border-radius: 11px; border: 1px solid var(--line);
+  padding: 12px 14px; border-radius: var(--r-sm); border: 1px solid var(--line);
   background: #fff; text-align: left; font-size: 14px; color: var(--ink);
 }
 .option.on { border-color: var(--jade); background: var(--jade-soft); color: var(--pine-deep); font-weight: 600; }
 .result-card { margin-top: 14px; text-align: center; }
 .quiz-comment {
-  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  margin-top: 10px; padding: 10px 12px; border-radius: var(--r-sm);
   background: var(--paper); font-size: 12.5px; line-height: 1.7; text-align: left; color: var(--ink-2);
 }
 </style>

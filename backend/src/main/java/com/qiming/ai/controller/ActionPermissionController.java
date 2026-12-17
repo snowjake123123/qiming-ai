@@ -6,6 +6,7 @@ import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.ActionPermissionService;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -42,8 +43,13 @@ public class ActionPermissionController {
      */
     @RequireAction("permission.edit")
     @PutMapping
-    public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body) {
+    public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body,
+                                            HttpServletRequest servletRequest) {
         requireManager("修改动作权限");
+        // 原因兼容 query 与 JSON body；防锁死校验在 Service 内，不满足直接 400
+        String bodyReason = body == null || body.get("reason") == null ? null : String.valueOf(body.get("reason"));
+        String reason = bodyReason != null && !bodyReason.isBlank() ? bodyReason : servletRequest.getParameter("reason");
+        actionPermissionService.requireBodyReason("permission.edit", reason);
         return Result.ok(actionPermissionService.save(UserContext.orgId(), UserContext.userId(), body));
     }
 

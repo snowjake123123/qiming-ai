@@ -71,9 +71,9 @@ onMounted(async () => {
 .hero { margin-top: 4px; }
 .hero-title { display: block; font-family: var(--kai); font-size: 20px; color: var(--pine-deep); letter-spacing: 1px; margin: 3px 0 6px; }
 .detail-title { display: block; font-family: var(--kai); font-size: 19px; color: var(--pine-deep); margin-top: 3px; }
-.course-row { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; color: var(--ink); }
+.course-row { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px; color: var(--ink); }
 .course-row + .course-row { margin-top: 8px; }
-.course-cover { width: 42px; height: 42px; border-radius: 11px; display: grid; place-items: center; background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); flex: none; }
+.course-cover { width: 42px; height: 42px; border-radius: var(--r-sm); display: grid; place-items: center; background: linear-gradient(135deg, var(--pine), var(--jade)); color: var(--on-dark); flex: none; }
 .course-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .course-meta b { font-size: 14px; }
 .course-intro { font-size: 11.5px; color: var(--ink-3); line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

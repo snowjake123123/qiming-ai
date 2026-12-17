@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="启明AI">
+  <rect width="64" height="64" rx="14" fill="#2C5BE0"/>
+  <path d="M18 44V20h10.5c6 0 9.5 3.1 9.5 8.2 0 3.8-2 6.5-5.6 7.6L38 44h-6.4l-4.7-7.2H23V44h-5zm5-11.4h4.9c3 0 4.7-1.6 4.7-4.2 0-2.6-1.7-4.1-4.7-4.1H23v8.3z" fill="#fff"/>
+  <circle cx="46" cy="24" r="4" fill="#F7C948"/>
+</svg>

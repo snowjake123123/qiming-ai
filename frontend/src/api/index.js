@@ -365,6 +365,9 @@ export const api = {
   todos: (params) => http.get('/todos', { params }),
   createTodo: (payload) => http.post('/todos', payload),
   todoDone: (id) => http.put(`/todos/${id}/done`),
+  // 待办 / 消息计数的唯一出口：侧栏 badge、工作台卡、待办 Tab、消息未读都读它
+  workbenchSummary: () => http.get('/workbench/summary'),
+  workbenchRules: () => http.get('/workbench/rules'),
   parentAlbums: () => http.get('/parent/albums'),
   parentOrders: () => http.get('/parent/orders'),
   cancelParentOrder: (id) => http.post(`/parent/orders/${id}/cancel`),

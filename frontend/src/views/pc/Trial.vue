@@ -705,12 +705,12 @@ onMounted(async () => {
 .main { flex: 1; min-width: 0; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--jade-soft); color: var(--pine-deep); display: grid; place-items: center; font-size: 12px; flex: none; }
 .detail-head { display: flex; align-items: center; gap: 10px; }
-.kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; background: var(--paper); border-radius: 11px; padding: 12px; }
+.kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; background: var(--paper); border-radius: var(--r-sm); padding: 12px; }
 .kv > div { display: flex; flex-direction: column; gap: 2px; }
 .kv span { font-size: 11px; color: var(--ink-3); }
 .kv b { font-size: 13px; font-weight: 600; }
 .invite-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; max-height: 340px; overflow-y: auto; }
-.invite-item { display: flex; gap: 8px; align-items: flex-start; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 9px 10px; }
+.invite-item { display: flex; gap: 8px; align-items: flex-start; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 10px; }
 .invite-item .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 @media (max-width: 860px) {
   .item { flex-wrap: wrap; align-items: flex-start; }

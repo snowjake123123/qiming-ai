@@ -82,12 +82,13 @@
           <div class="muted small top-sub">{{ route.meta.sub }}</div>
         </div>
         <div class="row">
-          <router-link v-if="canSeeNotices" to="/pc/notices" class="top-action" title="提醒中心">
-            <Icon name="bell" :size="16" /><span class="top-action-text">提醒中心</span>
+          <router-link v-if="canSeeTodos" to="/pc/todos" class="top-action" title="待办">
+            <Icon name="bell" :size="16" /><span class="top-action-text">待办</span>
+            <i v-if="todoPending > 0" class="top-action-badge" aria-hidden="true">{{ todoPending > 99 ? '99+' : todoPending }}</i>
           </router-link>
-          <router-link v-if="canSeeApprovals" to="/pc/approvals" class="top-action" title="审批中心">
-            <Icon name="check" :size="16" /><span class="top-action-text">审批中心</span>
-            <i v-if="approvalPending > 0" class="top-action-badge" aria-hidden="true">{{ approvalPending > 99 ? '99+' : approvalPending }}</i>
+          <router-link v-if="canSeeMessages" to="/pc/message-center" class="top-action" title="消息">
+            <Icon name="chat" :size="16" /><span class="top-action-text">消息</span>
+            <i v-if="messageUnread > 0" class="top-action-badge" aria-hidden="true">{{ messageUnread > 99 ? '99+' : messageUnread }}</i>
           </router-link>
           <span class="tag tag-plain today">{{ today }}</span>
         <select v-if="campusSwitcher && campuses.length > 1" v-model="campusId" class="campus-select"
@@ -210,16 +211,17 @@ const pending = ref(0)
 const wecom = ref({})
 // 角色权限矩阵里配置的可见菜单：空数组表示不限制（校长 / 平台管理员始终不限制）
 const permissionMenus = ref([])
-// 审批中心 / 提醒中心从侧边栏移到顶栏后，两处入口统一按路由 roles + 权限矩阵判断
-const approvalPending = ref(0)
+// 待办 / 消息从「中心」收成两个一级入口：顶栏入口统一按路由 roles + 权限矩阵判断
+const todoPending = ref(0)
+const messageUnread = ref(0)
 const canSeePath = (path) => {
   const roles = router.resolve(path)?.meta?.roles
   if (roles && !roles.includes(auth.user?.role)) return false
   if (permissionMenus.value.length && !permissionMenus.value.includes(path)) return false
   return true
 }
-const canSeeNotices = computed(() => canSeePath('/pc/notices'))
-const canSeeApprovals = computed(() => canSeePath('/pc/approvals'))
+const canSeeTodos = computed(() => canSeePath('/pc/todos'))
+const canSeeMessages = computed(() => canSeePath('/pc/message-center'))
 const campuses = ref([])
 const campusId = ref(localStorage.getItem('qm_campus_id') || '')
 // 跨校区看数：没有该动作时校区下拉不提供「全部校区」，默认锁定在本人校区（与报表数据范围同口径）
@@ -256,9 +258,9 @@ const navGroups = [
       { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
       { path: '/pc/month-close', label: '月结锁定', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] },
       { path: '/pc/pay-reconcile', label: '支付对账', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
-      { path: '/pc/message-center', label: '消息中心', icon: 'chat', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
+      { path: '/pc/message-center', label: '消息', icon: 'chat', roles: ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] },
       { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/todos', label: '待办中心', icon: 'bell', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] }
+      { path: '/pc/todos', label: '待办', icon: 'bell', roles: ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] }
     ]
   },
   {
@@ -289,6 +291,7 @@ const navGroups = [
       { path: '/pc/one-on-one', label: '1 对 1 排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
       { path: '/pc/students', label: '学员档案', icon: 'students', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
       { path: '/pc/leave', label: '请假审批', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+      { path: '/pc/notices', label: '上课提醒', icon: 'bell', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
       { path: '/pc/makeups', label: '补课管理', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
     ]
   },
@@ -489,12 +492,14 @@ onMounted(async () => {
     /* 忽略顶部信息加载失败 */
   }
   try {
-    if (canSeeApprovals.value) {
-      const stats = await api.approvalStats()
-      approvalPending.value = stats?.pendingTotal || 0
+    if (canSeeTodos.value) {
+      // 待办与消息共用 /api/workbench/summary，与待办 Tab、工作台卡、移动底栏同一份数字
+      const summary = await api.workbenchSummary()
+      todoPending.value = summary?.todo?.total || 0
+      messageUnread.value = summary?.message?.unread || 0
     }
   } catch (e) {
-    /* 审批统计加载失败时只隐藏角标 */
+    /* 汇总加载失败时只隐藏角标 */
   }
   try {
     const featureData = await api.features()
@@ -511,14 +516,16 @@ onMounted(async () => {
   }
 })
 
-// 审批处理完回到页面时刷新顶栏待办角标，避免角标停在旧数字
+// 从待办 / 审批 / 消息页回到其它页时刷新顶栏角标，避免数字停在旧值
 watch(() => route.path, async (path) => {
-  if (path === '/pc/approvals' && canSeeApprovals.value) {
+  if (!canSeeTodos.value) return
+  if (['/pc/todos', '/pc/approvals', '/pc/message-center'].includes(path)) {
     try {
-      const stats = await api.approvalStats()
-      approvalPending.value = stats?.pendingTotal || 0
+      const summary = await api.workbenchSummary()
+      todoPending.value = summary?.todo?.total || 0
+      messageUnread.value = summary?.message?.unread || 0
     } catch (e) {
-      /* 忽略统计刷新失败 */
+      /* 忽略汇总刷新失败 */
     }
   }
 })
@@ -534,7 +541,7 @@ onBeforeUnmount(() => {
 .shell { display: flex; min-height: 100vh; }
 .side { width: 232px; flex: none; background: var(--pine-deep); color: var(--sidebar-text); padding: 22px 16px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 4px 18px; border-bottom: 1px solid rgba(255,255,255,.09); }
-.seal { width: 38px; height: 38px; border: 1.4px solid var(--seal-border); color: var(--seal-accent); border-radius: 9px; display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
+.seal { width: 38px; height: 38px; border: 1.4px solid var(--seal-border); color: var(--seal-accent); border-radius: var(--r-sm); display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
 .brand b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 2px; color: var(--on-dark); }
 .brand span { font-size: 10.5px; color: var(--sidebar-muted); }
 .nav { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
@@ -549,12 +556,12 @@ onBeforeUnmount(() => {
 .nav-toggle:hover { color: var(--sidebar-hover-text); }
 .nav-toggle:focus-visible { outline: 2px solid var(--sidebar-muted); outline-offset: 2px; border-radius: 6px; }
 .nav-caret { font-size: 10px; opacity: .6; }
-.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: 9px; font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
+.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: var(--r-sm); font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
 .nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .nav-item.on { background: var(--pine-hover); color: #fff; font-weight: 600; }
 .nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
 .side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
-.quota { background: rgba(255,255,255,.05); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.quota { background: rgba(255,255,255,.05); border-radius: var(--r-sm); padding: 10px 12px; margin-bottom: 12px; }
 /* 深松绿底上提高积分说明文字对比度（var(--sidebar-muted) 对比度 ≥ 4.5:1），字号同步提到 12.5px */
 .quota .small { color: var(--sidebar-muted); font-size: 12.5px; }
 .quota .progress { background: rgba(255,255,255,.12); }
@@ -579,11 +586,11 @@ onBeforeUnmount(() => {
 .status-pill.pill-warn i { background: var(--amber); }
 .status-pill.pill-off i { background: var(--ink-3); }
 .status-pill:hover { border-color: var(--pine); }
-/* 顶栏固定入口：审批中心 / 提醒中心，替代原侧边栏菜单项 */
+/* 顶栏固定入口：待办 / 消息，替代原侧边栏菜单项 */
 .top-action { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: .16s; }
 .top-action:hover { border-color: var(--pine); color: var(--pine-deep); background: #F7FBF8; }
-.top-action-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--cinnabar); color: #fff; font-size: 10.5px; font-style: normal; line-height: 17px; text-align: center; }
-.menu-btn { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 36px; height: 34px; border: 1px solid var(--line-2); background: #fff; border-radius: 9px; flex: none; cursor: pointer; }
+.top-action-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: var(--r-sm); background: var(--cinnabar); color: #fff; font-size: 10.5px; font-style: normal; line-height: 17px; text-align: center; }
+.menu-btn { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 36px; height: 34px; border: 1px solid var(--line-2); background: #fff; border-radius: var(--r-sm); flex: none; cursor: pointer; }
 .campus-select { height: 30px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; font-size: 12.5px; color: var(--pine-deep); padding: 0 8px; max-width: 160px; }
 .menu-btn i { width: 15px; height: 1.6px; background: var(--pine-deep); border-radius: 2px; }
 .nav-mask { position: fixed; inset: 0; background: rgba(18, 36, 32, .42); z-index: 80; display: flex; }

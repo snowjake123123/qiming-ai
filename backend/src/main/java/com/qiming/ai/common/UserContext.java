@@ -19,6 +19,14 @@ public final class UserContext {
         return user;
     }
 
+    /**
+     * 只读当前登录人，未登录时返回 null。
+     * 定时任务、支付回调等无登录态场景需要记录「谁触发的」，不能用会抛 401 的 get()
+     */
+    public static LoginUser current() {
+        return HOLDER.get();
+    }
+
     public static Long orgId() {
         return get().orgId();
     }

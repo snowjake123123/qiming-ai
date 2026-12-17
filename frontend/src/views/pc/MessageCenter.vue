@@ -2,8 +2,8 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <div class="page-title">消息中心</div>
-        <div class="page-sub">渠道配置 · 12 条模板 · 发送日志与失败重试 · 站内信</div>
+        <div class="page-title">消息</div>
+        <div class="page-sub">我的通知是我收到的站内信；发送记录是系统 / 员工发出的消息，仅管理员可见</div>
       </div>
       <div class="page-actions">
         <button class="btn btn-sm" :disabled="loading" @click="loadAll">刷新</button>
@@ -157,10 +157,10 @@
       </div>
     </template>
 
-    <!-- 站内信 -->
+    <!-- 站内信 = 我的通知：所有角色都能看，未读数与顶部 badge 同源 -->
     <div v-if="tab === 'inbox'" class="card pad-sm">
       <div class="row" style="margin-bottom: 8px">
-        <b class="card-title">我的站内信</b>
+        <b class="card-title">我的通知</b>
         <span class="spacer"></span>
         <span class="small muted">未读 {{ inbox.unread || 0 }} 条</span>
       </div>
@@ -182,17 +182,24 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
 import Toast from '../../components/Toast.vue'
 
-const tabs = [
-  { key: 'config', label: '渠道配置' },
-  { key: 'templates', label: '模板管理' },
-  { key: 'logs', label: '发送日志' },
-  { key: 'inbox', label: '站内信' }
+const auth = useAuthStore()
+// 发送记录 / 渠道配置 / 模板管理只对管理员开放；顾问、老师只有「我的通知」
+const canManage = computed(() => ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'].includes(auth.user?.role || ''))
+
+const allTabs = [
+  { key: 'inbox', label: '我的通知', manager: false },
+  { key: 'logs', label: '发送记录', manager: true },
+  { key: 'config', label: '渠道配置', manager: true },
+  { key: 'templates', label: '模板管理', manager: true }
 ]
-const tab = ref('config')
+const tabs = computed(() => allTabs.filter((t) => !t.manager || canManage.value))
+// 一级入口默认落在「我的通知」，发送记录是第二个视图
+const tab = ref('inbox')
 const loading = ref(false)
 const saving = ref(false)
 const resendingId = ref(null)
@@ -234,7 +241,11 @@ const loadInbox = async () => { Object.assign(inbox, await api.msgInbox({ page: 
 const loadAll = async () => {
   loading.value = true
   try {
-    await Promise.all([loadConfig(), loadTemplates(), loadAlerts(), loadLogs(), loadInbox()])
+    // 所有角色都能读「我的通知」；配置 / 模板 / 发送记录只有管理员才有权限
+    if (canManage.value) {
+      await Promise.all([loadConfig(), loadTemplates(), loadAlerts(), loadLogs()])
+    }
+    await loadInbox()
   } catch (e) {
     notify(e.message || '加载失败')
   } finally {
@@ -292,7 +303,7 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
-.alert-bar { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: #FFF6D9; border: 1px solid #F0C36D; color: #7A5200; font-size: 13px; }
+.alert-bar { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; margin-bottom: 12px; border-radius: var(--r-sm); background: #FFF6D9; border: 1px solid #F0C36D; color: #7A5200; font-size: 13px; }
 .tabs-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; font-size: 13px; }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; }

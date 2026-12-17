@@ -70,10 +70,10 @@
         <div class="m-value">￥{{ money(revenue.unpaid) }}</div>
         <div class="m-hint">待催收</div>
       </div>
-      <div class="metric accent">
+      <div class="metric">
         <div class="m-label">退费</div>
         <div class="m-value">￥{{ money(revenue.refunded) }}</div>
-        <div class="m-hint">区间内退费金额</div>
+        <div class="m-hint muted">区间内退费金额</div>
       </div>
     </div>
 
@@ -987,11 +987,11 @@ onBeforeUnmount(() => {
   .metric-row-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .day-block { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--card); }
-.day-chip { font-size: 12px; font-weight: 600; color: var(--pine-deep); background: var(--jade-soft); border-radius: 7px; padding: 2px 8px; }
+.day-chip { font-size: 12px; font-weight: 600; color: var(--pine-deep); background: var(--jade-soft); border-radius: var(--r-sm); padding: 2px 8px; }
 .lesson-line { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
 .lesson-line:last-child { border-bottom: none; }
 .warn-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; }
-.warn-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; }
+.warn-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px 10px; }
 .warn-row .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 @media (max-width: 860px) {
   .lesson-line { flex-wrap: wrap; align-items: flex-start; }
@@ -999,7 +999,7 @@ onBeforeUnmount(() => {
 }
 .report-toolbar { margin-bottom: 10px; flex-wrap: wrap; }
 /* 投屏模式：放大字号，方便远距离看数 */
-.tv-bar { display: flex; align-items: center; gap: 10px; border: 1px solid var(--info-border); background: #FDF9F0; color: var(--amber); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; }
+.tv-bar { display: flex; align-items: center; gap: 10px; border: 1px solid var(--info-border); background: #FDF9F0; color: var(--amber); border-radius: var(--r-sm); padding: 8px 12px; margin-bottom: 12px; }
 .tv-mode { font-size: 17px; }
 .tv-mode .page-title { font-size: 27px; }
 .tv-mode .card-title { font-size: 17px; }

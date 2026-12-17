@@ -6,7 +6,8 @@ INSERT INTO sys_org (id, name) VALUES (1, '豆豆藤少儿英语 · 城东校区
 INSERT INTO sys_user (id, org_id, name, username, password, role, phone, title) VALUES
 (1, 1, '陈曦', 'boss', 'pbkdf2$120000$cWltaW5nLXNhbHQtMjAyNg==$QXsVmApXJAfbIsoxru4zQa5M7HbWJGEXz5IU7sh6OFI=', 'BOSS', '13800000001', '校长'),
 (2, 1, '王婷', 'sales', 'pbkdf2$120000$cWltaW5nLXNhbHQtMjAyNg==$QXsVmApXJAfbIsoxru4zQa5M7HbWJGEXz5IU7sh6OFI=', 'SALES', '13800000002', '招生顾问'),
-(3, 1, '李悦', 'teacher', 'pbkdf2$120000$cWltaW5nLXNhbHQtMjAyNg==$QXsVmApXJAfbIsoxru4zQa5M7HbWJGEXz5IU7sh6OFI=', 'TEACHER', '13800000003', '教学主管');
+(3, 1, '李悦', 'teacher', 'pbkdf2$120000$cWltaW5nLXNhbHQtMjAyNg==$QXsVmApXJAfbIsoxru4zQa5M7HbWJGEXz5IU7sh6OFI=', 'TEACHER', '13800000003', '教学主管'),
+(4, 1, '平台管理员', 'admin', 'pbkdf2$120000$cWltaW5nLXNhbHQtMjAyNg==$QXsVmApXJAfbIsoxru4zQa5M7HbWJGEXz5IU7sh6OFI=', 'PLATFORM_ADMIN', '13800000004', '平台管理员');
 
 INSERT INTO edu_class (id, org_id, name, teacher_id, course_name, unit_name, schedule_text, student_count) VALUES
 (1, 1, '菁英A班', 3, '牛津树 Oxford Tree', 'Unit 3 一般过去时', '周二、周四 18:30', 6),

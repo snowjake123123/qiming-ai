@@ -1,0 +1,124 @@
+{
+  "pc": [
+    {
+      "theme": "calm",
+      "dash": {
+        "sideWidth": "240px",
+        "sidePadding": "20px 12px 16px",
+        "titleSize": "22px",
+        "titleWeight": "600",
+        "titleFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+        "titleSpacing": "normal",
+        "titleColor": "rgb(23, 25, 27)",
+        "crumbSize": "17px",
+        "crumbWeight": "600",
+        "crumbFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+        "btnHeight": "30px",
+        "btnRadius": "8px",
+        "topActionHeight": "32px",
+        "navItemHeight": "34.7969px",
+        "navItemRadius": "8px",
+        "cardRadius": "12px",
+        "cardPadding": "20px"
+      },
+      "orders": {
+        "rowCount": 2,
+        "rowHeight": "47px",
+        "tdPadding": "10px 8px",
+        "tdFontSize": "12.5px",
+        "tdLineHeight": "18.75px",
+        "tdWhiteSpace": "nowrap",
+        "allRowHeights": [
+          "47px",
+          "46.5px"
+        ]
+      },
+      "avatars": {
+        "width": "26px",
+        "height": "26px"
+      }
+    },
+    {
+      "theme": "legacy",
+      "dash": {
+        "sideWidth": "240px",
+        "sidePadding": "20px 12px 16px",
+        "titleSize": "22px",
+        "titleWeight": "600",
+        "titleFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+        "titleSpacing": "normal",
+        "titleColor": "rgb(15, 59, 53)",
+        "crumbSize": "17px",
+        "crumbWeight": "600",
+        "crumbFamily": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans SC\", sans-serif",
+        "btnHeight": "30px",
+        "btnRadius": "8px",
+        "topActionHeight": "32px",
+        "navItemHeight": "34.7969px",
+        "navItemRadius": "8px",
+        "cardRadius": "12px",
+        "cardPadding": "20px"
+      },
+      "orders": {
+        "rowCount": 2,
+        "rowHeight": "47px",
+        "tdPadding": "10px 8px",
+        "tdFontSize": "12.5px",
+        "tdLineHeight": "18.75px",
+        "tdWhiteSpace": "nowrap",
+        "allRowHeights": [
+          "47px",
+          "46.5px"
+        ]
+      },
+      "avatars": {
+        "width": "26px",
+        "height": "26px"
+      }
+    }
+  ],
+  "mobileTodos": {
+    "display": "block",
+    "cardBottom": 161.2,
+    "chipsTop": 171.2,
+    "gap": 10,
+    "overlap": -10
+  },
+  "mobileSchedule": {
+    "tabs": [
+      {
+        "label": "首页",
+        "badge": null
+      },
+      {
+        "label": "课表4",
+        "badge": "4"
+      },
+      {
+        "label": "待办2",
+        "badge": "2"
+      },
+      {
+        "label": "消息",
+        "badge": null
+      },
+      {
+        "label": "我的",
+        "badge": null
+      }
+    ],
+    "barHeight": "61px",
+    "barPad": "6px 4px"
+  },
+  "mobileHome": {
+    "gridDisplay": "grid",
+    "gridColumns": "171px 171px",
+    "metricCount": 4,
+    "tabsHeight": "61px"
+  },
+  "mobileHomeLegacy": {
+    "gridDisplay": "grid",
+    "gridColumns": "171px 171px",
+    "tabsHeight": "61px"
+  }
+}

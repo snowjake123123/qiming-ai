@@ -37,7 +37,7 @@
           <div class="theme-grid">
             <button v-for="item in THEMES" :key="item.id" class="theme-card"
                     :class="{ on: theme === item.id }" :data-theme-preview="item.id"
-                    @click="chooseTheme(item.id)">
+                    :aria-pressed="theme === item.id" @click="chooseTheme(item.id)">
               <span class="theme-swatch" aria-hidden="true">
                 <i class="sw-side"></i>
                 <span class="sw-body"><i></i></span>
@@ -45,6 +45,7 @@
               <span>
                 <b>{{ item.name }}</b>
                 <span>{{ item.desc }}</span>
+                <span v-if="theme === item.id" class="theme-check">✓ 已选</span>
               </span>
             </button>
           </div>
@@ -1944,15 +1945,15 @@ const loadActionLogs = async () => {
 
 <style scoped>
 .rule-preview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
-.rule-item { background: #FBF8EF; border: 1px solid var(--line); border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; }
+.rule-item { background: #FBF8EF; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; }
 .rule-item b { font-family: var(--num); font-size: 21px; color: var(--pine-deep); }
 .rule-item span { font-size: 11.5px; color: var(--ink-3); }
 .link-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
-.link-card { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 11px; padding: 12px 13px; display: flex; flex-direction: column; gap: 4px; }
+.link-card { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 12px 13px; display: flex; flex-direction: column; gap: 4px; }
 .link-card:hover { border-color: var(--pine); }
 .link-card b { font-size: 13px; color: var(--pine-deep); }
 .link-card span { font-size: 11.5px; color: var(--ink-3); }
-.asr-result { margin-top: 10px; background: var(--jade-soft); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+.asr-result { margin-top: 10px; background: var(--jade-soft); border-radius: var(--r-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .asr-result b { color: var(--pine-deep); line-height: 1.5; }
 .asr-result.bad { background: var(--cinnabar-soft); }
 .asr-result.bad b { color: #8B3A26; }
@@ -1964,8 +1965,8 @@ const loadActionLogs = async () => {
 .redemption-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .pay-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .pay-channel { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #FCFAF4; }
-.pay-error { margin-top: 10px; padding: 9px 12px; border-radius: 9px; background: var(--cinnabar-soft); color: #8B3A26; font-size: 12.5px; }
-.callback-box { margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: var(--pine-soft, #EDF5F0); display: flex; flex-direction: column; gap: 5px; }
+.pay-error { margin-top: 10px; padding: 9px 12px; border-radius: var(--r-sm); background: var(--cinnabar-soft); color: #8B3A26; font-size: 12.5px; }
+.callback-box { margin-top: 12px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--pine-soft, #EDF5F0); display: flex; flex-direction: column; gap: 5px; }
 .callback-url { overflow-wrap: anywhere; color: var(--pine-deep); font-family: var(--num); font-size: 12px; user-select: all; }
 .placeholder-list { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .placeholder-list code { padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px; background: #FBF8EF; color: var(--pine-deep); font-size: 11.5px; }
