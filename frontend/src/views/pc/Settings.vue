@@ -2165,6 +2165,10 @@ const validatePermReason = () => {
   delete permErrors.reason
   return true
 }
+// 修正时实时清除该字段错误，不必等到下次保存
+watch(permReason, () => {
+  if (permErrors.reason) validatePermReason()
+})
 
 const loadPermissions = async () => {
   const data = await permissionApi.get()
@@ -2280,6 +2284,9 @@ const validateActionReason = () => {
   delete actionErrors.reason
   return true
 }
+watch(actionReason, () => {
+  if (actionErrors.reason) validateActionReason()
+})
 
 const loadActionPerms = async () => {
   const data = await actionPermApi.get()
