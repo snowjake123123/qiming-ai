@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">1 对 1 排课</div>
-        <div class="page-sub">按老师查看当天可用空档，点空档给学员排 1对1 课；老师不限校区，跨校区时按校区筛选教室</div>
+        <div class="page-sub">按老师查看当天可用空档，点空档给学员排 1对1 课；也可把已有课次拖到空档改期，老师不限校区，跨校区时按校区筛选教室</div>
       </div>
       <div class="page-actions">
         <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
@@ -49,11 +49,20 @@
         <div v-else class="timeline">
           <div v-for="row in timeline" :key="row.kind + '-' + row.startTime + '-' + (row.title || '')" class="tl-row">
             <span class="tl-time mono">{{ row.startTime }}</span>
-            <button v-if="row.kind === 'free'" class="tl-slot" @click="openCreate(row)">
+            <button v-if="row.kind === 'free'" class="tl-slot"
+                    :class="{ 'drop-over': dropKey === row.startTime }"
+                    @click="openCreate(row)"
+                    @dragenter.prevent="onSlotDragOver($event, row)"
+                    @dragover.prevent="onSlotDragOver($event, row)"
+                    @dragleave="onSlotDragLeave($event, row)"
+                    @drop.prevent="onSlotDrop($event, row)">
               <span>空闲 · 点击排课</span>
               <span class="small muted mono">{{ row.startTime }}-{{ row.endTime }}</span>
             </button>
-            <div v-else class="tl-busy" :class="row.type.toLowerCase()">
+            <div v-else class="tl-busy" :class="[row.type.toLowerCase(), { dragging: draggingId === row.lesson?.id }]"
+                 :draggable="canDragRow(row)"
+                 :title="canDragRow(row) ? '拖动到空闲时段改期' : ''"
+                 @dragstart="onRowDragStart($event, row)" @dragend="onDragEnd">
               <b>{{ row.title }}</b>
               <span class="small muted mono">{{ row.startTime }}-{{ row.endTime }} · {{ typeLabel(row.type) }}</span>
             </div>
@@ -67,6 +76,7 @@
           <span class="spacer"></span>
           <span class="small muted">{{ date }}</span>
         </div>
+        <div class="small muted" style="margin: 4px 0 8px">拖动课次到左侧空闲时段可改期，确认保存前仍会校验老师、教室与学员冲突；已结课的课次不能拖动。</div>
         <div class="table-wrap">
           <table class="table">
             <thead>
@@ -80,7 +90,11 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in lessons" :key="row.id">
+              <tr v-for="row in lessons" :key="row.id"
+                  :draggable="row.status !== 'FINISHED'"
+                  :class="{ 'drag-source': draggingId === row.id }"
+                  :title="row.status === 'FINISHED' ? '已结课，不能拖动改期' : '拖动到左侧空闲时段改期'"
+                  @dragstart="onLessonDragStart($event, row)" @dragend="onDragEnd">
                 <td class="mono">{{ row.startTime }}-{{ row.endTime }}</td>
                 <td>{{ row.studentName || ('#' + row.studentId) }}</td>
                 <td>{{ row.courseName || '1对1 定制课' }}</td>
@@ -194,6 +208,11 @@ const saving = ref(false)
 const show = ref(false)
 const editing = ref(null)
 const toast = ref('')
+// 拖拽改期：从右侧课次表或左侧时间轴的 1对1 占用块拖到空闲时段
+const draggingId = ref(null)
+const draggingLesson = ref(null)
+const dropKey = ref('')
+let suppressSlotClick = 0
 
 const teachers = ref([])
 const campuses = ref([])
@@ -228,9 +247,12 @@ const toMinutes = (time) => {
 }
 const toHHmm = (minutes) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`
 
+let toastTimer = null
 const notify = (text) => {
   toast.value = text
-  setTimeout(() => (toast.value = ''), 2400)
+  // 拖拽后连续提示时清掉旧定时器，避免上一条提示提前吞掉冲突原因
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 2400)
 }
 
 const typeLabel = (type) => ({ LESSON: '课次', MAKEUP: '补课', TRIAL: '试听' }[type] || type)
@@ -245,7 +267,10 @@ const timeline = computed(() => {
     type: item.type || 'LESSON',
     title: item.title || typeLabel(item.type),
     startTime: item.startTime,
-    endTime: item.endTime
+    endTime: item.endTime,
+    sourceId: item.sourceId,
+    // 教师时间轴里只有 1对1 课次可以拖动改期；补课 / 试听 / 班级课次只展示占用
+    lesson: item.isOneOnOne ? lessons.value.find((lesson) => String(lesson.id) === String(item.sourceId)) : null
   }))
   ;(availability.value.slots || []).forEach((slot) => rows.push({
     kind: 'free',
@@ -254,6 +279,84 @@ const timeline = computed(() => {
   }))
   return rows.sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)))
 })
+
+// ===== 拖拽改期 =====
+// 说明：1对1 课次的时间轴 / 表格都使用原生 HTML5 拖拽。
+// dragstart 必须同步写入 dataTransfer，Firefox / Safari（以及部分触控板拖动）才会进入拖拽态。
+const canDragRow = (row) => Boolean(row.lesson) && row.lesson.status !== 'FINISHED'
+
+const startDrag = (event, lesson) => {
+  draggingLesson.value = lesson
+  draggingId.value = lesson.id
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(lesson.id))
+    event.dataTransfer.setData('application/x-qm-one-on-one', String(lesson.id))
+  }
+}
+
+const onLessonDragStart = (event, row) => {
+  // 表格行里的「改期 / 完课 / 取消」按钮不参与拖拽，避免点按钮时误触发整行拖动
+  if (row.status === 'FINISHED' || (event.target instanceof Element && event.target.closest('button'))) {
+    event.preventDefault()
+    return
+  }
+  startDrag(event, row)
+}
+
+const onRowDragStart = (event, row) => {
+  if (!canDragRow(row)) {
+    event.preventDefault()
+    return
+  }
+  startDrag(event, row.lesson)
+}
+
+const onDragEnd = () => {
+  draggingId.value = null
+  draggingLesson.value = null
+  dropKey.value = ''
+}
+
+const onSlotDragOver = (event, slot) => {
+  if (!draggingLesson.value) return
+  dropKey.value = slot.startTime
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+const onSlotDragLeave = (event, slot) => {
+  // 指针从按钮移到内部文字时也会触发 dragleave，只有真正离开整个空档才清除高亮
+  if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+  if (dropKey.value === slot.startTime) dropKey.value = ''
+}
+
+const onSlotDrop = (event, slot) => {
+  const id = event.dataTransfer?.getData('application/x-qm-one-on-one')
+  let lesson = draggingLesson.value
+  if (!lesson && id) lesson = lessons.value.find((item) => String(item.id) === id) || null
+  const targetStart = slot.startTime
+  onDragEnd()
+  if (!lesson) return
+  if (lesson.status === 'FINISHED') {
+    notify('已结课的课次不能拖动改期')
+    return
+  }
+  const duration = Math.max(15, toMinutes(lesson.endTime) - toMinutes(lesson.startTime) || 30)
+  const windowEnd = toMinutes(availability.value.windowEnd || '21:00')
+  const targetEnd = Math.min(toMinutes(targetStart) + duration, windowEnd)
+  if (targetEnd <= toMinutes(targetStart)) {
+    notify('这个空档放不下原课时长，请换一个空档')
+    return
+  }
+  if (lesson.lessonDate === date.value && lesson.startTime === targetStart) {
+    notify('已经是当前时段，无需改期')
+    return
+  }
+  // 拖拽只负责预填，仍走原有编辑弹层与保存接口，老师 / 教室 / 学员冲突校验全部保留
+  suppressSlotClick = Date.now()
+  openEdit(lesson, { lessonDate: date.value, startTime: targetStart, endTime: toHHmm(targetEnd) })
+  notify(`已拖到 ${targetStart}-${toHHmm(targetEnd)}，确认后保存`)
+}
 
 const loadMeta = async () => {
   const [memberRes, campusRes, studentRes] = await Promise.allSettled([
@@ -325,6 +428,8 @@ const formatDuration = (start, end) => {
 }
 
 const openCreate = (slot) => {
+  // 拖拽落在空档后浏览器可能再补一次 click，这里短暂忽略，避免又弹出新建弹层
+  if (Date.now() - suppressSlotClick < 400) return
   editing.value = null
   duration.value = 30
   form.value = {
@@ -339,17 +444,19 @@ const openCreate = (slot) => {
   show.value = true
 }
 
-const openEdit = (row) => {
+const openEdit = (row, override = null) => {
   editing.value = row
-  duration.value = formatDuration(row.startTime, row.endTime)
+  const startTime = override?.startTime || row.startTime || ''
+  const endTime = override?.endTime || row.endTime || ''
+  duration.value = formatDuration(startTime, endTime)
   form.value = {
     studentId: String(row.studentId || ''),
     teacherId: String(row.teacherId || ''),
     roomId: row.roomId ? String(row.roomId) : '',
     courseName: row.courseName || '',
-    lessonDate: row.lessonDate || date.value,
-    startTime: row.startTime || '',
-    endTime: row.endTime || ''
+    lessonDate: override?.lessonDate || row.lessonDate || date.value,
+    startTime,
+    endTime
   }
   show.value = true
 }
@@ -443,7 +550,14 @@ onMounted(loadMeta)
 .tl-time { width: 46px; flex: none; font-size: 12px; color: var(--ink-3); padding-top: 9px; text-align: right; }
 .tl-slot { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; padding: 0 12px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); background: #fff; color: var(--ink-2); font-size: 12.5px; cursor: pointer; transition: .16s; }
 .tl-slot:hover { border-color: var(--pine); color: var(--pine); background: var(--jade-soft); }
+/* 拖拽悬停：仅高亮当前空档，避免整条时间轴闪烁 */
+.tl-slot.drop-over { border-color: var(--pine); border-style: solid; color: var(--pine); background: var(--jade-soft); box-shadow: inset 0 0 0 1px var(--pine); }
 .tl-busy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 6px 12px; border-radius: var(--r-sm); border: 1px solid var(--line); border-left: 3px solid var(--pine); background: var(--card); }
+.tl-busy[draggable="true"] { cursor: grab; -webkit-user-drag: element; }
+.tl-busy[draggable="true"]:active { cursor: grabbing; }
+.tl-busy.dragging { opacity: .55; }
+.table tbody tr.drag-source { opacity: .55; }
+.table tbody tr[draggable="true"] { cursor: grab !important; -webkit-user-drag: element; }
 .tl-busy b { font-size: 12.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-busy.makeup { border-left-color: var(--amber); }
 .tl-busy.trial { border-left-color: var(--cinnabar); }
