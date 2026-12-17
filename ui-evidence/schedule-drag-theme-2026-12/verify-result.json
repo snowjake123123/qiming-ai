@@ -1,0 +1,152 @@
+{
+  "schedule1440": {
+    "drag": {
+      "drawerOpened": true,
+      "drawerTitle": "调课确认",
+      "targetDate": "2026-12-16",
+      "targetStart": "10:00"
+    },
+    "savePayload": "{\"lessonDate\":\"2026-12-16\",\"startTime\":\"10:00\",\"endTime\":\"11:00\"}",
+    "saved": {
+      "drawerClosed": true,
+      "toast": "已调到 12-16 10:00-11:00"
+    },
+    "conflictPayload": "{\"lessonDate\":\"2026-12-14\",\"startTime\":\"09:00\",\"endTime\":\"10:00\"}",
+    "conflict": {
+      "drawerStillOpen": true,
+      "toasts": [
+        "林老师在该时间段已有课，请换时间"
+      ]
+    }
+  },
+  "oneOnOne1440": {
+    "sourceText": "王小明 · 牛津树 1对1 精读 | 10:00-10:30 · 课次",
+    "targetText": "空闲 · 点击排课 | 11:00-11:30",
+    "source": {
+      "x": 644.609375,
+      "y": 405.25
+    },
+    "target": {
+      "x": 644.609375,
+      "y": 500.34375
+    },
+    "draggableRows": 1,
+    "totalRows": 2,
+    "drag": {
+      "panel": true,
+      "title": "调整 1对1 课次",
+      "date": "2026-12-17",
+      "times": [
+        "11:00",
+        "11:30"
+      ]
+    },
+    "savePayload": "{\"studentId\":501,\"teacherId\":2,\"campusId\":null,\"courseName\":\"牛津树 1对1 精读\",\"lessonDate\":\"2026-12-17\",\"startTime\":\"11:00\",\"endTime\":\"11:30\",\"roomId\":1}",
+    "afterSaveToast": "1对1 课次已调整"
+  },
+  "oneOnOneTableDrag": {
+    "panel": true,
+    "times": [
+      "09:00",
+      "09:30"
+    ]
+  },
+  "theme": {
+    "themeBefore": {
+      "theme": "calm",
+      "stored": "calm",
+      "text": "Calm",
+      "title": "当前主题：Calm 蓝，点击切换为经典松绿"
+    },
+    "themeAfter": {
+      "theme": "legacy",
+      "stored": "legacy",
+      "text": "经典松绿",
+      "title": "当前主题：经典松绿，点击切换为Calm 蓝",
+      "toast": "已切换到经典松绿"
+    },
+    "settingsLegacy": {
+      "themeCards": 0,
+      "readonly": "当前主题 | 经典松绿 | 如需切换，请使用顶栏右上角「Calm / 经典松绿」按钮。",
+      "htmlTheme": "legacy"
+    },
+    "settingsCalm": {
+      "readonly": "当前主题 | Calm 蓝 | 如需切换，请使用顶栏右上角「Calm / 经典松绿」按钮。",
+      "htmlTheme": "calm",
+      "stored": "calm"
+    }
+  },
+  "makeups": {
+    "makeup1440": {
+      "ths": [
+        {
+          "text": "学员",
+          "width": 106,
+          "x": 272
+        },
+        {
+          "text": "来源",
+          "width": 130,
+          "x": 378
+        },
+        {
+          "text": "原课次",
+          "width": 313,
+          "x": 508
+        },
+        {
+          "text": "补课安排",
+          "width": 214,
+          "x": 821
+        },
+        {
+          "text": "扣课时",
+          "width": 91,
+          "x": 1035
+        },
+        {
+          "text": "状态",
+          "width": 94,
+          "x": 1126
+        },
+        {
+          "text": "操作",
+          "width": 188,
+          "x": 1220
+        }
+      ],
+      "actionAlign": "right",
+      "actionPosition": "sticky",
+      "firstRowHeight": 61
+    },
+    "emptyState": {
+      "empty": true,
+      "text": "暂无补课单 | 请假审批通过后会自动生成；匹配不到课次的请假会在待办里生成「待排补课」"
+    },
+    "makeup390": {
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "wrapScrollWidth": 860,
+      "wrapClientWidth": 366,
+      "actionHeader": {
+        "x": 249,
+        "right": 378,
+        "width": 129,
+        "inViewport": true
+      },
+      "actionCellInViewport": true,
+      "rowHeight": 61
+    }
+  },
+  "theme390": {
+    "exists": true,
+    "textDisplay": "none",
+    "inViewport": true,
+    "title": "当前主题：Calm 蓝，点击切换为经典松绿"
+  },
+  "errors": [
+    "Cannot read properties of null (reading 'p0')"
+  ]
+}
