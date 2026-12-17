@@ -5,16 +5,20 @@
         <div class="page-title">系统设置</div>
         <div class="page-sub">公海、转介绍、积分礼品、在线支付、合同模板与考勤规则对全机构生效，保存后立即生效</div>
       </div>
-      <div class="page-actions">
-        <button class="btn btn-primary btn-sm" :disabled="saving" @click="save">
-          {{ saving ? '保存中…' : '保存设置' }}
-        </button>
-      </div>
     </div>
 
-    <div v-if="saveNotice" class="save-notice" :class="{ 'is-warn': serverWarnings.length }" role="status">
-      <span>{{ saveNotice }}</span>
-      <button class="save-notice-close" type="button" aria-label="关闭提示" @click="clearSaveNotice">×</button>
+    <div v-if="loadFailedUnits.length" class="page-summary is-error" role="alert">
+      <b>读取失败，已禁用对应保存：</b>
+      <button v-for="unit in loadFailedUnits" :key="unit.id" type="button" class="summary-link" @click="reloadUnit(unit.id)">
+        {{ unit.label }} · {{ unit.message }} · 重试
+      </button>
+    </div>
+
+    <div v-if="pageErrors.length" class="page-summary" role="alert">
+      <b>{{ pageErrors.length }} 项需要处理</b>
+      <button v-for="item in pageErrors" :key="item.key" type="button" class="summary-link" @click="focusField(item)">
+        {{ item.unitLabel }} · {{ item.message }}
+      </button>
     </div>
 
     <div class="settings-layout">
@@ -23,7 +27,7 @@
         <button :class="{ on: activeSection === 'appearance' }" @click="jumpTo('appearance')">外观与主题</button>
         <div class="nav-group-label">业务规则</div>
         <button :class="{ on: activeSection === 'lead' }" @click="jumpTo('lead')">线索与转介绍</button>
-        <button :class="{ on: activeSection === 'points' }" @click="jumpTo('points')">积分与投屏</button>
+        <button :class="{ on: activeSection === 'tv' }" @click="jumpTo('tv')">投屏与学员积分</button>
         <button :class="{ on: activeSection === 'attendance' }" @click="jumpTo('attendance')">唤醒与考勤</button>
         <div class="nav-group-label">收款与合同</div>
         <button :class="{ on: activeSection === 'pay' }" @click="jumpTo('pay')">在线支付与合同</button>
@@ -60,7 +64,15 @@
         </div>
 
     <div class="card" id="set-lead">
-      <div class="card-title">线索公海规则</div>
+      <div class="card-title">
+        线索公海规则
+        <span v-if="unitDirtyCount('org-rules')" class="dirty-badge">已修改 {{ unitDirtyCount('org-rules') }} 项</span>
+        <span class="scope-tag">保存单元：线索 / 转介绍 / 沉睡 / 考勤</span>
+      </div>
+      <div v-if="unitStatus['org-rules'] === 'error'" class="unit-error">
+        读取失败：{{ unitLoadError['org-rules'] }}。为避免把默认值写回线上，本组保存已禁用。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('org-rules')">重试读取</button>
+      </div>
       <div class="small muted" style="margin-top: 4px">
         认领后线索进入我的私海；释放到公海后其他顾问可以认领；校长随时可以分配或接管。
       </div>
@@ -68,7 +80,7 @@
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>每日认领上限（条 / 人 / 天）</label>
-          <input v-model.number="form.claimDailyLimit" type="number" min="1" max="200" class="input"
+          <input id="f-claimDailyLimit" v-model.number="form.claimDailyLimit" type="number" min="1" max="200" class="input"
                  :class="{ 'input-invalid': settingsErrors.claimDailyLimit }"
                  @blur="validateSettingsField('claimDailyLimit')" />
           <div v-if="settingsErrors.claimDailyLimit" class="field-error">{{ settingsErrors.claimDailyLimit }}</div>
@@ -76,14 +88,24 @@
           <div class="small muted" style="margin-top: 4px">销售每天从公海认领的线索数量上限（1–200），超出后需校长分配</div>
         </div>
         <div class="field">
-          <label>释放后冷却天数（天）</label>
-          <input v-model.number="form.releaseCooldownDays" type="number" min="0" max="3650" class="input"
+          <label>释放后再次认领限制</label>
+          <div class="seg" style="margin-bottom: 8px">
+            <button type="button" :class="{ on: cooldownMode === 'days' }" @click="setCooldownMode('days')">
+              冷却 N 天后可再认领
+            </button>
+            <button type="button" :class="{ on: cooldownMode === 'never' }" @click="setCooldownMode('never')">
+              永久不可再认领
+            </button>
+          </div>
+          <input v-if="cooldownMode === 'days'" id="f-releaseCooldownDays" v-model.number="form.releaseCooldownDays"
+                 type="number" min="1" max="3650" class="input"
                  :class="{ 'input-invalid': settingsErrors.releaseCooldownDays }"
                  @blur="validateSettingsField('releaseCooldownDays')" />
+          <div v-else id="f-releaseCooldownDays" class="choice-static" tabindex="-1">永久不可再认领（保存为 0）</div>
           <div v-if="settingsErrors.releaseCooldownDays" class="field-error">{{ settingsErrors.releaseCooldownDays }}</div>
           <div v-if="serverWarningText('releaseCooldownDays')" class="field-warning">{{ serverWarningText('releaseCooldownDays') }}</div>
           <div class="small muted" style="margin-top: 4px">
-            同一顾问释放过的客户，多少天内不能再次认领（0–3650）；填 0 表示释放后永久不能再认领
+            同一顾问释放过的客户，冷却期内不能再次认领（1–3650 天）；选「永久不可再认领」时保存为 0
           </div>
         </div>
       </div>
@@ -108,7 +130,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-referral">
       <div class="card-title">转介绍奖励规则</div>
       <div class="small muted" style="margin-top: 4px">
         老带新发起推荐时带出默认奖励，校长在「转介绍奖励」页发放时可临时调整。
@@ -116,7 +138,7 @@
       <div class="field-row" style="margin-top: 14px">
         <div class="field">
           <label>默认奖励课时（课时）</label>
-          <input v-model.number="form.referralRewardHours" type="number" min="1" max="120" class="input"
+          <input id="f-referralRewardHours" v-model.number="form.referralRewardHours" type="number" min="1" max="120" class="input"
                  :class="{ 'input-invalid': settingsErrors.referralRewardHours }"
                  @blur="validateSettingsField('referralRewardHours')" />
           <div v-if="settingsErrors.referralRewardHours" class="field-error">{{ settingsErrors.referralRewardHours }}</div>
@@ -125,7 +147,7 @@
         </div>
         <div class="field">
           <label>默认礼金金额（元）</label>
-          <input v-model.number="form.referralRewardAmount" type="number" min="0" class="input"
+          <input id="f-referralRewardAmount" v-model.number="form.referralRewardAmount" type="number" min="0" class="input"
                  :class="{ 'input-invalid': settingsErrors.referralRewardAmount }"
                  @blur="validateSettingsField('referralRewardAmount')" />
           <div v-if="settingsErrors.referralRewardAmount" class="field-error">{{ settingsErrors.referralRewardAmount }}</div>
@@ -135,10 +157,10 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-tv">
       <div class="row">
         <div>
-          <div class="card-title">数据大屏投屏</div>
+          <div class="card-title">数据大屏投屏 <span class="scope-tag">即时生效 · 无需保存</span></div>
           <div class="small muted" style="margin-top: 4px">
             电视浏览器打开链接即可免登录查看；链接仅可只读访问本机构全部校区，不能切换或读取其他校区，也不能执行写操作。
           </div>
@@ -164,31 +186,41 @@
     </div>
 
     <div class="card" style="margin-top: 16px" id="set-points">
-      <div class="card-title">学员积分与礼品</div>
+      <div class="card-title">
+        学员积分与礼品
+        <span v-if="unitDirtyCount('points-rules')" class="dirty-badge">已修改 {{ unitDirtyCount('points-rules') }} 项</span>
+        <span class="scope-tag">保存单元：积分分值（礼品为即时操作）</span>
+      </div>
+      <div v-if="unitStatus['points-rules'] === 'error'" class="unit-error">
+        积分规则读取失败：{{ unitLoadError['points-rules'] }}。为避免用默认分值覆盖线上，积分规则保存已禁用。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('points-rules')">重试读取</button>
+      </div>
       <div class="small muted" style="margin-top: 4px">
         打卡、作业提交成功时按下面分值自动加分（同一条记录只加一次）；活动积分由老师在学员档案里手动发放。
       </div>
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>打卡完成（分 / 次）</label>
-          <input v-model.number="pointsRules.checkin" type="number" min="0" max="1000" class="input" />
+          <input id="f-points-checkin" v-model.number="pointsRules.checkin" type="number" min="0" max="1000" class="input"
+                 :class="{ 'input-invalid': pointsErrors.checkin }" @blur="validatePointsField('checkin')" />
+          <div v-if="pointsErrors.checkin" class="field-error">{{ pointsErrors.checkin }}</div>
         </div>
         <div class="field">
           <label>作业提交（分 / 次）</label>
-          <input v-model.number="pointsRules.homework" type="number" min="0" max="1000" class="input" />
+          <input id="f-points-homework" v-model.number="pointsRules.homework" type="number" min="0" max="1000" class="input"
+                 :class="{ 'input-invalid': pointsErrors.homework }" @blur="validatePointsField('homework')" />
+          <div v-if="pointsErrors.homework" class="field-error">{{ pointsErrors.homework }}</div>
         </div>
         <div class="field">
           <label>活动奖励（分 / 次）</label>
-          <input v-model.number="pointsRules.activity" type="number" min="0" max="1000" class="input" />
-          <div class="small muted" style="margin-top: 4px">手动发放时的建议分值，老师可在档案里改</div>
+          <input id="f-points-activity" v-model.number="pointsRules.activity" type="number" min="0" max="1000" class="input"
+                 :class="{ 'input-invalid': pointsErrors.activity }" @blur="validatePointsField('activity')" />
+          <div v-if="pointsErrors.activity" class="field-error">{{ pointsErrors.activity }}</div>
+          <div class="small muted" style="margin-top: 4px">手动发放时的建议分值，老师可在档案里改；填 0 表示默认不加分</div>
         </div>
       </div>
       <div class="row" style="margin-top: 12px">
-        <span class="small muted">保存后立即生效，已经产生的积分不受影响</span>
-        <span class="spacer"></span>
-        <button class="btn btn-sm btn-primary" :disabled="pointsSaving" @click="savePointsRules">
-          {{ pointsSaving ? '保存中…' : '保存积分规则' }}
-        </button>
+        <span class="small muted">积分规则保存后立即生效，已经产生的积分不受影响；保存请使用页面底部保存条</span>
       </div>
 
       <div class="row" style="margin-top: 18px">
@@ -319,7 +351,11 @@
     <div class="card" style="margin-top: 16px" id="set-pay">
       <div class="row">
         <div>
-          <div class="card-title">在线支付</div>
+          <div class="card-title">
+            在线支付
+            <span v-if="unitDirtyCount('payment-v2')" class="dirty-badge">已修改 {{ unitDirtyCount('payment-v2') }} 项</span>
+            <span class="scope-tag">保存单元：家长端微信 / 支付宝</span>
+          </div>
           <div class="small muted" style="margin-top: 4px">
             配置微信 Native / H5、支付宝当面付 / 手机网站支付。AppID / 商户号 / 回调地址留空保存即清除（启用渠道时必填）；
             密钥留空表示不修改，勾选「清除」才会删除已保存的密钥。
@@ -327,14 +363,15 @@
         </div>
         <span class="spacer"></span>
         <span v-if="paymentLoaded" class="tag" :class="paymentStatusTone">{{ paymentStatusText }}</span>
-        <button class="btn btn-sm" :disabled="paymentLoading" @click="loadPaymentConfig">
+        <button class="btn btn-sm" :disabled="paymentLoading" @click="reloadUnit('payment-v2')">
           {{ paymentLoading ? '读取中…' : '重新读取' }}
-        </button>
-        <button class="btn btn-sm btn-primary" :disabled="paymentSaving" @click="savePaymentConfig">
-          {{ paymentSaving ? '保存中…' : '保存支付配置' }}
         </button>
       </div>
 
+      <div v-if="unitStatus['payment-v2'] === 'error'" class="unit-error">
+        读取失败：{{ unitLoadError['payment-v2'] }}。保存已禁用，避免用空表单覆盖线上凭证。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('payment-v2')">重试读取</button>
+      </div>
       <div v-if="paymentError" class="pay-error">{{ paymentError }}</div>
 
       <div class="pay-grid" style="margin-top: 14px">
@@ -350,7 +387,7 @@
           <div class="field-row" style="margin-top: 12px">
             <div class="field">
               <label>微信 AppID</label>
-              <input v-model.trim="paymentForm.wechat.appId" class="input"
+              <input id="f-wechatAppId" v-model.trim="paymentForm.wechat.appId" class="input"
                      :class="{ 'input-invalid': paymentErrors.wechatAppId }"
                      @blur="validatePaymentField('wechatAppId')"
                      placeholder="公众号 / 开放平台 AppID" />
@@ -359,7 +396,7 @@
             </div>
             <div class="field">
               <label>微信商户号（mchId）</label>
-              <input v-model.trim="paymentForm.wechat.mchId" class="input"
+              <input id="f-wechatMchId" v-model.trim="paymentForm.wechat.mchId" class="input"
                      :class="{ 'input-invalid': paymentErrors.wechatMchId }"
                      @blur="validatePaymentField('wechatMchId')"
                      placeholder="如 1600000000" />
@@ -369,7 +406,7 @@
           </div>
           <div class="field" style="margin-top: 10px">
             <label>API 密钥（v2）</label>
-            <input v-model="paymentForm.wechat.apiKey" type="password" class="input secret-input"
+            <input id="f-wechatApiKey" v-model="paymentForm.wechat.apiKey" type="password" class="input secret-input"
                    :class="{ 'input-invalid': paymentErrors.wechatApiKey }"
                    autocomplete="new-password" spellcheck="false"
                    :placeholder="paymentForm.wechat.apiKeyFilled ? '已配置，留空不修改' : '请输入微信支付 API 密钥'" />
@@ -384,7 +421,7 @@
           </div>
           <div class="field" style="margin-top: 10px">
             <label>自定义回调地址（可选）</label>
-            <input v-model.trim="paymentForm.wechat.notifyUrl" class="input mono"
+            <input id="f-wechatNotifyUrl" v-model.trim="paymentForm.wechat.notifyUrl" class="input mono"
                    :class="{ 'input-invalid': paymentErrors.wechatNotifyUrl }"
                    @blur="validatePaymentField('wechatNotifyUrl')"
                    placeholder="留空使用内置默认地址" />
@@ -410,7 +447,7 @@
           </button>
           <div class="field" style="margin-top: 12px">
             <label>支付宝应用 AppID</label>
-            <input v-model.trim="paymentForm.alipay.appId" class="input"
+            <input id="f-alipayAppId" v-model.trim="paymentForm.alipay.appId" class="input"
                    :class="{ 'input-invalid': paymentErrors.alipayAppId }"
                    @blur="validatePaymentField('alipayAppId')"
                    placeholder="如 2021000000000000" />
@@ -419,7 +456,7 @@
           </div>
           <div class="field" style="margin-top: 10px">
             <label>应用私钥</label>
-            <textarea v-model="paymentForm.alipay.privateKey" rows="2" class="textarea secret-input"
+            <textarea id="f-alipayPrivateKey" v-model="paymentForm.alipay.privateKey" rows="2" class="textarea secret-input"
                       :class="{ 'input-invalid': paymentErrors.alipayPrivateKey }"
                       autocomplete="new-password" spellcheck="false"
                       :placeholder="paymentForm.alipay.privateKeyFilled ? '已配置，留空不修改' : '请输入应用私钥（RSA2）'"></textarea>
@@ -447,7 +484,7 @@
           </div>
           <div class="field" style="margin-top: 10px">
             <label>自定义回调地址（可选）</label>
-            <input v-model.trim="paymentForm.alipay.notifyUrl" class="input mono"
+            <input id="f-alipayNotifyUrl" v-model.trim="paymentForm.alipay.notifyUrl" class="input mono"
                    :class="{ 'input-invalid': paymentErrors.alipayNotifyUrl }"
                    @blur="validatePaymentField('alipayNotifyUrl')"
                    placeholder="留空使用内置默认地址" />
@@ -468,23 +505,27 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-v3">
       <div class="row">
         <div>
-          <div class="card-title">微信支付 APIv3（校区级多商户 · JSAPI / H5 / Native / 退款 / 对账）</div>
+          <div class="card-title">
+            微信支付 APIv3（校区级多商户 · JSAPI / H5 / Native / 退款 / 对账）
+            <span v-if="unitDirtyCount('pay-v3')" class="dirty-badge">已修改 {{ unitDirtyCount('pay-v3') }} 项</span>
+            <span class="scope-tag">保存单元：当前校区 14 项</span>
+          </div>
           <div class="small muted" style="margin-top: 4px">
             每个校区独立一套商户号，共 14 项配置。私钥与 APIv3 密钥只写不读，页面仅回显掩码。
           </div>
         </div>
         <span class="spacer"></span>
-        <select v-model.number="v3CampusId" class="select" style="width: 150px" @change="loadV3Config">
+        <select :value="v3CampusId" class="select" style="width: 150px" @change="onV3CampusChange">
           <option :value="0">总部</option>
           <option v-for="c in campuses" :key="c.id" :value="c.id">{{ c.name }}</option>
         </select>
         <span v-if="v3Loaded" class="tag" :class="v3Form.ready ? 'tag-jade' : 'tag-plain'">
           {{ v3Form.configured ? (v3Form.ready ? '可下单' : '未就绪') : '未配置' }}
         </span>
-        <button class="btn btn-sm" :disabled="v3Loading" @click="loadV3Config">
+        <button class="btn btn-sm" :disabled="v3Loading" @click="reloadUnit('pay-v3')">
           {{ v3Loading ? '读取中…' : '重新读取' }}
         </button>
         <button class="btn btn-sm" :disabled="v3Checking" @click="checkV3Config">
@@ -493,12 +534,14 @@
         <button v-if="v3CampusId !== 0" class="btn btn-sm" :disabled="v3Copying" @click="copyV3FromHq">
           {{ v3Copying ? '复制中…' : '从总部复制' }}
         </button>
-        <button class="btn btn-sm btn-primary" :disabled="v3Saving" @click="saveV3Config">
-          {{ v3Saving ? '保存中…' : '保存 APIv3 配置' }}
-        </button>
       </div>
 
+      <div v-if="unitStatus['pay-v3'] === 'error'" class="unit-error">
+        读取失败：{{ unitLoadError['pay-v3'] }}。保存已禁用，避免把默认值写回该校区商户配置。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('pay-v3')">重试读取</button>
+      </div>
       <div v-if="v3Info" class="info-line" style="margin-top: 10px">{{ v3Info }}</div>
+      <div v-if="unitSaveError['pay-v3']" class="pay-error">{{ unitSaveError['pay-v3'] }}</div>
       <div v-if="v3Error" class="pay-error">{{ v3Error }}</div>
       <div v-else-if="v3Form.selfCheck && !v3Form.selfCheck.ok" class="pay-error">
         自检未通过：{{ v3Form.selfCheck.message }}
@@ -561,18 +604,27 @@
       <div class="field-row" style="margin-top: 10px">
         <div class="field">
           <label>支付回调地址</label>
-          <input v-model.trim="v3Form.notifyUrl" class="input" placeholder="https://域名/api/pay/notify/wechat" />
+          <input id="f-v3-notifyUrl" v-model.trim="v3Form.notifyUrl" class="input"
+                 :class="{ 'input-invalid': v3Errors.notifyUrl }" @blur="validateV3Field('notifyUrl')"
+                 placeholder="https://域名/api/pay/notify/wechat" />
+          <div v-if="v3Errors.notifyUrl" class="field-error">{{ v3Errors.notifyUrl }}</div>
         </div>
         <div class="field">
           <label>退款回调地址</label>
-          <input v-model.trim="v3Form.refundNotifyUrl" class="input" placeholder="https://域名/api/pay/notify/wechat/refund" />
+          <input id="f-v3-refundNotifyUrl" v-model.trim="v3Form.refundNotifyUrl" class="input"
+                 :class="{ 'input-invalid': v3Errors.refundNotifyUrl }" @blur="validateV3Field('refundNotifyUrl')"
+                 placeholder="https://域名/api/pay/notify/wechat/refund" />
+          <div v-if="v3Errors.refundNotifyUrl" class="field-error">{{ v3Errors.refundNotifyUrl }}</div>
         </div>
       </div>
 
       <div class="field-row" style="margin-top: 10px">
         <div class="field">
           <label>H5 支付授权域名</label>
-          <input v-model.trim="v3Form.h5Domain" class="input" placeholder="如 pay.example.com" />
+          <input id="f-v3-h5Domain" v-model.trim="v3Form.h5Domain" class="input"
+                 :class="{ 'input-invalid': v3Errors.h5Domain }" @blur="validateV3Field('h5Domain')"
+                 placeholder="如 pay.example.com" />
+          <div v-if="v3Errors.h5Domain" class="field-error">{{ v3Errors.h5Domain }}</div>
         </div>
         <div class="field">
           <label>收银台商户简称</label>
@@ -614,10 +666,14 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-contract">
       <div class="row">
         <div>
-          <div class="card-title">合同模板</div>
+          <div class="card-title">
+            合同模板
+            <span v-if="unitDirtyCount('contract')" class="dirty-badge">已修改 {{ unitDirtyCount('contract') }} 项</span>
+            <span class="scope-tag">保存单元：未签合同模板</span>
+          </div>
           <div class="small muted" style="margin-top: 4px">
             对应机构设置 org_setting.contract_template；支持 HTML 与下列占位符，保存后新生成 / 刷新的未签合同使用最新模板。
           </div>
@@ -626,9 +682,13 @@
         <span class="tag" :class="contractForm.configured ? 'tag-jade' : 'tag-plain'">
           {{ contractLoading ? '读取中…' : (contractForm.configured ? '已自定义' : '使用内置默认模板') }}
         </span>
-        <button class="btn btn-sm btn-primary" :disabled="contractSaving || contractLoading || contractUnknown.length > 0" @click="saveContractTemplate">
-          {{ contractSaving ? '保存中…' : '保存合同模板' }}
+        <button class="btn btn-sm" :disabled="contractLoading" @click="reloadUnit('contract')">
+          {{ contractLoading ? '读取中…' : '重新读取' }}
         </button>
+      </div>
+      <div v-if="unitStatus['contract'] === 'error'" class="unit-error">
+        读取失败：{{ unitLoadError['contract'] }}。保存已禁用，避免空内容覆盖自定义模板。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('contract')">重试读取</button>
       </div>
       <div v-if="contractError" class="pay-error">{{ contractError }}</div>
       <div class="placeholder-list" style="margin-top: 12px">
@@ -640,8 +700,10 @@
       </div>
       <div class="field" style="margin-top: 10px">
         <label>模板内容（HTML）</label>
-        <textarea v-model="contractForm.content" rows="14" class="textarea contract-editor"
+        <textarea id="f-contract-content" v-model="contractForm.content" rows="14" class="textarea contract-editor"
+                  :class="{ 'input-invalid': contractErrors.content }"
                   spellcheck="false" placeholder="留空并保存可恢复系统内置合同模板"></textarea>
+        <div v-if="contractErrors.content" class="field-error">{{ contractErrors.content }}</div>
         <div class="small muted">
           留空保存即恢复内置默认模板；已签署合同不受模板修改影响。未识别的占位符生成合同时会显示为“—”。
           当前 {{ (contractForm.content || '').length }} / {{ CONTRACT_MAX_LENGTH }} 字符（受机构设置字段长度限制）。
@@ -658,7 +720,7 @@
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>未跟进且未成交（天）</label>
-          <input v-model.number="form.dormantInactiveDays" type="number" min="1" max="365" class="input"
+          <input id="f-dormantInactiveDays" v-model.number="form.dormantInactiveDays" type="number" min="1" max="365" class="input"
                  :class="{ 'input-invalid': settingsErrors.dormantInactiveDays }"
                  @blur="validateSettingsField('dormantInactiveDays')" />
           <div v-if="settingsErrors.dormantInactiveDays" class="field-error">{{ settingsErrors.dormantInactiveDays }}</div>
@@ -667,7 +729,7 @@
         </div>
         <div class="field">
           <label>试听未转化（天）</label>
-          <input v-model.number="form.dormantTrialDays" type="number" min="1" max="365" class="input"
+          <input id="f-dormantTrialDays" v-model.number="form.dormantTrialDays" type="number" min="1" max="365" class="input"
                  :class="{ 'input-invalid': settingsErrors.dormantTrialDays }"
                  @blur="validateSettingsField('dormantTrialDays')" />
           <div v-if="settingsErrors.dormantTrialDays" class="field-error">{{ settingsErrors.dormantTrialDays }}</div>
@@ -676,14 +738,24 @@
         </div>
       </div>
       <div class="field" style="margin-top: 12px">
-        <label>沉睡超期自动回收公海（天）</label>
-        <input v-model.number="form.dormantRecycleDays" type="number" min="0" max="3650" class="input"
+        <label>沉睡超期自动回收公海</label>
+        <div class="seg" style="margin-bottom: 8px">
+          <button type="button" :class="{ on: recycleMode === 'remind' }" @click="setRecycleMode('remind')">
+            只提醒，不回收
+          </button>
+          <button type="button" :class="{ on: recycleMode === 'days' }" @click="setRecycleMode('days')">
+            沉睡 N 天后回收公海
+          </button>
+        </div>
+        <input v-if="recycleMode === 'days'" id="f-dormantRecycleDays" v-model.number="form.dormantRecycleDays"
+               type="number" min="1" max="3650" class="input"
                :class="{ 'input-invalid': settingsErrors.dormantRecycleDays }"
                @blur="validateSettingsField('dormantRecycleDays')" />
+        <div v-else id="f-dormantRecycleDays" class="choice-static" tabindex="-1">只提醒，不自动回收（保存为 0）</div>
         <div v-if="settingsErrors.dormantRecycleDays" class="field-error">{{ settingsErrors.dormantRecycleDays }}</div>
         <div v-if="serverWarningText('dormantRecycleDays')" class="field-warning">{{ serverWarningText('dormantRecycleDays') }}</div>
         <div class="small muted" style="margin-top: 4px">
-          填 0–3650；填 0 表示只提醒不回收，填 30 表示沉睡 30 天仍无跟进，自动放回公海供其他顾问认领
+          选「N 天后回收」时填 1–3650 天；选「只提醒」时保存为 0，不会把客户放回公海
         </div>
       </div>
       <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
@@ -709,7 +781,7 @@
       </div>
       <div class="info-line" style="margin-top: 8px">
         当前策略：企微自动触达{{ form.wakeWecomEnabled ? '已开启' : '关闭' }} · 短信自动触达{{ form.wakeSmsEnabled ? '已开启' : '关闭' }} ·
-        {{ Number(form.dormantRecycleDays) > 0 ? '沉睡满 ' + form.dormantRecycleDays + ' 天回收公海' : '回收天数为 0，不回收' }}
+        {{ recycleMode === 'days' ? '沉睡满 ' + form.dormantRecycleDays + ' 天回收公海' : '只提醒，不回收公海' }}
       </div>
       <div v-if="dormantOnlyRemind" class="info-line" style="margin-top: 8px">
         当前仅提醒，不会自动触达/回收
@@ -717,7 +789,7 @@
     </div>
 
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-attendance-rules">
       <div class="card-title">考勤规则</div>
       <div class="small muted" style="margin-top: 4px">
         点名时按下面的容差提示迟到异常；系统每天在设定时间扫一遍当天考勤，
@@ -726,7 +798,7 @@
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
           <label>迟到容差（分钟）</label>
-          <input v-model.number="form.attendanceLateToleranceMinutes" type="number" min="0" max="240" class="input"
+          <input id="f-attendanceLateToleranceMinutes" v-model.number="form.attendanceLateToleranceMinutes" type="number" min="0" max="240" class="input"
                  :class="{ 'input-invalid': settingsErrors.attendanceLateToleranceMinutes }"
                  @blur="validateSettingsField('attendanceLateToleranceMinutes')" />
           <div v-if="settingsErrors.attendanceLateToleranceMinutes" class="field-error">{{ settingsErrors.attendanceLateToleranceMinutes }}</div>
@@ -735,7 +807,7 @@
         </div>
         <div class="field">
           <label>每日扫描时间</label>
-          <input v-model="form.attendanceScanTime" type="time" class="input"
+          <input id="f-attendanceScanTime" v-model="form.attendanceScanTime" type="time" class="input"
                  :class="{ 'input-invalid': settingsErrors.attendanceScanTime }"
                  @blur="validateSettingsField('attendanceScanTime')" />
           <div v-if="settingsErrors.attendanceScanTime" class="field-error">{{ settingsErrors.attendanceScanTime }}</div>
@@ -764,9 +836,16 @@
 
     <div class="card" style="margin-top: 16px" id="set-perm">
       <div class="row">
-        <div class="card-title" style="margin: 0">角色与权限</div>
+        <div class="card-title" style="margin: 0">
+          角色与权限
+          <span v-if="unitDirtyCount('role-perm')" class="dirty-badge">已修改 {{ unitDirtyCount('role-perm') }} 项</span>
+        </div>
         <span class="spacer"></span>
         <span class="small muted">只影响菜单显示、导出与敏感字段，不改变登录账号的角色</span>
+      </div>
+      <div v-if="unitStatus['role-perm'] === 'error'" class="unit-error">
+        权限配置读取失败：{{ unitLoadError['role-perm'] }}。保存已禁用，避免把权限覆盖为空。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('role-perm')">重试读取</button>
       </div>
       <div class="small muted" style="margin-top: 4px">
         校长与平台管理员始终拥有全部权限，不可编辑；自定义角色只用于权限配置，可新增或删除。
@@ -775,7 +854,7 @@
       <div class="role-grid" style="margin-top: 14px">
         <div class="field">
           <label>选择角色</label>
-          <select v-model="permRole" class="input">
+          <select :value="permRole" class="input" @change="onPermRoleChange">
             <option v-for="(cfg, role) in permRoles" :key="role" :value="role">
               {{ cfg.label }}（{{ role }}）{{ cfg.builtin ? ' · 全量' : '' }}
             </option>
@@ -825,26 +904,38 @@
           </label>
         </div>
 
+        <div class="field" style="margin-top: 14px">
+          <label>本次修改原因（必填，不少于 5 个字，将记录到操作日志）</label>
+          <input id="f-perm-reason" v-model="permReason" class="input"
+                 :class="{ 'input-invalid': permErrors.reason }"
+                 placeholder="如：调整招生顾问可见菜单与导出权限" />
+          <div v-if="permErrors.reason" class="field-error">{{ permErrors.reason }}</div>
+        </div>
+
         <div class="row" style="margin-top: 14px; flex-wrap: wrap; gap: 8px">
           <span class="small muted">{{ permHint }}</span>
           <span class="spacer"></span>
           <button v-if="permForm.custom" class="btn btn-sm btn-ghost" :disabled="permSaving" @click="removeRole">
             删除该角色
           </button>
-          <button class="btn btn-sm btn-primary" :disabled="permSaving" @click="savePermission">
-            {{ permSaving ? '保存中…' : '保存角色权限' }}
-          </button>
         </div>
       </template>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-action-perm">
       <div class="row">
-        <div class="card-title" style="margin: 0">操作权限（动作级）</div>
+        <div class="card-title" style="margin: 0">
+          操作权限（动作级）
+          <span v-if="unitDirtyCount('action-perms')" class="dirty-badge">已修改 {{ unitDirtyCount('action-perms') }} 项</span>
+        </div>
         <span class="spacer"></span>
         <span class="tag" :class="actionMatrix.enforce === 'DENY' ? 'tag-cinnabar' : 'tag-amber'">
           {{ actionMatrix.enforce === 'DENY' ? 'DENY 拦截中' : 'LOG 只记录' }}
         </span>
+      </div>
+      <div v-if="unitStatus['action-perms'] === 'error'" class="unit-error">
+        动作权限读取失败：{{ unitLoadError['action-perms'] }}。保存已禁用，避免把动作矩阵覆盖为空。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('action-perms')">重试读取</button>
       </div>
       <div class="small muted" style="margin-top: 4px">
         按动作控制到角色：不勾选时按钮隐藏、接口返回 4031。校长与平台管理员默认豁免，可按动作关闭；
@@ -859,16 +950,21 @@
       </div>
 
       <div class="row" style="margin-top: 12px; gap: 8px; flex-wrap: wrap">
-        <span class="small muted">灰度模式</span>
+        <span class="small muted">灰度模式（机构级，影响所有角色）</span>
         <div class="seg">
           <button :class="{ on: actionMatrix.enforce === 'LOG' }" @click="actionMatrix.enforce = 'LOG'">LOG 只记录</button>
           <button :class="{ on: actionMatrix.enforce === 'DENY' }" @click="actionMatrix.enforce = 'DENY'">DENY 拦截</button>
         </div>
         <span class="spacer"></span>
         <button class="btn btn-sm btn-ghost" :disabled="actionSaving" @click="loadActionLogs">最近动作日志</button>
-        <button class="btn btn-sm btn-primary" :disabled="actionSaving" @click="saveActionPerms">
-          {{ actionSaving ? '保存中…' : '保存动作权限' }}
-        </button>
+      </div>
+
+      <div class="field" style="margin-top: 12px">
+        <label>本次修改原因（必填，不少于 5 个字，将记录到操作日志）</label>
+        <input id="f-action-reason" v-model="actionReason" class="input"
+               :class="{ 'input-invalid': actionErrors.reason }"
+               placeholder="如：收紧招生顾问的删除学员动作" />
+        <div v-if="actionErrors.reason" class="field-error">{{ actionErrors.reason }}</div>
       </div>
 
       <div v-for="group in actionGroups" :key="group.module" style="margin-top: 14px">
@@ -921,7 +1017,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px">
+    <div class="card" style="margin-top: 16px" id="set-links">
       <div class="card-title">其他设置入口</div>
       <div class="link-grid">
         <button class="link-card" @click="go('/pc/staff')">
@@ -958,7 +1054,10 @@
       <div class="field-row" style="margin-top: 12px">
         <div class="field">
           <label>执行原因（必填，不少于 5 个字）</label>
-          <input v-model.trim="giftBackfill.reason" class="input" placeholder="如：历史赠课台账与课包对账修复" />
+          <input v-model.trim="giftBackfill.reason" class="input"
+                 :class="{ 'input-invalid': giftBackfillErrors.reason }"
+                 placeholder="如：历史赠课台账与课包对账修复" />
+          <div v-if="giftBackfillErrors.reason" class="field-error">{{ giftBackfillErrors.reason }}</div>
         </div>
         <div class="field">
           <label>批次号（可不填）</label>
@@ -1001,13 +1100,78 @@
       </div>
     </div>
 
+    <div class="save-bar" :class="{ 'is-dirty': dirtyUnitIds.length, 'is-blocked': isBlocked }" aria-live="polite">
+      <div class="save-bar-info">
+        <div class="save-bar-status">
+          <b v-if="savingAny">保存中…</b>
+          <b v-else-if="dirtyUnitIds.length">{{ dirtyTotal }} 项未保存 · {{ dirtyUnitIds.length }} 个单元</b>
+          <b v-else-if="loadFailedUnits.length">读取失败：{{ loadFailedUnits.length }} 个单元</b>
+          <b v-else-if="lastSavedInfo">全部已保存 · {{ lastSavedInfo }}</b>
+          <b v-else-if="allUnitsReady">全部已保存 · 与服务器一致</b>
+          <b v-else>正在读取配置…</b>
+          <span v-if="dirtyUnitIds.length" class="small muted">保存范围见下方单元，未改动的单元不会提交</span>
+        </div>
+        <div v-if="dirtyUnitIds.length" class="save-bar-chips">
+          <button v-for="id in dirtyUnitIds" :key="id" type="button" class="save-chip"
+                  :class="{ 'is-blocked': unitStatus[id] !== 'ready' || unitErrorCount(id) }"
+                  :title="`${unitMeta[id].scope}；点击只保存该单元`" @click="saveSingleUnit(id)">
+            {{ unitMeta[id].label }} · {{ unitDirty[id].length }} 项
+            <span v-if="unitStatus[id] === 'error'" class="chip-warn">读取失败</span>
+            <span v-else-if="unitErrorCount(id)" class="chip-warn">{{ unitErrorCount(id) }} 项待修正</span>
+          </button>
+        </div>
+        <div v-if="saveResult.text" class="save-bar-result" :class="'is-' + saveResult.tone" role="status">
+          <span>{{ saveResult.text }}</span>
+          <button type="button" class="save-notice-close" aria-label="关闭保存结果" @click="saveResult.text = ''">×</button>
+        </div>
+      </div>
+      <div class="save-bar-actions">
+        <button class="btn btn-sm btn-ghost" :disabled="!dirtyUnitIds.length || savingAny" @click="discardAll">
+          放弃更改
+        </button>
+        <button class="btn btn-primary btn-sm" :disabled="mainSaveDisabled" :title="mainSaveTitle" @click="saveAllDirty">
+          {{ mainSaveText }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="dialog.open" class="dialog-mask" @click.self="closeDialog(false)">
+      <div class="dialog" role="dialog" aria-modal="true" :aria-label="dialog.title">
+        <div class="dialog-title">{{ dialog.title }}</div>
+        <div class="dialog-message">{{ dialog.message }}</div>
+        <div v-if="dialog.requireText" class="field" style="margin-top: 10px">
+          <label>请输入「{{ dialog.requireText }}」确认</label>
+          <input v-model="dialog.input" class="input" :placeholder="dialog.requireText" />
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-sm btn-ghost" @click="closeDialog(false)">{{ dialog.cancelText }}</button>
+          <button type="button" class="btn btn-sm" :class="dialog.danger ? 'btn-danger' : 'btn-primary'"
+                  :disabled="dialogConfirmDisabled" @click="closeDialog(true)">{{ dialog.confirmText }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="leavePrompt.open" class="dialog-mask">
+      <div class="dialog" role="dialog" aria-modal="true" aria-label="未保存的修改">
+        <div class="dialog-title">有 {{ dirtyTotal }} 项未保存的修改</div>
+        <div class="dialog-message">离开当前页面后，这些修改会丢失。</div>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-sm btn-ghost" @click="resolveLeave('cancel')">继续编辑</button>
+          <button type="button" class="btn btn-sm" @click="resolveLeave('discard')">放弃更改</button>
+          <button type="button" class="btn btn-sm btn-primary" :disabled="savingAny" @click="resolveLeave('save')">
+            {{ savingAny ? '保存中…' : '保存并离开' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <Toast :text="toast" />
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { api } from '../../api'
 import { permissionApi } from '../../api/permission'
 import { actionPermApi } from '../../api/actionPermission'
@@ -1039,11 +1203,7 @@ const form = reactive({
   attendanceScanTime: '20:30'
 })
 const stats = ref({})
-const saving = ref(false)
 const toast = ref('')
-// 保存结果常驻提示：服务端做了范围修正时明确写出“已按 X 保存”，不再只依赖 1.8s toast
-const saveNotice = ref('')
-const serverWarnings = ref([])
 const settingsErrors = reactive({})
 const SETTINGS_RULES = {
   claimDailyLimit: { label: '每日认领上限', min: 1, max: 200 },
@@ -1067,7 +1227,12 @@ const validateSettingsField = (key) => {
   const raw = form[key]
   const value = Number(raw)
   let message = ''
-  if (raw === '' || raw == null || !Number.isFinite(value) || (!rule.decimal && !Number.isInteger(value))) {
+  if (key === 'releaseCooldownDays' && cooldownMode.value === 'days' && Number.isFinite(value) && value < 1) {
+    // 显式二选一后，0 只能通过「永久不可再认领」表达，避免填 0 被误读
+    message = '冷却天数至少为 1；如需永久不可认领，请选择「永久不可再认领」'
+  } else if (key === 'dormantRecycleDays' && recycleMode.value === 'days' && Number.isFinite(value) && value < 1) {
+    message = '回收天数至少为 1；如需只提醒不回收，请选择「只提醒，不回收」'
+  } else if (raw === '' || raw == null || !Number.isFinite(value) || (!rule.decimal && !Number.isInteger(value))) {
     message = `${rule.label}需填写${rule.decimal ? '数字' : '整数'}`
   } else if (value < rule.min) {
     message = `${rule.label}不能小于 ${rule.min}`
@@ -1086,15 +1251,13 @@ const validateSettings = () => {
   if (!validateSettingsField('attendanceScanTime')) ok = false
   return ok
 }
-const serverWarningText = (field) => (serverWarnings.value.find((item) => item.field === field) || {}).message || ''
-const clearSaveNotice = () => {
-  saveNotice.value = ''
-  serverWarnings.value = []
-}
+const serverWarningText = (field) => ((unitWarnings['org-rules'] || [])
+  .find((item) => item.field === field) || {}).message || ''
 
 // 历史赠课补发：差异清单 / 预演 / 执行共用一份结果列表
 const backfillLoading = ref(false)
 const giftBackfill = reactive({ reason: '', batchNo: '', items: [], summaryText: '', mode: '', lastResult: '' })
+const giftBackfillErrors = reactive({})
 const applyBackfillReport = (data, mode) => {
   giftBackfill.items = data.items || []
   giftBackfill.mode = mode
@@ -1125,9 +1288,22 @@ const runGiftDryRun = async () => {
 }
 const executeGiftBackfill = async () => {
   if ((giftBackfill.reason || '').trim().length < 5) {
-    notify('请填写执行原因（不少于 5 个字）')
+    giftBackfillErrors.reason = '请填写执行原因（不少于 5 个字）'
     return
   }
+  delete giftBackfillErrors.reason
+  const readyRows = giftBackfill.items.filter((item) => item.status === 'READY')
+  const gapTotal = readyRows.reduce((sum, item) => sum + (Number(item.gap) || 0), 0)
+  // 写课时不可撤销：执行前二次确认并输入“补发”
+  const confirmed = await openDialog({
+    title: '执行历史赠课补发',
+    message: `将向 ${readyRows.length} 条待补发订单写入合计 ${gapTotal} 课时并生成课时流水，`
+      + `跳过 ${giftBackfill.items.length - readyRows.length} 条。此操作不可撤销。`,
+    confirmText: '确认补发',
+    danger: true,
+    requireText: '补发'
+  })
+  if (!confirmed) return
   backfillLoading.value = true
   try {
     const result = await giftBackfillApi.execute(
@@ -1150,6 +1326,25 @@ const campusSaving = ref(false)
 const campusForm = reactive({ id: null, name: '', address: '', phone: '', principalId: null, sortNo: 1 })
 
 const cooldownText = computed(() => (Number(form.releaseCooldownDays) === 0 ? '永久' : `${form.releaseCooldownDays || 0} 天`))
+// 0 的语义在前端显式二选一，避免“0 = 永久”和“0 = 不回收”两种相反含义被配反
+const cooldownMode = computed(() => (Number(form.releaseCooldownDays) === 0 ? 'never' : 'days'))
+const setCooldownMode = (mode) => {
+  if (mode === 'never') {
+    form.releaseCooldownDays = 0
+  } else if (!(Number(form.releaseCooldownDays) > 0)) {
+    form.releaseCooldownDays = 7
+  }
+  validateSettingsField('releaseCooldownDays')
+}
+const recycleMode = computed(() => (Number(form.dormantRecycleDays) > 0 ? 'days' : 'remind'))
+const setRecycleMode = (mode) => {
+  if (mode === 'remind') {
+    form.dormantRecycleDays = 0
+  } else if (!(Number(form.dormantRecycleDays) > 0)) {
+    form.dormantRecycleDays = 30
+  }
+  validateSettingsField('dormantRecycleDays')
+}
 // 自动触达关闭或回收天数为 0 时，系统只会提醒，不会自动触达/回收
 const dormantOnlyRemind = computed(() => !(form.wakeWecomEnabled || form.wakeSmsEnabled)
   || !(Number(form.dormantRecycleDays) > 0))
@@ -1289,54 +1484,35 @@ const applyPaymentConfig = (data) => {
 
 const loadPaymentConfig = async () => {
   paymentLoading.value = true
-  paymentError.value = ''
   try {
     applyPaymentConfig(await paymentAdminApi.getConfig())
-  } catch (e) {
-    paymentError.value = e.message || '支付配置读取失败'
+    paymentError.value = ''
   } finally {
     paymentLoading.value = false
   }
 }
 
-const savePaymentConfig = async () => {
-  paymentError.value = ''
-  // 启用渠道时必填项不允许留空；非法回调地址就地拦截，避免服务端静默修正
-  if (!validatePayment()) {
-    paymentError.value = '有字段需要先修正，请检查标红的输入项'
-    return
+const buildPaymentPayload = () => ({
+  wechat: {
+    enabled: Boolean(paymentForm.wechat.enabled),
+    // 这些字段留空即清除；密钥留空不修改，清除需显式 clearApiKey
+    appId: paymentForm.wechat.appId || '',
+    mchId: paymentForm.wechat.mchId || '',
+    apiKey: paymentForm.wechat.apiKey || '',
+    clearApiKey: Boolean(paymentForm.wechat.clearApiKey),
+    notifyUrl: paymentForm.wechat.notifyUrl || ''
+  },
+  alipay: {
+    enabled: Boolean(paymentForm.alipay.enabled),
+    appId: paymentForm.alipay.appId || '',
+    privateKey: paymentForm.alipay.privateKey || '',
+    clearPrivateKey: Boolean(paymentForm.alipay.clearPrivateKey),
+    publicKey: paymentForm.alipay.publicKey || '',
+    clearPublicKey: Boolean(paymentForm.alipay.clearPublicKey),
+    notifyUrl: paymentForm.alipay.notifyUrl || ''
   }
-  paymentSaving.value = true
-  try {
-    const payload = {
-      wechat: {
-        enabled: Boolean(paymentForm.wechat.enabled),
-        // 这些字段留空即清除；密钥留空不修改，清除需显式 clearApiKey
-        appId: paymentForm.wechat.appId || '',
-        mchId: paymentForm.wechat.mchId || '',
-        apiKey: paymentForm.wechat.apiKey || '',
-        clearApiKey: Boolean(paymentForm.wechat.clearApiKey),
-        notifyUrl: paymentForm.wechat.notifyUrl || ''
-      },
-      alipay: {
-        enabled: Boolean(paymentForm.alipay.enabled),
-        appId: paymentForm.alipay.appId || '',
-        privateKey: paymentForm.alipay.privateKey || '',
-        clearPrivateKey: Boolean(paymentForm.alipay.clearPrivateKey),
-        publicKey: paymentForm.alipay.publicKey || '',
-        clearPublicKey: Boolean(paymentForm.alipay.clearPublicKey),
-        notifyUrl: paymentForm.alipay.notifyUrl || ''
-      }
-    }
-    applyPaymentConfig(await paymentAdminApi.saveConfig(payload))
-    notify('支付配置已保存')
-  } catch (e) {
-    paymentError.value = e.message || '支付配置保存失败'
-    notify(paymentError.value)
-  } finally {
-    paymentSaving.value = false
-  }
-}
+})
+
 
 // ===== 微信支付 APIv3：字段与 PayConfigService.view / save 严格对应（14 项，按校区独立保存） =====
 const emptyV3 = () => ({
@@ -1356,14 +1532,32 @@ const v3Checking = ref(false)
 const v3Copying = ref(false)
 const v3Loaded = ref(false)
 const v3Error = ref('')
+const v3Errors = reactive({})
 const v3Info = ref('')
 const v3CheckResult = ref(null)
+
+// 回调地址与 H5 授权域名的前端格式校验：非法值不提交，避免保存后再被渠道拒单
+const validateV3Field = (key) => {
+  const value = String(v3Form[key] || '').trim()
+  let message = ''
+  if (key === 'notifyUrl' || key === 'refundNotifyUrl') {
+    if (value && !isHttpUrl(value)) message = '需为 http(s) 开头的完整公网地址，例如 https://pay.example.com/api/pay/notify/wechat'
+  } else if (key === 'h5Domain') {
+    if (value && /^https?:\/\//i.test(value)) message = 'H5 授权域名只填域名，不要带 http(s):// 前缀'
+  }
+  if (message) v3Errors[key] = message
+  else delete v3Errors[key]
+  return !message
+}
+const validateV3 = () => ['notifyUrl', 'refundNotifyUrl', 'h5Domain']
+  .map((key) => validateV3Field(key))
+  .every(Boolean)
 
 // ===== 外观主题：calm 默认，legacy 保留历史视觉；写 localStorage，刷新与跨页保持 =====
 const theme = ref(document.documentElement.getAttribute('data-theme') === 'legacy' ? 'legacy' : 'calm')
 const themeName = computed(() => THEMES.find((item) => item.id === theme.value)?.name || 'Calm 蓝')
 const activeSection = ref('appearance')
-const settingsSections = ['appearance', 'lead', 'points', 'attendance', 'pay', 'perm', 'other', 'repair']
+const settingsSections = ['appearance', 'lead', 'tv', 'attendance', 'pay', 'perm', 'other', 'repair']
 const chooseTheme = (id) => {
   theme.value = applyTheme(id)
   notify(theme.value === 'legacy' ? '已切换到经典松绿' : '已切换到 Calm 蓝')
@@ -1390,13 +1584,10 @@ onBeforeUnmount(() => settingsObserver?.disconnect())
 
 const loadV3Config = async () => {
   v3Loading.value = true
-  v3Error.value = ''
   v3Info.value = ''
   v3CheckResult.value = null
   try {
     applyV3Config(await paymentAdminApi.getV3Config(v3CampusId.value))
-  } catch (e) {
-    v3Error.value = e.message || 'APIv3 配置读取失败'
   } finally {
     v3Loading.value = false
   }
@@ -1438,41 +1629,37 @@ const applyV3Config = (data) => {
   v3Loaded.value = true
 }
 
-const saveV3Config = async () => {
-  v3Saving.value = true
-  v3Error.value = ''
-  try {
-    const view = await paymentAdminApi.saveV3Config({
-      campusId: v3CampusId.value,
-      enabled: Boolean(v3Form.enabled),
-      appId: v3Form.appId || '',
-      mchId: v3Form.mchId || '',
-      serialNo: v3Form.serialNo || '',
-      // 留空表示保持原值，避免把掩码当成新密钥提交
-      privateKey: v3Form.privateKey || '',
-      apiV3Key: v3Form.apiV3Key || '',
-      platformCert: v3Form.platformCert || '',
-      notifyUrl: v3Form.notifyUrl || '',
-      refundNotifyUrl: v3Form.refundNotifyUrl || '',
-      h5Domain: v3Form.h5Domain || '',
-      brandName: v3Form.brandName || '',
-      reconcileEnabled: Boolean(v3Form.reconcileEnabled),
-      reconcileCron: v3Form.reconcileCron || '',
-      offlineEnabled: Boolean(v3Form.offlineEnabled),
-      mockEnabled: Boolean(v3Form.mockEnabled)
-    })
-    applyV3Config(view)
-    if (view?.selfCheck && !view.selfCheck.ok) {
-      notify('自检未通过：' + view.selfCheck.message)
-    } else {
-      notify(`${v3Form.campusName || '当前校区'}配置已保存`)
-    }
-  } catch (e) {
-    v3Error.value = e.message || 'APIv3 配置保存失败'
-    notify(v3Error.value)
-  } finally {
-    v3Saving.value = false
+const buildV3Payload = () => ({
+  campusId: v3CampusId.value,
+  enabled: Boolean(v3Form.enabled),
+  appId: v3Form.appId || '',
+  mchId: v3Form.mchId || '',
+  serialNo: v3Form.serialNo || '',
+  // 留空表示保持原值，避免把掩码当成新密钥提交
+  privateKey: v3Form.privateKey || '',
+  apiV3Key: v3Form.apiV3Key || '',
+  platformCert: v3Form.platformCert || '',
+  notifyUrl: v3Form.notifyUrl || '',
+  refundNotifyUrl: v3Form.refundNotifyUrl || '',
+  h5Domain: v3Form.h5Domain || '',
+  brandName: v3Form.brandName || '',
+  reconcileEnabled: Boolean(v3Form.reconcileEnabled),
+  reconcileCron: v3Form.reconcileCron || '',
+  offlineEnabled: Boolean(v3Form.offlineEnabled),
+  mockEnabled: Boolean(v3Form.mockEnabled)
+})
+
+// 切换校区会覆盖 APIv3 表单：有未保存修改时先确认，且只在确认后改变选中值
+const onV3CampusChange = async (event) => {
+  const nextCampusId = Number(event.target.value) || 0
+  if (nextCampusId === v3CampusId.value) return
+  const canLeave = await confirmDiscardUnit('pay-v3', '切换校区')
+  if (!canLeave) {
+    event.target.value = v3CampusId.value
+    return
   }
+  v3CampusId.value = nextCampusId
+  await reloadUnit('pay-v3', { force: true })
 }
 
 // 逐校区自检：不保存，只检查当前选中校区
@@ -1492,12 +1679,19 @@ const checkV3Config = async () => {
 // 从总部复制 14 项参数到当前校区（密钥只复制密文，不回显）
 const copyV3FromHq = async () => {
   if (!v3CampusId.value) return
-  if (!window.confirm('将从总部复制商户号、密钥与回调地址到当前校区，覆盖本校区已保存的值？')) return
+  const confirmed = await openDialog({
+    title: '从总部复制 APIv3 配置',
+    message: `将用总部的商户号、密钥与回调地址覆盖校区「${v3Form.campusName || v3CampusId.value}」当前已保存的 14 项配置。复制后请核对商户号是否为本校区独立商户号，再启用。`,
+    confirmText: '覆盖并复制',
+    danger: true
+  })
+  if (!confirmed) return
   v3Copying.value = true
   v3Error.value = ''
   try {
     const view = await paymentAdminApi.copyV3FromHq(v3CampusId.value)
     applyV3Config(view)
+    markUnitReady('pay-v3')
     v3Info.value = '已从总部复制配置，请核对商户号是否为本校区独立商户号后再启用'
     notify('已从总部复制配置')
   } catch (e) {
@@ -1527,6 +1721,7 @@ const contractUnknownText = computed(() => contractUnknown.value.map((t) => `{{$
 const contractLoading = ref(false)
 const contractSaving = ref(false)
 const contractError = ref('')
+const contractErrors = reactive({})
 
 const applyContractTemplate = (data) => {
   contractForm.content = data?.content || ''
@@ -1535,42 +1730,51 @@ const applyContractTemplate = (data) => {
 
 const loadContractTemplate = async () => {
   contractLoading.value = true
-  contractError.value = ''
   try {
     applyContractTemplate(await contractApi.template())
-  } catch (e) {
-    contractError.value = e.message || '合同模板读取失败'
+    contractError.value = ''
   } finally {
     contractLoading.value = false
   }
 }
 
-const saveContractTemplate = async () => {
+const validateContract = () => {
+  let message = ''
   if (contractUnknown.value.length > 0) {
-    contractError.value = `模板包含未识别变量：${contractUnknownText.value}，请改用可用变量`
-    notify(contractError.value)
-    return
+    message = `模板包含未识别变量：${contractUnknownText.value}，请改用可用变量`
+  } else if (contractForm.content.length > CONTRACT_MAX_LENGTH) {
+    message = `合同模板内容过长（${contractForm.content.length}/${CONTRACT_MAX_LENGTH}），请精简后再保存`
   }
-  if (contractForm.content.length > CONTRACT_MAX_LENGTH) {
-    contractError.value = `合同模板内容过长，请控制在 ${CONTRACT_MAX_LENGTH} 个字符以内`
-    notify(contractError.value)
-    return
-  }
-  contractSaving.value = true
-  contractError.value = ''
-  try {
-    applyContractTemplate(await contractApi.saveTemplate(contractForm.content))
-    notify(contractForm.configured ? '合同模板已保存' : '已恢复内置默认合同模板')
-  } catch (e) {
-    contractError.value = e.message || '合同模板保存失败'
-    notify(contractError.value)
-  } finally {
-    contractSaving.value = false
-  }
+  if (message) contractErrors.content = message
+  else delete contractErrors.content
+  return !message
 }
+
+// 修正后立即清除错误，不必等到再次保存
+watch(() => contractForm.content, () => {
+  if (contractErrors.content) validateContract()
+})
 
 // ===== 学员积分与礼品：打卡 / 作业自动加分规则 + 礼品上下架与库存 =====
 const pointsRules = reactive({ checkin: 5, homework: 3, activity: 10 })
+const pointsErrors = reactive({})
+const POINTS_RULE_LABELS = { checkin: '打卡完成分值', homework: '作业提交分值', activity: '活动奖励分值' }
+const validatePointsField = (key) => {
+  const raw = pointsRules[key]
+  const value = Number(raw)
+  let message = ''
+  if (raw === '' || raw == null || !Number.isInteger(value)) {
+    message = `${POINTS_RULE_LABELS[key]}需填写整数`
+  } else if (value < 0 || value > 1000) {
+    message = `${POINTS_RULE_LABELS[key]}需在 0–1000 之间，当前填了 ${value}`
+  }
+  if (message) pointsErrors[key] = message
+  else delete pointsErrors[key]
+  return !message
+}
+const validatePoints = () => Object.keys(POINTS_RULE_LABELS)
+  .map((key) => validatePointsField(key))
+  .every(Boolean)
 const pointsSaving = ref(false)
 const goodsList = ref([])
 const goodsOpen = ref(false)
@@ -1701,32 +1905,24 @@ const resetTvShareToken = async () => {
   }
 }
 
+const applyPointsRules = (rules) => {
+  pointsRules.checkin = rules?.checkin ?? 5
+  pointsRules.homework = rules?.homework ?? 3
+  pointsRules.activity = rules?.activity ?? 10
+}
+
+const loadPointsRules = async () => {
+  applyPointsRules(await pointsApi.rules())
+}
+
 const loadPoints = async () => {
   try {
-    const rules = await pointsApi.rules()
-    pointsRules.checkin = rules?.checkin ?? 5
-    pointsRules.homework = rules?.homework ?? 3
-    pointsRules.activity = rules?.activity ?? 10
-  } catch (e) { /* 无权限时忽略，积分卡片按默认值展示 */ }
+    await loadPointsRules()
+  } catch (e) { /* 读取失败由积分单元的 error 状态展示，禁止用默认分值保存 */ }
   try {
     goodsList.value = (await pointsApi.goods({ all: true })) || []
   } catch (e) {
     goodsList.value = []
-  }
-}
-
-const savePointsRules = async () => {
-  pointsSaving.value = true
-  try {
-    const data = await pointsApi.saveRules({ ...pointsRules })
-    pointsRules.checkin = data.checkin
-    pointsRules.homework = data.homework
-    pointsRules.activity = data.activity
-    notify('积分规则已保存')
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    pointsSaving.value = false
   }
 }
 
@@ -1811,12 +2007,11 @@ const applySettings = (data) => {
   form.attendanceScanTime = data.attendanceScanTime || '20:30'
 }
 
+const loadOrgSettings = async () => {
+  applySettings(await api.settings())
+}
+
 const load = async () => {
-  try {
-    applySettings(await api.settings())
-  } catch (e) {
-    notify(e.message)
-  }
   try {
     stats.value = await api.leadStats()
   } catch (e) { /* 无权限时忽略 */ }
@@ -1881,36 +2076,6 @@ const removeCampus = async (campus) => {
   }
 }
 
-const save = async () => {
-  // 前端先做范围校验：非法值不发请求，就地提示，避免服务端静默夹取后再“保存成功”
-  if (!validateSettings()) {
-    notify('有字段超出允许范围，请先修正标红项')
-    return
-  }
-  saving.value = true
-  saveNotice.value = ''
-  serverWarnings.value = []
-  try {
-    const data = await api.saveSettings({ ...form })
-    // 以服务端返回的实际生效值回填，保证页面显示与真正落库一致
-    applySettings(data)
-    serverWarnings.value = Array.isArray(data.warnings) ? data.warnings : []
-    const now = new Date().toLocaleString('zh-CN', { hour12: false })
-    if (serverWarnings.value.length) {
-      // 服务端仍做了修正时必须写明“已按 X 保存”，不能只提示成功
-      saveNotice.value = `设置已保存 · ${now}；其中 ${serverWarnings.value.length} 项按服务端规则调整：`
-        + serverWarnings.value.map((item) => item.message).join('；')
-    } else {
-      saveNotice.value = `设置已保存 · ${now}`
-    }
-    notify(serverWarnings.value.length ? '设置已保存（含服务端调整）' : '设置已保存')
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    saving.value = false
-  }
-}
-
 const go = (path) => router.push(path)
 
 const testAsr = async () => {
@@ -1925,16 +2090,21 @@ const testAsr = async () => {
 }
 
 onMounted(async () => {
-  await load()
+  // 每个保存单元独立读取：任一失败只影响该单元，且该单元保存会被禁用
+  await Promise.all([
+    reloadUnit('org-rules', { force: true }),
+    reloadUnit('points-rules', { force: true }),
+    reloadUnit('payment-v2', { force: true }),
+    reloadUnit('pay-v3', { force: true }),
+    reloadUnit('contract', { force: true }),
+    reloadUnit('role-perm', { force: true }),
+    reloadUnit('action-perms', { force: true })
+  ])
   await loadPoints()
-  await Promise.all([loadRedemptions(), loadTvShareLink()])
-  // 支付 / 合同模板是独立卡片：读取失败只在本卡片提示，不阻塞其他设置
-  await Promise.all([loadPaymentConfig(), loadV3Config(), loadContractTemplate()])
+  await Promise.all([loadRedemptions(), loadTvShareLink(), load()])
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }
-  await loadPermissions()
-  await loadActionPerms()
 })
 
 // ===== 角色与权限：菜单可见性、导出开关与家长手机号脱敏 =====
@@ -1943,6 +2113,8 @@ const permMenus = ref([])
 const permRole = ref('SALES')
 const newRole = ref('')
 const permSaving = ref(false)
+const permReason = ref('')
+const permErrors = reactive({})
 const permForm = reactive({ menus: [], export: true, studentPhone: true, builtin: false, custom: false })
 
 const permHint = computed(() => {
@@ -1964,30 +2136,45 @@ const applyRole = () => {
   permForm.custom = Boolean(config.custom)
 }
 
-watch(permRole, applyRole)
+watch(permRole, () => {
+  applyRole()
+  // 切换角色后该单元的基线就是新角色已保存的配置
+  markUnitReady('role-perm')
+  permReason.value = ''
+  delete permErrors.reason
+})
 
-// permission.edit 属于需原因动作：保存 / 删除角色前统一收集，取消则中止
-const askPermissionReason = (defaultText) => {
-  const value = window.prompt('请填写本次修改权限的原因（不少于 5 个字）', defaultText)
-  if (value == null) return null
-  if (value.trim().length < 5) {
-    notify('修改权限的原因不少于 5 个字')
-    return null
+// 切换角色属于会覆盖表单的操作：有未保存修改时先确认，确认后才改变选中值
+const onPermRoleChange = async (event) => {
+  const nextRole = event.target.value
+  if (nextRole === permRole.value) return
+  const canSwitch = await confirmDiscardUnit('role-perm', '切换角色')
+  if (!canSwitch) {
+    event.target.value = permRole.value
+    return
   }
-  return value.trim()
+  permRole.value = nextRole
+}
+
+// permission.edit 属于需原因动作：原因在页面内联填写（≥5 字），取消不发请求
+const validatePermReason = () => {
+  if (permReason.value.trim().length < 5) {
+    permErrors.reason = '请填写本次修改权限的原因（不少于 5 个字），将记录到操作日志'
+    return false
+  }
+  delete permErrors.reason
+  return true
 }
 
 const loadPermissions = async () => {
-  try {
-    const data = await permissionApi.get()
-    if (!data || !data.roles) return
-    permRoles.value = data.roles
-    permMenus.value = data.menus || []
-    if (!permRoles.value[permRole.value]) {
-      permRole.value = Object.keys(permRoles.value)[0] || 'SALES'
-    }
-    applyRole()
-  } catch (e) { /* 权限接口异常时不影响其他设置项 */ }
+  const data = await permissionApi.get()
+  if (!data || !data.roles) return
+  permRoles.value = data.roles
+  permMenus.value = data.menus || []
+  if (!permRoles.value[permRole.value]) {
+    permRole.value = Object.keys(permRoles.value)[0] || 'SALES'
+  }
+  applyRole()
 }
 
 const addRole = async () => {
@@ -2000,47 +2187,20 @@ const addRole = async () => {
     notify('该角色已存在')
     return
   }
-  const reason = askPermissionReason('新增自建角色')
-  if (!reason) return
+  if (!validatePermReason()) return
   permSaving.value = true
   try {
     const data = await permissionApi.save({
       role, label: role, menus: [], export: true, fields: { studentPhone: true }
-    }, reason)
+    }, permReason.value.trim())
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
     permRole.value = role
     newRole.value = ''
+    permReason.value = ''
     applyRole()
-    notify('角色已新增，勾选菜单后保存即可生效')
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    permSaving.value = false
-  }
-}
-
-const savePermission = async () => {
-  if (permForm.builtin) {
-    notify('校长与平台管理员始终全量，无需保存')
-    return
-  }
-  const reason = askPermissionReason('调整角色菜单与字段权限')
-  if (!reason) return
-  permSaving.value = true
-  try {
-    const current = permRoles.value[permRole.value] || {}
-    const data = await permissionApi.save({
-      role: permRole.value,
-      label: current.label,
-      menus: permForm.menus,
-      export: permForm.export,
-      fields: { studentPhone: permForm.studentPhone }
-    }, reason)
-    permRoles.value = data.roles || permRoles.value
-    permMenus.value = data.menus || permMenus.value
-    applyRole()
-    notify('角色权限已保存')
+    markUnitReady('role-perm')
+    notify('角色已新增，勾选菜单后使用底部保存条保存即可生效')
   } catch (e) {
     notify(e.message)
   } finally {
@@ -2049,15 +2209,22 @@ const savePermission = async () => {
 }
 
 const removeRole = async () => {
-  if (!window.confirm(`删除角色「${permRole.value}」的权限配置？删除后该角色恢复默认权限。`)) return
-  const reason = askPermissionReason('删除自建角色权限配置')
-  if (!reason) return
+  const confirmed = await openDialog({
+    title: '删除自建角色',
+    message: `删除角色「${permRole.value}」的权限配置？删除后该角色恢复默认权限。`,
+    confirmText: '删除角色',
+    danger: true
+  })
+  if (!confirmed) return
+  if (!validatePermReason()) return
   permSaving.value = true
   try {
-    const data = await permissionApi.remove(permRole.value, reason)
+    const data = await permissionApi.remove(permRole.value, permReason.value.trim())
     permRoles.value = data.roles || {}
     permRole.value = 'SALES'
+    permReason.value = ''
     applyRole()
+    markUnitReady('role-perm')
     notify('角色已删除')
   } catch (e) {
     notify(e.message)
@@ -2071,6 +2238,8 @@ const actionRole = ref('SALES')
 const actionDraft = reactive({})
 const actionSaving = ref(false)
 const actionLogs = ref([])
+const actionReason = ref('')
+const actionErrors = reactive({})
 
 const actionGroups = computed(() => {
   const groups = new Map()
@@ -2091,41 +2260,34 @@ const applyActionRole = () => {
   }
 }
 
-const pickActionRole = (role) => {
+const pickActionRole = async (role) => {
+  if (role === actionRole.value) return
+  const canSwitch = await confirmDiscardUnit('action-perms', '切换动作权限角色')
+  if (!canSwitch) return
   actionRole.value = role
   applyActionRole()
+  // 动作矩阵按角色整包保存：切换后基线换成新角色的已保存值
+  markUnitReady('action-perms')
+  actionReason.value = ''
+  delete actionErrors.reason
+}
+
+const validateActionReason = () => {
+  if (actionReason.value.trim().length < 5) {
+    actionErrors.reason = '请填写本次修改动作权限的原因（不少于 5 个字），将记录到操作日志'
+    return false
+  }
+  delete actionErrors.reason
+  return true
 }
 
 const loadActionPerms = async () => {
-  try {
-    const data = await actionPermApi.get()
-    if (!data || !data.actions) return
-    actionMatrix.value = { ...actionMatrix.value, ...data }
-    const roles = data.roles || []
-    if (!roles.includes(actionRole.value)) actionRole.value = roles[0] || 'SALES'
-    applyActionRole()
-  } catch (e) { /* 动作权限接口异常时不影响其他设置项 */ }
-}
-
-const saveActionPerms = async () => {
-  const reason = askPermissionReason('调整动作权限矩阵')
-  if (!reason) return
-  actionSaving.value = true
-  try {
-    const data = await actionPermApi.save({
-      role: actionRole.value,
-      enforce: actionMatrix.value.enforce,
-      actions: { ...actionDraft }
-    }, reason)
-    actionMatrix.value = { ...actionMatrix.value, ...data }
-    applyActionRole()
-    await auth.refresh()
-    notify(`动作权限已保存（${actionMatrix.value.enforce === 'DENY' ? 'DENY 拦截' : 'LOG 只记录'}），刷新后按钮显隐同步`)
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    actionSaving.value = false
-  }
+  const data = await actionPermApi.get()
+  if (!data || !data.actions) return
+  actionMatrix.value = { ...actionMatrix.value, ...data }
+  const roles = data.roles || []
+  if (!roles.includes(actionRole.value)) actionRole.value = roles[0] || 'SALES'
+  applyActionRole()
 }
 
 const loadActionLogs = async () => {
@@ -2135,14 +2297,597 @@ const loadActionLogs = async () => {
     notify(e.message)
   }
 }
+
+// ===== 保存单元模型：基线 / 脏状态 / 加载状态 / 保存编排（P0-1 ~ P0-4）=====
+// 保存单元 = 共用同一写入接口、同一生效范围、同一失败后果的一组字段，不是“一张卡片”
+const unitMeta = {
+  'org-rules': { label: '业务规则', scope: '认领上限 / 释放冷却 / 转介绍 / 沉睡 / 考勤', card: 'set-lead' },
+  'points-rules': { label: '积分规则', scope: '打卡 / 作业 / 活动分值', card: 'set-points' },
+  'payment-v2': { label: '家长端支付', scope: '微信 / 支付宝凭证与回调', card: 'set-pay' },
+  'pay-v3': { label: '校区 APIv3', scope: '当前校区 14 项商户配置', card: 'set-v3' },
+  'contract': { label: '合同模板', scope: '未签合同模板内容', card: 'set-contract' },
+  'role-perm': { label: '角色权限', scope: '当前角色菜单 / 导出 / 手机号', card: 'set-perm' },
+  'action-perms': { label: '动作权限', scope: '当前角色动作矩阵 / 机构级灰度', card: 'set-action-perm' }
+}
+const UNIT_IDS = Object.keys(unitMeta)
+const unitStatus = reactive({})
+const unitBaseline = reactive({})
+const unitLoadError = reactive({})
+const unitSaveError = reactive({})
+const unitSavedAt = reactive({})
+const unitSavedBy = reactive({})
+const unitWarnings = reactive({})
+const savingUnits = reactive({})
+UNIT_IDS.forEach((id) => {
+  unitStatus[id] = 'loading'
+  unitBaseline[id] = null
+  unitLoadError[id] = ''
+  unitSaveError[id] = ''
+  unitWarnings[id] = []
+  savingUnits[id] = false
+})
+
+const snapshotOf = {
+  'org-rules': () => ({ ...form }),
+  'points-rules': () => ({
+    checkin: pointsRules.checkin,
+    homework: pointsRules.homework,
+    activity: pointsRules.activity
+  }),
+  'payment-v2': () => ({
+    wechatEnabled: Boolean(paymentForm.wechat.enabled),
+    wechatAppId: paymentForm.wechat.appId || '',
+    wechatMchId: paymentForm.wechat.mchId || '',
+    wechatApiKey: paymentForm.wechat.apiKey || '',
+    wechatClearApiKey: Boolean(paymentForm.wechat.clearApiKey),
+    wechatNotifyUrl: paymentForm.wechat.notifyUrl || '',
+    alipayEnabled: Boolean(paymentForm.alipay.enabled),
+    alipayAppId: paymentForm.alipay.appId || '',
+    alipayPrivateKey: paymentForm.alipay.privateKey || '',
+    alipayClearPrivateKey: Boolean(paymentForm.alipay.clearPrivateKey),
+    alipayPublicKey: paymentForm.alipay.publicKey || '',
+    alipayClearPublicKey: Boolean(paymentForm.alipay.clearPublicKey),
+    alipayNotifyUrl: paymentForm.alipay.notifyUrl || ''
+  }),
+  'pay-v3': () => ({
+    campusId: v3CampusId.value,
+    enabled: Boolean(v3Form.enabled),
+    appId: v3Form.appId || '',
+    mchId: v3Form.mchId || '',
+    serialNo: v3Form.serialNo || '',
+    privateKey: v3Form.privateKey || '',
+    apiV3Key: v3Form.apiV3Key || '',
+    platformCert: v3Form.platformCert || '',
+    notifyUrl: v3Form.notifyUrl || '',
+    refundNotifyUrl: v3Form.refundNotifyUrl || '',
+    h5Domain: v3Form.h5Domain || '',
+    brandName: v3Form.brandName || '',
+    reconcileEnabled: Boolean(v3Form.reconcileEnabled),
+    reconcileCron: v3Form.reconcileCron || '',
+    offlineEnabled: Boolean(v3Form.offlineEnabled),
+    mockEnabled: Boolean(v3Form.mockEnabled)
+  }),
+  'contract': () => ({ content: contractForm.content || '' }),
+  'role-perm': () => ({
+    role: permRole.value,
+    menus: [...permForm.menus].sort().join('|'),
+    export: Boolean(permForm.export),
+    studentPhone: Boolean(permForm.studentPhone)
+  }),
+  'action-perms': () => {
+    const map = { enforce: actionMatrix.value.enforce }
+    for (const action of actionMatrix.value.actions || []) {
+      map[`action:${action.code}`] = actionDraft[action.code] === true
+    }
+    return map
+  }
+}
+// 角色 / 校区选择本身不属于“未保存修改”，切换后由基线重新对齐
+const IGNORED_DIRTY_KEYS = { 'role-perm': ['role'], 'action-perms': ['role'] }
+const normalizeDirty = (value) => {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'boolean') return value ? '1' : '0'
+  return String(value)
+}
+const unitDirtyKeys = (id) => {
+  const baseline = unitBaseline[id]
+  if (!baseline) return []
+  const draft = snapshotOf[id]()
+  const ignore = IGNORED_DIRTY_KEYS[id] || []
+  return Object.keys(draft).filter((key) => !ignore.includes(key)
+    && normalizeDirty(draft[key]) !== normalizeDirty(baseline[key]))
+}
+const unitDirty = computed(() => {
+  const map = {}
+  UNIT_IDS.forEach((id) => { map[id] = unitDirtyKeys(id) })
+  return map
+})
+const unitDirtyCount = (id) => (unitDirty.value[id] || []).length
+const dirtyUnitIds = computed(() => UNIT_IDS.filter((id) => unitDirty.value[id].length > 0))
+const dirtyTotal = computed(() => dirtyUnitIds.value
+  .reduce((sum, id) => sum + unitDirty.value[id].length, 0))
+
+const unitErrorMaps = {
+  'org-rules': settingsErrors,
+  'points-rules': pointsErrors,
+  'payment-v2': paymentErrors,
+  'pay-v3': v3Errors,
+  'contract': contractErrors,
+  'role-perm': permErrors,
+  'action-perms': actionErrors
+}
+const unitErrorCount = (id) => Object.keys(unitErrorMaps[id] || {}).length
+
+// 页级摘要：所有单元的字段错误，点击可定位并聚焦
+const fieldTargets = {
+  claimDailyLimit: 'f-claimDailyLimit',
+  releaseCooldownDays: 'f-releaseCooldownDays',
+  referralRewardHours: 'f-referralRewardHours',
+  referralRewardAmount: 'f-referralRewardAmount',
+  dormantInactiveDays: 'f-dormantInactiveDays',
+  dormantTrialDays: 'f-dormantTrialDays',
+  dormantRecycleDays: 'f-dormantRecycleDays',
+  attendanceLateToleranceMinutes: 'f-attendanceLateToleranceMinutes',
+  attendanceScanTime: 'f-attendanceScanTime',
+  checkin: 'f-points-checkin',
+  homework: 'f-points-homework',
+  activity: 'f-points-activity',
+  wechatAppId: 'f-wechatAppId',
+  wechatMchId: 'f-wechatMchId',
+  wechatApiKey: 'f-wechatApiKey',
+  wechatNotifyUrl: 'f-wechatNotifyUrl',
+  alipayAppId: 'f-alipayAppId',
+  alipayPrivateKey: 'f-alipayPrivateKey',
+  alipayNotifyUrl: 'f-alipayNotifyUrl',
+  notifyUrl: 'f-v3-notifyUrl',
+  refundNotifyUrl: 'f-v3-refundNotifyUrl',
+  h5Domain: 'f-v3-h5Domain',
+  content: 'f-contract-content'
+}
+const pageErrors = computed(() => {
+  const list = []
+  UNIT_IDS.forEach((id) => {
+    const map = unitErrorMaps[id] || {}
+    Object.keys(map).forEach((field) => {
+      let targetId = fieldTargets[field]
+      if (field === 'reason') targetId = id === 'role-perm' ? 'f-perm-reason' : 'f-action-reason'
+      list.push({
+        key: `${id}:${field}`,
+        unitId: id,
+        unitLabel: unitMeta[id].label,
+        message: map[field],
+        targetId: targetId || unitMeta[id].card
+      })
+    })
+  })
+  return list
+})
+const focusField = (item) => {
+  const el = document.getElementById(item.targetId)
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  if (typeof el.focus === 'function') setTimeout(() => el.focus({ preventScroll: true }), 320)
+}
+
+const loadFailedUnits = computed(() => UNIT_IDS
+  .filter((id) => unitStatus[id] === 'error')
+  .map((id) => ({ id, label: unitMeta[id].label, message: unitLoadError[id] })))
+
+const markUnitLoading = (id) => {
+  unitStatus[id] = 'loading'
+  unitLoadError[id] = ''
+}
+const markUnitReady = (id) => {
+  unitStatus[id] = 'ready'
+  unitLoadError[id] = ''
+  unitBaseline[id] = snapshotOf[id]()
+}
+const markUnitLoadError = (id, message) => {
+  unitStatus[id] = 'error'
+  unitLoadError[id] = message || '读取失败'
+  // 保留上一次成功读取的基线：失败后用户的改动仍能被识别为未保存，但该单元保存已被禁用
+}
+
+const unitLoaders = {
+  'org-rules': () => loadOrgSettings(),
+  'points-rules': () => loadPointsRules(),
+  'payment-v2': () => loadPaymentConfig(),
+  'pay-v3': () => loadV3Config(),
+  'contract': () => loadContractTemplate(),
+  'role-perm': () => loadPermissions(),
+  'action-perms': () => loadActionPerms()
+}
+
+const dialog = reactive({
+  open: false,
+  title: '',
+  message: '',
+  confirmText: '确定',
+  cancelText: '取消',
+  danger: false,
+  requireText: '',
+  input: '',
+  resolve: null
+})
+const openDialog = (options = {}) => new Promise((resolve) => {
+  Object.assign(dialog, {
+    open: true, title: '', message: '', confirmText: '确定',
+    cancelText: '取消', danger: false, requireText: '', input: ''
+  }, options)
+  dialog.resolve = resolve
+})
+const dialogConfirmDisabled = computed(() => Boolean(dialog.requireText)
+  && dialog.input.trim() !== dialog.requireText)
+const closeDialog = (ok) => {
+  if (ok && dialogConfirmDisabled.value) return
+  const resolve = dialog.resolve
+  dialog.open = false
+  dialog.resolve = null
+  if (resolve) resolve(Boolean(ok))
+}
+
+// 切换角色 / 校区、重新读取前的放弃确认
+const confirmDiscardUnit = async (id, actionLabel) => {
+  const count = (unitDirty.value[id] || []).length
+  if (!count) return true
+  return openDialog({
+    title: `${actionLabel}会丢弃未保存修改`,
+    message: `${unitMeta[id].label}中有 ${count} 项未保存的修改，${actionLabel}后会丢失。`,
+    confirmText: '放弃并继续',
+    cancelText: '继续编辑',
+    danger: true
+  })
+}
+
+const reloadUnit = async (id, options = {}) => {
+  if (!options.force) {
+    const canReload = await confirmDiscardUnit(id, '重新读取')
+    if (!canReload) return false
+  }
+  markUnitLoading(id)
+  try {
+    await unitLoaders[id]()
+    markUnitReady(id)
+    unitSaveError[id] = ''
+    return true
+  } catch (e) {
+    markUnitLoadError(id, e.message || '读取失败')
+    return false
+  }
+}
+
+const cancelSave = () => {
+  const error = new Error('已取消保存')
+  error.canceled = true
+  return error
+}
+
+const unitValidators = {
+  'org-rules': () => validateSettings(),
+  'points-rules': () => validatePoints(),
+  'payment-v2': () => validatePayment(),
+  'pay-v3': () => validateV3(),
+  'contract': () => validateContract(),
+  'role-perm': () => validatePermReason(),
+  'action-perms': () => validateActionReason()
+}
+
+const unitSavers = {
+  'org-rules': async () => {
+    const data = await api.saveSettings({ ...form })
+    // 以服务端返回的实际生效值回填，保证页面显示与真正落库一致
+    applySettings(data)
+    return Array.isArray(data.warnings) ? data.warnings : []
+  },
+  'points-rules': async () => {
+    pointsSaving.value = true
+    try {
+      const data = await pointsApi.saveRules({ ...pointsRules })
+      applyPointsRules(data)
+      return []
+    } finally {
+      pointsSaving.value = false
+    }
+  },
+  'payment-v2': async () => {
+    paymentSaving.value = true
+    try {
+      applyPaymentConfig(await paymentAdminApi.saveConfig(buildPaymentPayload()))
+      paymentError.value = ''
+      return []
+    } finally {
+      paymentSaving.value = false
+    }
+  },
+  'pay-v3': async () => {
+    v3Saving.value = true
+    try {
+      const view = await paymentAdminApi.saveV3Config(buildV3Payload())
+      applyV3Config(view)
+      v3Error.value = ''
+      const warnings = []
+      if (view?.selfCheck && !view.selfCheck.ok) {
+        warnings.push({ field: 'selfCheck', message: `自检未通过，已强制关闭支付入口：${view.selfCheck.message}` })
+      }
+      return warnings
+    } finally {
+      v3Saving.value = false
+    }
+  },
+  'contract': async () => {
+    // 清空模板 = 恢复内置默认模板，属于覆盖性操作，必须二次确认
+    if (!String(contractForm.content || '').trim() && contractForm.configured) {
+      const confirmed = await openDialog({
+        title: '恢复内置默认合同模板',
+        message: '模板内容为空，保存后将用内置模板覆盖当前自定义合同模板；已签署合同不受影响。',
+        confirmText: '确认恢复',
+        danger: true,
+        requireText: '恢复'
+      })
+      if (!confirmed) throw cancelSave()
+    }
+    contractSaving.value = true
+    try {
+      applyContractTemplate(await contractApi.saveTemplate(contractForm.content))
+      contractError.value = ''
+      return []
+    } finally {
+      contractSaving.value = false
+    }
+  },
+  'role-perm': async () => {
+    permSaving.value = true
+    try {
+      const current = permRoles.value[permRole.value] || {}
+      const data = await permissionApi.save({
+        role: permRole.value,
+        label: current.label,
+        menus: permForm.menus,
+        export: permForm.export,
+        fields: { studentPhone: permForm.studentPhone }
+      }, permReason.value.trim())
+      permRoles.value = data.roles || permRoles.value
+      permMenus.value = data.menus || permMenus.value
+      applyRole()
+      permReason.value = ''
+      delete permErrors.reason
+      return []
+    } finally {
+      permSaving.value = false
+    }
+  },
+  'action-perms': async () => {
+    actionSaving.value = true
+    try {
+      const data = await actionPermApi.save({
+        role: actionRole.value,
+        enforce: actionMatrix.value.enforce,
+        actions: { ...actionDraft }
+      }, actionReason.value.trim())
+      actionMatrix.value = { ...actionMatrix.value, ...data }
+      applyActionRole()
+      actionReason.value = ''
+      delete actionErrors.reason
+      await auth.refresh()
+      return []
+    } finally {
+      actionSaving.value = false
+    }
+  }
+}
+
+const lastSavedInfo = ref('')
+const allUnitsReady = computed(() => UNIT_IDS.every((id) => unitStatus[id] === 'ready'))
+const saveResult = reactive({ text: '', tone: 'ok' })
+const savingAny = computed(() => UNIT_IDS.some((id) => savingUnits[id]))
+const saveableDirtyUnits = computed(() => dirtyUnitIds.value
+  .filter((id) => unitStatus[id] === 'ready' && unitErrorCount(id) === 0))
+const isBlocked = computed(() => dirtyUnitIds.value.length > 0 && saveableDirtyUnits.value.length === 0)
+const mainSaveDisabled = computed(() => savingAny.value || saveableDirtyUnits.value.length === 0)
+const mainSaveText = computed(() => {
+  if (savingAny.value) return '保存中…'
+  const ids = saveableDirtyUnits.value
+  if (!dirtyUnitIds.value.length) return '保存本页'
+  if (ids.length === 1) return `保存${unitMeta[ids[0]].label}`
+  if (ids.length > 1) return `保存 ${ids.length} 个单元`
+  return '修正后可保存'
+})
+const mainSaveTitle = computed(() => {
+  if (savingAny.value) return '正在保存，请稍候'
+  if (!dirtyUnitIds.value.length) return '没有未保存的修改'
+  if (!saveableDirtyUnits.value.length) {
+    if (dirtyUnitIds.value.every((id) => unitStatus[id] !== 'ready')) return '读取失败的单元不能保存，请先重试读取'
+    return '有字段需要先修正，请查看页面顶部摘要'
+  }
+  return `将保存：${saveableDirtyUnits.value.map((id) => unitMeta[id].label).join('、')}`
+})
+
+const markUnitSaved = (id, warnings) => {
+  unitBaseline[id] = snapshotOf[id]()
+  unitSavedAt[id] = new Date().toLocaleString('zh-CN', { hour12: false })
+  unitSavedBy[id] = auth.displayName
+  unitWarnings[id] = warnings || []
+  unitSaveError[id] = ''
+  lastSavedInfo.value = `${unitSavedAt[id]} · ${unitSavedBy[id]}`
+}
+
+const saveUnit = async (id) => {
+  if (unitStatus[id] === 'error') return { ok: false, message: '读取失败，保存已禁用' }
+  if (unitStatus[id] === 'loading') return { ok: false, message: '仍在读取配置，暂不能保存' }
+  if (savingUnits[id]) return { ok: false, message: '正在保存' }
+  if (!unitDirty.value[id].length) return { ok: false, message: '没有未保存的修改' }
+  if (!unitValidators[id]()) return { ok: false, message: '有字段需要先修正，见页面顶部摘要' }
+  // 新一轮保存开始：上一次的常驻结果不再代表本次，避免误读
+  saveResult.text = ''
+  unitSaveError[id] = ''
+  savingUnits[id] = true
+  try {
+    const warnings = await unitSavers[id]()
+    markUnitSaved(id, warnings)
+    return { ok: true, warnings: warnings || [] }
+  } catch (e) {
+    if (e && e.canceled) return { ok: false, canceled: true, message: '已取消保存' }
+    unitSaveError[id] = e.message || '保存失败'
+    return { ok: false, message: unitSaveError[id] }
+  } finally {
+    savingUnits[id] = false
+  }
+}
+
+const saveSingleUnit = async (id) => {
+  const result = await saveUnit(id)
+  if (result.canceled) return
+  if (result.ok) {
+    const warnings = (result.warnings || []).map((item) => item.message).filter(Boolean)
+    saveResult.tone = warnings.length ? 'warn' : 'ok'
+    saveResult.text = `${unitMeta[id].label}已保存 · ${unitSavedAt[id]} · ${unitSavedBy[id]}`
+      + (warnings.length ? `；服务端调整：${warnings.join('；')}` : '')
+    notify(`${unitMeta[id].label}已保存`)
+  } else {
+    saveResult.tone = 'error'
+    saveResult.text = `${unitMeta[id].label}未保存：${result.message}。修改已保留。`
+  }
+}
+
+const saveAllDirty = async () => {
+  const ids = saveableDirtyUnits.value.slice()
+  if (!ids.length) return false
+  const results = []
+  // 顺序保存，逐单元独立结果：一个失败不能误报全部失败
+  for (const id of ids) {
+    results.push({ id, ...(await saveUnit(id)) })
+  }
+  const saved = results.filter((item) => item.ok)
+  const failed = results.filter((item) => !item.ok && !item.canceled)
+  const skipped = dirtyUnitIds.value.filter((id) => !ids.includes(id))
+  if (!failed.length) {
+    const warningList = saved.flatMap((item) => (item.warnings || [])
+      .map((warning) => `${unitMeta[item.id].label}：${warning.message || warning.field}`))
+    const savedAt = unitSavedAt[saved[saved.length - 1].id] || new Date().toLocaleString('zh-CN', { hour12: false })
+    saveResult.tone = warningList.length ? 'warn' : 'ok'
+    saveResult.text = `${saved.map((item) => unitMeta[item.id].label).join('、')}已保存 · ${savedAt} · ${auth.displayName}`
+    if (warningList.length) saveResult.text += `；服务端调整：${warningList.join('；')}`
+    notify(`${saved.length > 1 ? `${saved.length} 个单元` : unitMeta[saved[0].id].label}已保存`)
+  } else {
+    saveResult.tone = 'error'
+    saveResult.text = `${saved.map((item) => unitMeta[item.id].label).join('、')}`
+      + `${saved.length ? '已保存；' : ''}`
+      + failed.map((item) => `${unitMeta[item.id].label}保存失败：${item.message}`).join('；')
+      + '。修改已保留，可重试。'
+  }
+  if (skipped.length) {
+    saveResult.text += `；${skipped.map((id) => `${unitMeta[id].label}（${unitStatus[id] === 'error' ? '读取失败' : '需先修正'}）`).join('、')}未提交`
+  }
+  return failed.length === 0
+}
+
+const discardAll = async () => {
+  const ids = dirtyUnitIds.value.slice()
+  if (!ids.length) return
+  const confirmed = await openDialog({
+    title: '放弃未保存的修改',
+    message: `将丢弃 ${ids.length} 个单元共 ${dirtyTotal.value} 项修改，并重新读取服务器上的配置。此操作不可撤销。`,
+    confirmText: '放弃修改',
+    danger: true
+  })
+  if (!confirmed) return
+  saveResult.text = ''
+  for (const id of ids) await reloadUnit(id, { force: true })
+}
+
+// ===== 离开拦截：路由离开 / 刷新 / 关标签页（P0-2）=====
+const leavePrompt = reactive({ open: false })
+let pendingLeaveNext = null
+onBeforeRouteLeave((to, from, next) => {
+  if (!dirtyUnitIds.value.length || savingAny.value) {
+    next()
+    return
+  }
+  pendingLeaveNext = next
+  leavePrompt.open = true
+})
+const resolveLeave = async (action) => {
+  const next = pendingLeaveNext
+  if (action === 'cancel') {
+    leavePrompt.open = false
+    pendingLeaveNext = null
+    if (next) next(false)
+    return
+  }
+  if (action === 'discard') {
+    leavePrompt.open = false
+    pendingLeaveNext = null
+    if (next) next()
+    return
+  }
+  const saved = await saveAllDirty()
+  if (!saved) return
+  leavePrompt.open = false
+  pendingLeaveNext = null
+  if (next) next()
+}
+
+const handleBeforeUnload = (event) => {
+  if (!dirtyUnitIds.value.length) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+const handleKeydown = (event) => {
+  if (event.key === 'Escape') {
+    if (dialog.open) { closeDialog(false); return }
+    if (leavePrompt.open) resolveLeave('cancel')
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
+    event.preventDefault()
+    if (!mainSaveDisabled.value) saveAllDirty()
+  }
+}
+onMounted(() => {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+  window.addEventListener('keydown', handleKeydown)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+  window.removeEventListener('keydown', handleKeydown)
+})
+
 </script>
 
 <style scoped>
-.save-notice { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0 0; padding: 10px 13px; border-radius: var(--r-sm); background: var(--jade-soft, #EDF5F0); border-left: 2px solid var(--pine); color: var(--ink-1); font-size: 12.5px; line-height: 1.6; }
-.save-notice.is-warn { background: var(--amber-soft, #FDF6E7); border-left-color: var(--amber, #A97417); }
-.save-notice span { flex: 1; min-width: 0; }
+.page-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 10px 13px; border-radius: var(--r-sm); background: var(--amber-soft, #FDF6E7); border-left: 2px solid var(--amber, #A97417); color: var(--ink-1); font-size: 12.5px; }
+.page-summary.is-error { background: var(--cinnabar-soft); border-left-color: var(--cinnabar); }
+.page-summary b { color: var(--pine-deep); }
+.summary-link { padding: 0; border: 0; background: transparent; color: var(--cinnabar); font-size: 12.5px; text-align: left; text-decoration: underline; cursor: pointer; }
+.scope-tag { margin-left: 8px; color: var(--ink-3); font-size: 11.5px; font-weight: 400; }
+.dirty-badge { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--amber-soft, #FDF6E7); color: var(--amber, #A97417); font-size: 11.5px; font-weight: 500; }
+.unit-error { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; padding: 9px 12px; border-radius: var(--r-sm); background: var(--cinnabar-soft); color: #8B3A26; font-size: 12.5px; }
+.settings-main { padding-bottom: 76px; }
+.save-bar { position: sticky; bottom: 12px; z-index: 20; display: flex; align-items: flex-start; gap: 16px; margin-top: 18px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .97); box-shadow: 0 10px 30px rgba(30, 50, 40, .14); backdrop-filter: blur(6px); }
+.save-bar.is-dirty { border-color: var(--pine); }
+.save-bar.is-blocked { border-color: var(--cinnabar); }
+.save-bar-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.save-bar-status { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--ink-1); font-size: 13px; }
+.save-bar-status b { color: var(--pine-deep); font-size: 13px; }
+.save-bar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.save-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font-size: 11.5px; cursor: pointer; }
+.save-chip:hover { border-color: var(--pine); color: var(--pine-deep); }
+.save-chip.is-blocked { border-color: var(--cinnabar); color: var(--cinnabar); }
+.chip-warn { color: var(--cinnabar); font-size: 11px; }
+.save-bar-result { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: var(--r-sm); background: var(--jade-soft, #EDF5F0); color: var(--ink-1); font-size: 12.5px; line-height: 1.6; }
+.save-bar-result.is-warn { background: var(--amber-soft, #FDF6E7); }
+.save-bar-result.is-error { background: var(--cinnabar-soft); color: #8B3A26; }
+.save-bar-result span { flex: 1; min-width: 0; }
+.save-bar-actions { display: flex; flex: none; align-items: center; gap: 8px; padding-top: 2px; }
+.dialog-mask { position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(18, 32, 26, .42); }
+.dialog { width: min(460px, 100%); padding: 18px 20px; border-radius: 14px; background: #fff; box-shadow: 0 20px 50px rgba(0, 0, 0, .22); }
+.dialog-title { color: var(--pine-deep); font-size: 15px; font-weight: 600; }
+.dialog-message { margin-top: 8px; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.dialog .btn-danger { border-color: var(--cinnabar); background: var(--cinnabar); color: #fff; }
 .save-notice-close { flex: none; border: 0; background: transparent; color: var(--ink-3); font-size: 16px; line-height: 1; cursor: pointer; }
 .field-error { margin-top: 4px; color: var(--cinnabar); font-size: 12px; }
+.choice-static { display: flex; align-items: center; min-height: 38px; padding: 0 12px; border: 1px dashed var(--line); border-radius: var(--r-sm); background: #FBF8EF; color: var(--ink-2); font-size: 12.5px; }
 .field-warning { margin-top: 4px; color: var(--amber, #A97417); font-size: 12px; }
 .input-invalid { border-color: var(--cinnabar) !important; }
 .clear-flag { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--ink-2); font-size: 12px; }
@@ -2181,5 +2926,11 @@ const loadActionLogs = async () => {
   .role-grid, .perm-switches { grid-template-columns: 1fr; }
   .perm-menus { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pay-grid { grid-template-columns: 1fr; }
+  .save-bar { bottom: 8px; flex-direction: column; align-items: stretch; gap: 10px; padding: 10px 12px; }
+  .save-bar-actions { justify-content: flex-end; }
+  .save-bar-actions .btn { flex: 1 1 auto; }
+  .settings-main { padding-bottom: 96px; }
+  .scope-tag { display: block; margin: 4px 0 0; }
+  .dirty-badge { margin-left: 6px; }
 }
 </style>
