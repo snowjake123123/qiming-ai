@@ -88,6 +88,11 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         } else if ("/api/auth/login".equals(path)) {
             fillLoginUser(record, result);
         }
+        // 平台管理员跨企业调整：审计归属目标企业，方便目标企业校长按企业查到这次操作
+        Object auditOrg = http.getAttribute(OperationLogInterceptor.AUDIT_ORG_ATTR);
+        if (auditOrg instanceof Long targetOrgId) {
+            record.setOrgId(targetOrgId);
+        }
         logMapper.insert(record);
     }
 

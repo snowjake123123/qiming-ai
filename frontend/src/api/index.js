@@ -612,15 +612,16 @@ export const api = {
     `${base}api${String(url || '').replace(/^\/api/, '')}?token=${encodeURIComponent(localStorage.getItem('qm_token') || '')}`,
 
   // ---------- P3 商业化：积分、扣分规则、充值赠送、套餐与功能开关 ----------
-  creditsOverview: () => http.get('/credits/overview'),
-  creditLogs: (limit) => http.get('/credits/logs', { params: { limit } }),
-  creditRecharges: (limit) => http.get('/credits/recharges', { params: { limit } }),
+  // 平台管理员必须传目标 orgId；校长不传时后端按登录企业只读返回
+  creditsOverview: (orgId) => http.get('/credits/overview', { params: orgId ? { orgId } : {} }),
+  creditLogs: (limit, orgId) => http.get('/credits/logs', { params: { limit, ...(orgId ? { orgId } : {}) } }),
+  creditRecharges: (limit, orgId) => http.get('/credits/recharges', { params: { limit, ...(orgId ? { orgId } : {}) } }),
   updateCreditRule: (action, payload) => http.put(`/credits/rules/${action}`, payload),
   rechargeCredits: (payload) => http.post('/credits/recharge', payload),
-  packages: () => http.get('/packages'),
+  packages: (orgId) => http.get('/packages', { params: orgId ? { orgId } : {} }),
   activatePackage: (payload) => http.post('/packages/activate', payload),
-  features: () => http.get('/features'),
-  setFeature: (code, enabled) => http.put(`/features/${code}`, { enabled }),
+  features: (orgId) => http.get('/features', { params: orgId ? { orgId } : {} }),
+  setFeature: (code, enabled, orgId) => http.put(`/features/${code}`, { enabled, orgId }),
 
   // ---------- P2 企微 AI 质检 / 风险词 / 话术库 / 线索接入预设 ----------
   qualityList: () => http.get('/wecom/quality/list'),
