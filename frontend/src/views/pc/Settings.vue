@@ -856,18 +856,22 @@
     <div class="card" style="margin-top: 16px" id="set-perm">
       <div class="row">
         <div class="card-title" style="margin: 0">
-          角色与权限
-          <span v-if="unitDirtyCount('role-perm')" class="dirty-badge">已修改 {{ unitDirtyCount('role-perm') }} 项</span>
+          角色中心
+          <span v-if="unitDirtyCount('role-perm')" class="dirty-badge">菜单/字段已改 {{ unitDirtyCount('role-perm') }} 项</span>
+          <span v-if="unitDirtyCount('action-perms')" class="dirty-badge">动作已改 {{ unitDirtyCount('action-perms') }} 项</span>
         </div>
         <span class="spacer"></span>
-        <span class="small muted">只影响菜单显示、导出与敏感字段，不改变登录账号的角色</span>
+        <span class="small muted">同一角色的菜单、字段与动作同页维护、一起保存；不改变登录账号的角色</span>
       </div>
-      <div v-if="unitStatus['role-perm'] === 'error'" class="unit-error">
-        权限配置读取失败：{{ unitLoadError['role-perm'] }}。保存已禁用，避免把权限覆盖为空。
-        <button class="btn btn-sm" type="button" @click="reloadUnit('role-perm')">重试读取</button>
+      <div v-if="unitStatus['role-perm'] === 'error' || unitStatus['action-perms'] === 'error'" class="unit-error">
+        {{ unitStatus['role-perm'] === 'error' ? '权限配置' : '动作权限' }}读取失败：
+        {{ unitStatus['role-perm'] === 'error' ? unitLoadError['role-perm'] : unitLoadError['action-perms'] }}。对应保存已禁用，避免把权限覆盖为空。
+        <button class="btn btn-sm" type="button"
+                @click="reloadUnit(unitStatus['role-perm'] === 'error' ? 'role-perm' : 'action-perms')">重试读取</button>
       </div>
       <div class="small muted" style="margin-top: 4px">
-        校长与平台管理员始终拥有全部权限，不可编辑；自定义角色只用于权限配置，可新增或删除。
+        校长与平台管理员始终拥有全部菜单与字段，不可编辑；菜单与字段在下次登录生效。
+        动作权限对校长也可调整，但「改权限配置」「改角色」不能关闭，避免把机构锁死。
       </div>
 
       <div class="role-grid" style="margin-top: 14px">
@@ -890,113 +894,100 @@
       </div>
 
       <div v-if="permForm.builtin" class="info-line" style="margin-top: 12px">
-        校长与平台管理员始终拥有全部菜单、导出与敏感字段权限，无需配置。
+        校长与平台管理员默认拥有全部菜单、导出与敏感字段权限，无需配置；动作权限仍可按下表调整。
       </div>
 
       <template v-else>
-        <div class="perm-switches" style="margin-top: 12px">
-          <button type="button" class="switch-row" :class="{ on: permForm.export }"
-                  @click="permForm.export = !permForm.export">
-            <span class="switch" :class="{ on: permForm.export }"><i></i></span>
-            <span class="switch-text">
-              <b>允许导出报表</b>
-              <em class="small muted">关闭后该角色调用报表 / 课酬导出接口会收到 403 提示</em>
-            </span>
-          </button>
-          <button type="button" class="switch-row" :class="{ on: permForm.studentPhone }"
-                  @click="permForm.studentPhone = !permForm.studentPhone">
-            <span class="switch" :class="{ on: permForm.studentPhone }"><i></i></span>
-            <span class="switch-text">
-              <b>可看家长手机号</b>
-              <em class="small muted">关闭后学员列表与详情里的手机号脱敏为 138****0001</em>
-            </span>
-          </button>
+        <div class="perm-block">
+          <div class="perm-block-title">菜单可见</div>
+          <div class="row" style="gap: 8px; flex-wrap: wrap; margin-top: 8px">
+            <button type="button" class="seg-toggle" :class="{ on: permMenuAll }" @click="toggleAllMenus">
+              {{ permMenuAll ? '✓ 全部菜单（不限制）' : '全部菜单（不限制）' }}
+            </button>
+            <span class="small muted">{{ permMenuAll ? '该角色可见全部菜单' : `已限定 ${permForm.menus.length} 个菜单` }}</span>
+          </div>
+          <div class="perm-menus" :class="{ 'is-disabled': permMenuAll }">
+            <label v-for="menu in permMenus" :key="menu.path" class="perm-menu-item">
+              <input v-model="permForm.menus" type="checkbox" :value="menu.path" :disabled="permMenuAll"
+                     @change="permMenuAll = false" />
+              <span>{{ menu.label }}</span>
+            </label>
+          </div>
         </div>
 
-        <div class="small muted" style="margin-top: 14px">
-          可见菜单（一个都不勾选表示不限制，按该角色的默认菜单展示）
-        </div>
-        <div class="perm-menus">
-          <label v-for="menu in permMenus" :key="menu.path" class="perm-menu-item">
-            <input v-model="permForm.menus" type="checkbox" :value="menu.path" />
-            <span>{{ menu.label }}</span>
-          </label>
-        </div>
-
-        <div class="field" style="margin-top: 14px">
-          <label>本次修改原因（必填，不少于 5 个字，将记录到操作日志）</label>
-          <input id="f-perm-reason" v-model="permReason" class="input"
-                 :class="{ 'input-invalid': permErrors.reason }"
-                 placeholder="如：调整招生顾问可见菜单与导出权限" />
-          <div v-if="permErrors.reason" class="field-error">{{ permErrors.reason }}</div>
-        </div>
-
-        <div class="row" style="margin-top: 14px; flex-wrap: wrap; gap: 8px">
-          <span class="small muted">{{ permHint }}</span>
-          <span class="spacer"></span>
-          <button v-if="permForm.custom" class="btn btn-sm btn-ghost" :disabled="permSaving" @click="removeRole">
-            删除该角色
-          </button>
+        <div class="perm-block">
+          <div class="perm-block-title">字段与导出</div>
+          <div class="perm-switches" style="margin-top: 8px">
+            <button type="button" class="switch-row" :class="{ on: permForm.export }"
+                    @click="permForm.export = !permForm.export">
+              <span class="switch" :class="{ on: permForm.export }"><i></i></span>
+              <span class="switch-text">
+                <b>允许导出报表</b>
+                <em class="small muted">关闭后该角色调用报表 / 课酬导出接口会收到 403 提示</em>
+              </span>
+            </button>
+            <button type="button" class="switch-row" :class="{ on: permForm.studentPhone }"
+                    @click="permForm.studentPhone = !permForm.studentPhone">
+              <span class="switch" :class="{ on: permForm.studentPhone }"><i></i></span>
+              <span class="switch-text">
+                <b>可看家长手机号</b>
+                <em class="small muted">关闭后学员列表与详情里的手机号脱敏为 138****0001</em>
+              </span>
+            </button>
+          </div>
         </div>
       </template>
-    </div>
 
-    <div class="card" style="margin-top: 16px" id="set-action-perm">
-      <div class="row">
-        <div class="card-title" style="margin: 0">
-          操作权限（动作级）
-          <span v-if="unitDirtyCount('action-perms')" class="dirty-badge">已修改 {{ unitDirtyCount('action-perms') }} 项</span>
+      <div id="set-action-perm" class="perm-block">
+        <div class="row" style="margin: 0">
+          <div class="perm-block-title" style="margin: 0">动作权限</div>
+          <span class="spacer"></span>
+          <button class="btn btn-sm btn-ghost" :disabled="actionSaving" @click="loadActionLogs">最近动作日志</button>
         </div>
-        <span class="spacer"></span>
-        <span class="tag" :class="actionMatrix.enforce === 'DENY' ? 'tag-cinnabar' : 'tag-amber'">
-          {{ actionMatrix.enforce === 'DENY' ? 'DENY 拦截中' : 'LOG 只记录' }}
-        </span>
-      </div>
-      <div v-if="unitStatus['action-perms'] === 'error'" class="unit-error">
-        动作权限读取失败：{{ unitLoadError['action-perms'] }}。保存已禁用，避免把动作矩阵覆盖为空。
-        <button class="btn btn-sm" type="button" @click="reloadUnit('action-perms')">重试读取</button>
-      </div>
-      <div class="small muted" style="margin-top: 4px">
-        按动作控制到角色：不勾选时按钮隐藏、接口返回 4031。校长与平台管理员默认豁免，可按动作关闭；
-        「改权限配置」与「改角色」不能对校长关闭，避免把机构锁死。
+        <div class="small muted" style="margin-top: 4px">
+          按动作控制到角色：不勾选时按钮隐藏、接口返回 4031；校长与平台管理员默认豁免，可按动作关闭。
+        </div>
+        <div v-if="!actionRoleConfigurable" class="info-line" style="margin-top: 10px">
+          自定义角色暂不支持动作级权限：动作配置只覆盖校长、招生顾问、老师与财务四个角色；菜单与字段仍可正常保存。
+        </div>
+        <template v-else>
+          <div class="row" style="margin-top: 8px; gap: 8px; flex-wrap: wrap">
+            <span class="small muted">当前角色：{{ actionRoleLabel }} · 共 {{ (actionMatrix.actions || []).length }} 个动作</span>
+            <span class="spacer"></span>
+            <span class="small muted">勾选 = 允许，不勾选 = 隐藏 / 拒绝</span>
+          </div>
+          <div v-for="group in actionGroups" :key="group.module" style="margin-top: 12px">
+            <div class="small" style="font-weight: 600">{{ group.module }}</div>
+            <div class="perm-menus">
+              <label v-for="action in group.items" :key="action.code" class="perm-menu-item"
+                     :class="{ 'is-locked': isActionLocked(action) }"
+                     :title="isActionLocked(action) ? '校长必须保留「改权限配置」与「改角色」，否则会把机构锁死' : ''">
+                <input type="checkbox" :checked="actionDraft[action.code] === true"
+                       :disabled="isActionLocked(action)"
+                       @change="actionDraft[action.code] = $event.target.checked" />
+                <span>{{ action.name }}</span>
+                <span class="tag" :class="riskTone(action.riskLevel)">{{ riskLabel(action.riskLevel) }}</span>
+                <span v-if="action.needReason" class="tag tag-plain">需原因</span>
+              </label>
+            </div>
+          </div>
+        </template>
       </div>
 
-      <div class="seg" style="margin-top: 12px">
-        <button v-for="role in actionMatrix.roles" :key="role"
-                :class="{ on: actionRole === role }" @click="pickActionRole(role)">
-          {{ (actionMatrix.roleLabels || {})[role] || role }}
+      <div class="field" style="margin-top: 16px">
+        <label>本次修改原因（必填，不少于 5 个字；菜单/字段与动作共用，将记录到操作日志）</label>
+        <input id="f-perm-reason" v-model="permReason" class="input"
+               :class="{ 'input-invalid': permErrors.reason }"
+               placeholder="如：调整招生顾问可见菜单、导出权限与删除动作" />
+        <div v-if="permErrors.reason" class="field-error">{{ permErrors.reason }}</div>
+      </div>
+
+      <div class="row" style="margin-top: 12px; flex-wrap: wrap; gap: 8px">
+        <span class="small muted">{{ permHint }}</span>
+        <span class="spacer"></span>
+        <button v-if="permForm.custom" class="btn btn-sm btn-ghost" :disabled="permSaving" @click="removeRole">
+          删除该角色
         </button>
-      </div>
-
-      <div class="row" style="margin-top: 12px; gap: 8px; flex-wrap: wrap">
-        <span class="small muted">灰度模式（机构级，影响所有角色）</span>
-        <div class="seg">
-          <button :class="{ on: actionMatrix.enforce === 'LOG' }" @click="actionMatrix.enforce = 'LOG'">LOG 只记录</button>
-          <button :class="{ on: actionMatrix.enforce === 'DENY' }" @click="actionMatrix.enforce = 'DENY'">DENY 拦截</button>
-        </div>
-        <span class="spacer"></span>
-        <button class="btn btn-sm btn-ghost" :disabled="actionSaving" @click="loadActionLogs">最近动作日志</button>
-      </div>
-
-      <div class="field" style="margin-top: 12px">
-        <label>本次修改原因（必填，不少于 5 个字，将记录到操作日志）</label>
-        <input id="f-action-reason" v-model="actionReason" class="input"
-               :class="{ 'input-invalid': actionErrors.reason }"
-               placeholder="如：收紧招生顾问的删除学员动作" />
-        <div v-if="actionErrors.reason" class="field-error">{{ actionErrors.reason }}</div>
-      </div>
-
-      <div v-for="group in actionGroups" :key="group.module" style="margin-top: 14px">
-        <div class="small" style="font-weight: 600">{{ group.module }}</div>
-        <div class="perm-menus">
-          <label v-for="action in group.items" :key="action.code" class="perm-menu-item">
-            <input type="checkbox" :checked="actionDraft[action.code] === true"
-                   @change="actionDraft[action.code] = $event.target.checked" />
-            <span>{{ action.name }}</span>
-            <span class="tag" :class="riskTone(action.riskLevel)">{{ riskLabel(action.riskLevel) }}</span>
-            <span v-if="action.needReason" class="tag tag-plain">需原因</span>
-          </label>
-        </div>
       </div>
 
       <div v-if="actionLogs.length" class="table-wrap" style="margin-top: 14px">
@@ -1015,6 +1006,43 @@
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px" id="set-action-enforce">
+      <div class="row">
+        <div class="card-title" style="margin: 0">
+          机构级灰度模式
+          <span v-if="unitDirtyCount('action-enforce')" class="dirty-badge">已修改</span>
+        </div>
+        <span class="spacer"></span>
+        <span class="tag" :class="actionMatrix.enforce === 'DENY' ? 'tag-cinnabar' : 'tag-amber'">
+          {{ actionMatrix.enforce === 'DENY' ? 'DENY 拦截中' : 'LOG 只记录' }}
+        </span>
+      </div>
+      <div class="small muted" style="margin-top: 4px">
+        灰度模式对全机构所有角色生效，与单个角色权限分开保存；切换 DENY 会立即拦截未授权动作，保存前会再次确认。
+      </div>
+      <div v-if="unitStatus['action-enforce'] === 'error'" class="unit-error">
+        灰度模式读取失败：{{ unitLoadError['action-enforce'] }}。保存已禁用，避免误切拦截模式。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('action-perms')">重试读取</button>
+      </div>
+      <div class="row" style="margin-top: 12px; gap: 8px; flex-wrap: wrap">
+        <div class="seg">
+          <button :class="{ on: actionMatrix.enforce === 'LOG' }" @click="actionMatrix.enforce = 'LOG'">LOG 只记录</button>
+          <button :class="{ on: actionMatrix.enforce === 'DENY' }" @click="actionMatrix.enforce = 'DENY'">DENY 拦截</button>
+        </div>
+        <span class="small muted">LOG 下只写日志不拦截；DENY 下未授权动作直接失败。</span>
+      </div>
+      <div class="field" style="margin-top: 12px">
+        <label>切换原因（必填，不少于 5 个字）</label>
+        <input id="f-enforce-reason" v-model="enforceReason" class="input"
+               :class="{ 'input-invalid': enforceErrors.reason }"
+               placeholder="如：灰度验证完成后切换为 DENY 拦截" />
+        <div v-if="enforceErrors.reason" class="field-error">{{ enforceErrors.reason }}</div>
+      </div>
+      <div class="small muted" style="margin-top: 8px">
+        改完用页面底部保存条单独提交「机构级灰度」，不会顺带提交角色权限。
       </div>
     </div>
 
@@ -1589,8 +1617,9 @@ const TAB_SECTIONS = {
     { id: 'contract', label: '合同模板' }
   ],
   access: [
-    { id: 'perm', label: '菜单与字段' },
-    { id: 'action-perm', label: '动作权限' }
+    { id: 'menus', label: '菜单与字段' },
+    { id: 'actions', label: '动作权限' },
+    { id: 'enforce', label: '机构级灰度' }
   ],
   display: [
     { id: 'appearance', label: '主题（仅本机）' },
@@ -1607,6 +1636,7 @@ const SECTION_ELEMENT = {
   attendance: 'set-attendance', 'attendance-rules': 'set-attendance-rules',
   pay: 'set-pay', v3: 'set-v3', contract: 'set-contract',
   perm: 'set-perm', 'action-perm': 'set-action-perm',
+  menus: 'set-perm', actions: 'set-action-perm', enforce: 'set-action-enforce',
   appearance: 'set-appearance', tv: 'set-tv',
   other: 'set-other', links: 'set-links', repair: 'set-repair'
 }
@@ -1622,8 +1652,9 @@ const LEGACY_HASH = {
   'set-pay': ['pay', 'pay'],
   'set-v3': ['pay', 'v3'],
   'set-contract': ['pay', 'contract'],
-  'set-perm': ['access', 'perm'],
-  'set-action-perm': ['access', 'action-perm'],
+  'set-perm': ['access', 'menus'],
+  'set-action-perm': ['access', 'actions'],
+  'set-action-enforce': ['access', 'enforce'],
   'set-other': ['advanced', 'other'],
   'set-links': ['advanced', 'links'],
   'set-repair': ['advanced', 'repair']
@@ -1634,13 +1665,13 @@ const LEGACY_SECTION_TAB = {
   lead: 'rules', referral: 'rules', points: 'rules',
   attendance: 'rules', 'attendance-rules': 'rules',
   pay: 'pay', v3: 'pay', contract: 'pay',
-  perm: 'access', 'action-perm': 'access',
+  perm: 'access', 'action-perm': 'access', menus: 'access', actions: 'access', enforce: 'access',
   other: 'advanced', links: 'advanced', repair: 'advanced'
 }
 const UNIT_TAB = {
   'org-rules': 'rules', 'points-rules': 'rules',
   'payment-v2': 'pay', 'pay-v3': 'pay', contract: 'pay',
-  'role-perm': 'access', 'action-perms': 'access'
+  'role-perm': 'access', 'action-perms': 'access', 'action-enforce': 'access'
 }
 const route = useRoute()
 const activeTab = ref('rules')
@@ -2203,12 +2234,14 @@ const permSaving = ref(false)
 const permReason = ref('')
 const permErrors = reactive({})
 const permForm = reactive({ menus: [], export: true, studentPhone: true, builtin: false, custom: false })
+// 菜单“全选”显式化：一个都不勾选的旧语义是“不限制”，容易被误读为“全部禁止”
+const permMenuAll = ref(true)
 
 const permHint = computed(() => {
   if (permForm.builtin) {
-    return '校长 / 平台管理员不可编辑'
+    return `菜单与字段全量 · 动作${actionRoleConfigurable.value ? '可调整' : '不适用'}`
   }
-  const menuText = permForm.menus.length ? `限定 ${permForm.menus.length} 个菜单` : '菜单不限制'
+  const menuText = permMenuAll.value ? '全部菜单' : `限定 ${permForm.menus.length} 个菜单`
   return `${menuText} · 导出${permForm.export ? '允许' : '禁止'} · 家长手机号${permForm.studentPhone ? '明文' : '脱敏'}`
 })
 
@@ -2221,21 +2254,38 @@ const applyRole = () => {
   permForm.studentPhone = (config.fields || {}).studentPhone !== false
   permForm.builtin = Boolean(config.builtin)
   permForm.custom = Boolean(config.custom)
+  permMenuAll.value = permForm.menus.length === 0
+}
+
+const toggleAllMenus = () => {
+  if (permMenuAll.value) {
+    // 从“不限”切到“限定”：先列出全部菜单，再由用户取消不需要的项
+    permMenuAll.value = false
+    permForm.menus = permMenus.value.map((menu) => menu.path)
+  } else {
+    permMenuAll.value = true
+    permForm.menus = []
+  }
 }
 
 watch(permRole, () => {
   applyRole()
-  // 切换角色后该单元的基线就是新角色已保存的配置
+  // 切换角色后两个单元的基线都对齐到新角色已保存的配置
   markUnitReady('role-perm')
+  if (actionRole.value) {
+    applyActionRole()
+    markUnitReady('action-perms')
+  }
   permReason.value = ''
   delete permErrors.reason
 })
 
-// 切换角色属于会覆盖表单的操作：有未保存修改时先确认，确认后才改变选中值
+// 切换角色属于会覆盖表单的操作：菜单/字段与动作都有未保存修改时先确认
 const onPermRoleChange = async (event) => {
   const nextRole = event.target.value
   if (nextRole === permRole.value) return
-  const canSwitch = await confirmDiscardUnit('role-perm', '切换角色')
+  const canSwitch = (await confirmDiscardUnit('role-perm', '切换角色'))
+    && (await confirmDiscardUnit('action-perms', '切换角色'))
   if (!canSwitch) {
     event.target.value = permRole.value
     return
@@ -2257,6 +2307,26 @@ watch(permReason, () => {
   if (permErrors.reason) validatePermReason()
 })
 
+// 动作矩阵包含财务（FINANCE），但权限配置里可能还没有该角色的记录；
+// 合并到角色中心后补一条默认配置（菜单不限、字段可见），保证财务的动作权限仍可维护
+const ensureActionRoles = () => {
+  for (const role of actionMatrix.value.roles || []) {
+    if (permRoles.value[role]) continue
+    permRoles.value = {
+      ...permRoles.value,
+      [role]: {
+        role,
+        label: (actionMatrix.value.roleLabels || {})[role] || role,
+        builtin: false,
+        custom: false,
+        menus: [],
+        export: true,
+        fields: { studentPhone: true }
+      }
+    }
+  }
+}
+
 const loadPermissions = async () => {
   const data = await permissionApi.get()
   if (!data || !data.roles) return
@@ -2266,6 +2336,7 @@ const loadPermissions = async () => {
     permRole.value = Object.keys(permRoles.value)[0] || 'SALES'
   }
   applyRole()
+  ensureActionRoles()
 }
 
 const addRole = async () => {
@@ -2323,14 +2394,21 @@ const removeRole = async () => {
     permSaving.value = false
   }
 }
-// ===== 操作权限（动作级）：按模块分组的动作矩阵 + LOG/DENY 灰度 =====
+// ===== 动作权限：与角色中心同页，按当前角色展示动作矩阵；灰度模式独立保存 =====
 const actionMatrix = ref({ actions: [], roles: [], roleLabels: {}, enforce: 'LOG' })
-const actionRole = ref('SALES')
 const actionDraft = reactive({})
 const actionSaving = ref(false)
 const actionLogs = ref([])
-const actionReason = ref('')
-const actionErrors = reactive({})
+const enforceReason = ref('')
+const enforceErrors = reactive({})
+
+// 动作权限只覆盖四个内置角色；自定义角色在角色中心给出说明
+const actionRole = computed(() => ((actionMatrix.value.roles || []).includes(permRole.value) ? permRole.value : ''))
+const actionRoleConfigurable = computed(() => Boolean(actionRole.value))
+const actionRoleLabel = computed(() => (actionMatrix.value.roleLabels || {})[actionRole.value] || actionRole.value || '—')
+// 防锁死前置：校长必须保留改权限与改角色，UI 直接禁用，后端仍会兜底 400
+const isActionLocked = (action) => actionRole.value === 'BOSS'
+  && ['permission.edit', 'staff.role'].includes(action.code)
 
 const actionGroups = computed(() => {
   const groups = new Map()
@@ -2346,41 +2424,29 @@ const riskTone = (level) => (level === 'CRITICAL' ? 'tag-cinnabar' : (level === 
 
 const applyActionRole = () => {
   for (const code of Object.keys(actionDraft)) delete actionDraft[code]
+  if (!actionRole.value) return
   for (const action of actionMatrix.value.actions || []) {
     actionDraft[action.code] = Boolean((action.roles || {})[actionRole.value])
   }
 }
 
-const pickActionRole = async (role) => {
-  if (role === actionRole.value) return
-  const canSwitch = await confirmDiscardUnit('action-perms', '切换动作权限角色')
-  if (!canSwitch) return
-  actionRole.value = role
-  applyActionRole()
-  // 动作矩阵按角色整包保存：切换后基线换成新角色的已保存值
-  markUnitReady('action-perms')
-  actionReason.value = ''
-  delete actionErrors.reason
-}
-
-const validateActionReason = () => {
-  if (actionReason.value.trim().length < 5) {
-    actionErrors.reason = '请填写本次修改动作权限的原因（不少于 5 个字），将记录到操作日志'
+const validateEnforceReason = () => {
+  if (enforceReason.value.trim().length < 5) {
+    enforceErrors.reason = '请填写切换灰度模式的原因（不少于 5 个字），将记录到操作日志'
     return false
   }
-  delete actionErrors.reason
+  delete enforceErrors.reason
   return true
 }
-watch(actionReason, () => {
-  if (actionErrors.reason) validateActionReason()
+watch(enforceReason, () => {
+  if (enforceErrors.reason) validateEnforceReason()
 })
 
 const loadActionPerms = async () => {
   const data = await actionPermApi.get()
   if (!data || !data.actions) return
   actionMatrix.value = { ...actionMatrix.value, ...data }
-  const roles = data.roles || []
-  if (!roles.includes(actionRole.value)) actionRole.value = roles[0] || 'SALES'
+  ensureActionRoles()
   applyActionRole()
 }
 
@@ -2400,8 +2466,9 @@ const unitMeta = {
   'payment-v2': { label: '家长端支付', scope: '微信 / 支付宝凭证与回调', card: 'set-pay' },
   'pay-v3': { label: '校区 APIv3', scope: '当前校区 14 项商户配置', card: 'set-v3' },
   'contract': { label: '合同模板', scope: '未签合同模板内容', card: 'set-contract' },
-  'role-perm': { label: '角色权限', scope: '当前角色菜单 / 导出 / 手机号', card: 'set-perm' },
-  'action-perms': { label: '动作权限', scope: '当前角色动作矩阵 / 机构级灰度', card: 'set-action-perm' }
+  'role-perm': { label: '角色菜单与字段', scope: '当前角色菜单 / 导出 / 手机号', card: 'set-perm' },
+  'action-perms': { label: '角色动作权限', scope: '当前角色动作矩阵', card: 'set-action-perm' },
+  'action-enforce': { label: '机构级灰度', scope: 'LOG 只记录 / DENY 拦截（全机构）', card: 'set-action-enforce' }
 }
 const UNIT_IDS = Object.keys(unitMeta)
 const unitStatus = reactive({})
@@ -2469,12 +2536,14 @@ const snapshotOf = {
     studentPhone: Boolean(permForm.studentPhone)
   }),
   'action-perms': () => {
-    const map = { enforce: actionMatrix.value.enforce }
+    const map = {}
     for (const action of actionMatrix.value.actions || []) {
       map[`action:${action.code}`] = actionDraft[action.code] === true
     }
     return map
-  }
+  },
+  // 灰度是机构级开关，独立保存，不随角色动作提交
+  'action-enforce': () => ({ enforce: actionMatrix.value.enforce })
 }
 // 角色 / 校区选择本身不属于“未保存修改”，切换后由基线重新对齐
 const IGNORED_DIRTY_KEYS = { 'role-perm': ['role'], 'action-perms': ['role'] }
@@ -2508,7 +2577,8 @@ const unitErrorMaps = {
   'pay-v3': v3Errors,
   'contract': contractErrors,
   'role-perm': permErrors,
-  'action-perms': actionErrors
+  'action-perms': permErrors,
+  'action-enforce': enforceErrors
 }
 const unitErrorCount = (id) => Object.keys(unitErrorMaps[id] || {}).length
 
@@ -2540,17 +2610,25 @@ const fieldTargets = {
 }
 const pageErrors = computed(() => {
   const list = []
+  const seen = new Set()
   UNIT_IDS.forEach((id) => {
     const map = unitErrorMaps[id] || {}
     Object.keys(map).forEach((field) => {
       let targetId = fieldTargets[field]
-      if (field === 'reason') targetId = id === 'role-perm' ? 'f-perm-reason' : 'f-action-reason'
+      if (field === 'reason') {
+        targetId = id === 'action-enforce' ? 'f-enforce-reason' : 'f-perm-reason'
+      }
+      targetId = targetId || unitMeta[id].card
+      // 菜单/字段与动作共用同一原因输入：同一处错误只摘要一次
+      const dedupeKey = `${targetId}|${map[field]}`
+      if (seen.has(dedupeKey)) return
+      seen.add(dedupeKey)
       list.push({
         key: `${id}:${field}`,
         unitId: id,
         unitLabel: unitMeta[id].label,
         message: map[field],
-        targetId: targetId || unitMeta[id].card
+        targetId
       })
     })
   })
@@ -2639,13 +2717,17 @@ const reloadUnit = async (id, options = {}) => {
     if (!canReload) return false
   }
   markUnitLoading(id)
+  if (id === 'action-perms') markUnitLoading('action-enforce')
   try {
     await unitLoaders[id]()
     markUnitReady(id)
+    // 灰度与动作矩阵同一次读取：矩阵就绪即视为灰度基线就绪，避免保存条一直停在“读取中”
+    if (id === 'action-perms') markUnitReady('action-enforce')
     unitSaveError[id] = ''
     return true
   } catch (e) {
     markUnitLoadError(id, e.message || '读取失败')
+    if (id === 'action-perms') markUnitLoadError('action-enforce', e.message || '读取失败')
     return false
   }
 }
@@ -2663,7 +2745,8 @@ const unitValidators = {
   'pay-v3': () => validateV3(),
   'contract': () => validateContract(),
   'role-perm': () => validatePermReason(),
-  'action-perms': () => validateActionReason()
+  'action-perms': () => validatePermReason(),
+  'action-enforce': () => validateEnforceReason()
 }
 
 const unitSavers = {
@@ -2743,8 +2826,6 @@ const unitSavers = {
       permRoles.value = data.roles || permRoles.value
       permMenus.value = data.menus || permMenus.value
       applyRole()
-      permReason.value = ''
-      delete permErrors.reason
       return []
     } finally {
       permSaving.value = false
@@ -2755,13 +2836,36 @@ const unitSavers = {
     try {
       const data = await actionPermApi.save({
         role: actionRole.value,
-        enforce: actionMatrix.value.enforce,
         actions: { ...actionDraft }
-      }, actionReason.value.trim())
+      }, permReason.value.trim())
       actionMatrix.value = { ...actionMatrix.value, ...data }
       applyActionRole()
-      actionReason.value = ''
-      delete actionErrors.reason
+      await auth.refresh()
+      return []
+    } finally {
+      actionSaving.value = false
+    }
+  },
+  'action-enforce': async () => {
+    // 灰度是机构级开关：切到 DENY 前明确影响面并二次确认
+    const baseline = unitBaseline['action-enforce'] || {}
+    if (actionMatrix.value.enforce === 'DENY' && baseline.enforce !== 'DENY') {
+      const blocked = Object.values(actionDraft).filter((value) => value !== true).length
+      const confirmed = await openDialog({
+        title: '切换为 DENY 拦截',
+        message: `切换后本机构未授权的动作会立即被拒绝，当前角色有 ${blocked} 个动作未勾选。确定切换为 DENY？`,
+        confirmText: '切换为 DENY',
+        danger: true
+      })
+      if (!confirmed) throw cancelSave()
+    }
+    actionSaving.value = true
+    try {
+      const data = await actionPermApi.save({ enforce: actionMatrix.value.enforce }, enforceReason.value.trim())
+      actionMatrix.value = { ...actionMatrix.value, ...data }
+      applyActionRole()
+      enforceReason.value = ''
+      delete enforceErrors.reason
       await auth.refresh()
       return []
     } finally {
@@ -2783,6 +2887,9 @@ const mainSaveText = computed(() => {
   const ids = saveableDirtyUnits.value
   if (!dirtyUnitIds.value.length) return '保存本页'
   if (ids.length === 1) return `保存${unitMeta[ids[0]].label}`
+  // 角色中心的菜单/字段与动作属于同一角色，一次点击一起保存
+  const roleCenterIds = ids.filter((id) => id === 'role-perm' || id === 'action-perms')
+  if (roleCenterIds.length === 2 && roleCenterIds.length === ids.length) return '保存本角色权限（菜单 / 字段 / 动作）'
   if (ids.length > 1) return `保存 ${ids.length} 个单元`
   return '修正后可保存'
 })
@@ -2828,6 +2935,12 @@ const saveUnit = async (id) => {
   }
 }
 
+// 菜单/字段与动作共用同一个原因：两个单元都保存完才清空，避免第二个单元校验失败
+const clearRoleReasonIfClean = () => {
+  if (dirtyUnitIds.value.includes('role-perm') || dirtyUnitIds.value.includes('action-perms')) return
+  permReason.value = ''
+  delete permErrors.reason
+}
 const saveSingleUnit = async (id) => {
   const result = await saveUnit(id)
   if (result.canceled) return
@@ -2841,6 +2954,7 @@ const saveSingleUnit = async (id) => {
     saveResult.tone = 'error'
     saveResult.text = `${unitMeta[id].label}未保存：${result.message}。修改已保留。`
   }
+  clearRoleReasonIfClean()
 }
 
 const saveAllDirty = async () => {
@@ -2872,6 +2986,7 @@ const saveAllDirty = async () => {
   if (skipped.length) {
     saveResult.text += `；${skipped.map((id) => `${unitMeta[id].label}（${unitStatus[id] === 'error' ? '读取失败' : '需先修正'}）`).join('、')}未提交`
   }
+  clearRoleReasonIfClean()
   return failed.length === 0
 }
 
@@ -3007,6 +3122,14 @@ onBeforeUnmount(() => {
 .asr-result.bad { background: var(--cinnabar-soft); }
 .asr-result.bad b { color: #8B3A26; }
 .role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.perm-block { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.perm-block-title { margin-bottom: 2px; color: var(--pine-deep); font-size: 13.5px; font-weight: 600; }
+.seg-toggle { padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font-size: 12px; cursor: pointer; }
+.seg-toggle:hover { border-color: var(--pine); color: var(--pine-deep); }
+.seg-toggle.on { border-color: var(--pine); background: var(--pine-soft, #EDF5F0); color: var(--pine-deep); font-weight: 600; }
+.perm-menus.is-disabled { opacity: .55; }
+.perm-menu-item.is-locked { color: var(--ink-3); }
+.perm-menu-item.is-locked input { cursor: not-allowed; }
 .perm-switches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .perm-menus { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 10px; margin-top: 10px; max-height: 320px; overflow-y: auto; }
 .perm-menu-item { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
