@@ -104,7 +104,8 @@ const routes = [
       { path: 'review', component: () => import('../views/mobile/Review.vue'), meta: { title: '打卡点评', roles: TEACHING_ROLES } },
       { path: 'feedback', component: () => import('../views/mobile/Feedback.vue'), meta: { title: '反馈', roles: TEACHING_ROLES } },
       { path: 'renewal', component: () => import('../views/mobile/Renewal.vue'), meta: { title: '续费', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
-      { path: 'wecom', component: () => import('../views/mobile/Wecom.vue'), meta: { title: '企微消息', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
+      // fill：整屏应用页，布局层用 flex 分配顶栏 / 内容 / 底栏高度，页面内部各自滚动
+      { path: 'wecom', component: () => import('../views/mobile/Wecom.vue'), meta: { title: '企微消息', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], fill: true } },
       { path: 'teacher/courses', component: () => import('../views/mobile/teacher/TeacherCourses.vue'), meta: { title: '课程与测验', roles: TEACHING_ROLES } },
       { path: 'coursewares', component: () => import('../views/mobile/Coursewares.vue'), meta: { title: '课件库', roles: TEACHING_ROLES } },
       { path: 'more', component: () => import('../views/mobile/More.vue'), meta: { title: '我的', roles: STAFF_ROLES } },

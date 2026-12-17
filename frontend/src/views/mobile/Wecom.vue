@@ -1,25 +1,51 @@
 <template>
   <!-- 移动端两层结构：第一层只做「找人」，第二层只做「这段会话」。
-       整页不滚动，列表与消息各自在容器内滚动，390 宽下头部与输入框始终可见 -->
+       高度由 MobileLayout 的 flex 分配（路由 meta.fill），页面内部不再用视口减固定像素 -->
   <div class="wecom-page">
     <template v-if="!active">
       <div class="list-head">
         <div class="search-row">
           <input v-model="keyword" class="input" placeholder="搜索家长昵称" />
-          <button class="icon-btn" :disabled="loading" aria-label="刷新会话" @click="loadConversations">
-            <Icon name="renew" :size="17" />
+          <button class="icon-btn" :disabled="listLoading" aria-label="刷新会话" @click="loadConversations()">
+            <Icon name="renew" :size="18" />
           </button>
         </div>
-        <div v-if="totalUnread" class="unread-summary">
+        <div v-if="listError && conversations.length" class="inline-error" role="alert">
+          <span>会话刷新失败：{{ listError }}</span>
+          <button class="link-btn" @click="loadConversations()">重试</button>
+        </div>
+        <div v-else-if="totalUnread" class="unread-summary">
           有 <b>{{ totalUnread }}</b> 条未读家长消息，已按未读优先排序
         </div>
       </div>
 
-      <div class="list-scroll">
+      <div v-if="listLoading && !conversations.length" class="list-scroll" aria-busy="true" aria-label="会话加载中">
+        <div class="m-list">
+          <div v-for="n in 4" :key="n" class="m-row sk-row">
+            <span class="sk-avatar"></span>
+            <div class="sk-body">
+              <span class="sk-line w60"></span>
+              <span class="sk-line w90"></span>
+              <span class="sk-line w40"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-else-if="listError && !conversations.length" class="list-scroll">
+        <div class="state-box" role="alert">
+          <b>会话加载失败</b>
+          <span>{{ listError }}</span>
+          <button class="btn btn-sm retry-btn" @click="loadConversations()">重试</button>
+        </div>
+      </div>
+
+      <div v-else ref="listScroll" class="list-scroll">
         <div class="m-list">
           <button v-for="c in filtered" :key="c.externalUserId + '|' + c.openKfId" class="m-row conv-item"
+                  :aria-label="`${c.nickname}${c.unread ? '，' + c.unread + ' 条未读' : ''}`"
                   @click="openConversation(c)">
-            <div class="avatar" :style="{ background: 'var(--pine)' }">{{ (c.nickname || '微').slice(0, 1) }}</div>
+            <div class="avatar" :style="{ background: 'var(--pine)' }">{{ initial(c) }}</div>
             <div class="meta">
               <div class="conv-line">
                 <b>{{ c.nickname }}</b>
@@ -33,7 +59,8 @@
             <span v-if="c.unread" class="unread">{{ c.unread > 99 ? '99+' : c.unread }}</span>
           </button>
           <div v-if="!filtered.length" class="empty">
-            <b>还没有家长会话</b>家长给客服发消息后会自动出现在这里
+            <b>{{ keyword.trim() ? '没有匹配的会话' : '还没有家长会话' }}</b>
+            {{ keyword.trim() ? '换个昵称关键词试试' : '家长给客服发消息后会自动出现在这里' }}
           </div>
         </div>
       </div>
@@ -42,19 +69,19 @@
     <template v-else>
       <header class="chat-bar">
         <button class="icon-btn back" aria-label="返回会话列表" @click="back">
-          <Icon name="arrow" :size="18" />
+          <Icon name="arrow" :size="19" />
         </button>
-        <div class="avatar" :style="{ background: 'var(--pine)' }">{{ (active.nickname || '微').slice(0, 1) }}</div>
+        <div class="avatar chat-avatar" :style="{ background: 'var(--pine)' }">{{ initial(active) }}</div>
         <div class="chat-user">
           <b>{{ active.nickname }}</b>
-          <span>{{ active.kfName }}</span>
+          <span>{{ kfLabel(active) }}</span>
         </div>
         <button class="icon-btn" :disabled="analyzing" :aria-label="analyzing ? 'AI 分析中' : 'AI 分析'"
                 :title="analyzing ? '分析中…' : 'AI 分析'" @click="analyze">
-          <Icon name="spark" :size="17" />
+          <Icon name="spark" :size="18" />
         </button>
-        <button class="icon-btn" aria-label="刷新消息" title="刷新消息" @click="loadMessages(active, true)">
-          <Icon name="renew" :size="17" />
+        <button class="icon-btn" aria-label="刷新消息" title="刷新消息" @click="loadMessages(active, true, true)">
+          <Icon name="renew" :size="18" />
         </button>
       </header>
 
@@ -82,44 +109,59 @@
         </div>
       </div>
 
-      <div ref="scrollBox" class="msg-scroll">
-        <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.direction === 'OUT' ? 'out' : 'in'">
-          <div class="bubble" :class="[m.direction === 'OUT' ? 'bubble-out' : 'bubble-in',
-                                        m.mediaPath && m.msgType !== 'voice' ? 'bubble-media' : '']">
-            <img v-if="m.msgType === 'image' && m.mediaPath" class="msg-image"
-                 :src="api.fileUrl(m.mediaPath)" alt="图片消息" @click="previewUrl = m.mediaPath" />
-            <video v-else-if="m.msgType === 'video' && m.mediaPath" class="msg-video"
-                   :src="api.fileUrl(m.mediaPath)" controls></video>
-            <VoicePlayer v-else-if="m.msgType === 'voice'"
-                         :src="voiceSrc(m)" :name="voiceName(m)" />
-            <a v-else-if="m.msgType === 'file' && m.mediaPath" class="msg-file"
-               :href="api.fileUrl(m.mediaPath)" :download="m.fileName || ''">
-              <Icon name="file" :size="15" />
-              <span>{{ m.fileName || '文件' }}</span>
-            </a>
-            <p v-else class="msg-text" v-html="chatHtml(m.content)"></p>
-            <span class="msg-time">
-              <em v-if="m.autoReply" class="auto-mark">AI 自动</em>
-              {{ shortTime(m.sendTime) }}
-            </span>
+      <div ref="scrollBox" class="msg-scroll" aria-live="polite">
+        <template v-if="messagesLoading">
+          <div v-for="n in 3" :key="'sk' + n" class="sk-bubble" :class="{ out: n === 2 }">
+            <span class="sk-line w70"></span>
+            <span class="sk-line w40"></span>
           </div>
+        </template>
+        <div v-else-if="messagesError" class="state-box" role="alert">
+          <b>消息加载失败</b>
+          <span>{{ messagesError }}</span>
+          <button class="btn btn-sm retry-btn" @click="loadMessages(active, true, true)">重试</button>
         </div>
-        <div v-if="!messages.length" class="empty">
-          <b>还没有消息</b>对方发来消息后可在下方直接回复
-        </div>
+        <template v-else>
+          <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.direction === 'OUT' ? 'out' : 'in'">
+            <div class="bubble" :class="[m.direction === 'OUT' ? 'bubble-out' : 'bubble-in',
+                                          m.mediaPath && m.msgType !== 'voice' ? 'bubble-media' : '']">
+              <img v-if="m.msgType === 'image' && m.mediaPath" class="msg-image"
+                   :src="api.fileUrl(m.mediaPath)" alt="图片消息" @click="previewUrl = m.mediaPath" />
+              <video v-else-if="m.msgType === 'video' && m.mediaPath" class="msg-video"
+                     :src="api.fileUrl(m.mediaPath)" controls></video>
+              <VoicePlayer v-else-if="m.msgType === 'voice'"
+                           :src="voiceSrc(m)" :name="voiceName(m)" />
+              <a v-else-if="m.msgType === 'file' && m.mediaPath" class="msg-file"
+                 :href="api.fileUrl(m.mediaPath)" :download="m.fileName || ''">
+                <Icon name="file" :size="15" />
+                <span>{{ m.fileName || '文件' }}</span>
+              </a>
+              <p v-else class="msg-text" v-html="chatHtml(m.content)"></p>
+              <span class="msg-time">
+                <em v-if="m.autoReply" class="auto-mark">AI 自动</em>
+                {{ shortTime(m.sendTime) }}
+              </span>
+            </div>
+          </div>
+          <div v-if="!messages.length" class="empty">
+            <b>还没有消息</b>对方发来消息后可在下方直接回复
+          </div>
+        </template>
       </div>
 
       <div class="composer">
         <button class="icon-btn attach" :disabled="fileSending" aria-label="发送图片或文件" title="发送图片或文件"
                 @click="pickFile">
-          <Icon name="paperclip" :size="18" />
+          <Icon name="paperclip" :size="19" />
         </button>
         <button class="icon-btn attach" :aria-expanded="String(emojiOpen)" aria-label="插入表情" title="插入表情"
                 @click="emojiOpen = !emojiOpen">😊</button>
         <input ref="fileInput" type="file" hidden
                accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
                @change="sendFile" />
-        <textarea v-model="draft" class="textarea" rows="1" placeholder="输入回复…" @keydown.enter.exact.prevent="send"></textarea>
+        <textarea ref="composerInput" v-model="draft" class="textarea chat-input" rows="1"
+                  placeholder="输入回复…" @input="autoGrow"
+                  @keydown.enter.exact.prevent="send"></textarea>
         <button class="btn btn-primary send" :disabled="!draft.trim() || sending" @click="send">
           {{ sending ? '发送中' : '发送' }}
         </button>
@@ -180,10 +222,15 @@ const keyword = ref('')
 const draft = ref('')
 const analysis = ref(null)
 const analyzing = ref(false)
-const loading = ref(false)
+const listLoading = ref(false)
+const listError = ref('')
+const messagesLoading = ref(false)
+const messagesError = ref('')
 const sending = ref(false)
 const toast = ref('')
 const scrollBox = ref(null)
+const composerInput = ref(null)
+const listScroll = ref(null)
 const fileInput = ref(null)
 const fileSending = ref(false)
 const previewUrl = ref('')
@@ -196,8 +243,22 @@ const leadKeyword = ref('')
 const candidates = ref([])
 const candidateLoading = ref(false)
 let timer = null
+let savedListScroll = 0
+let lastConversation = null
 
 const goLead = (id) => router.push({ path: '/m/leads', query: { open: id } })
+
+// 客服名可能是内部 id（kf_demo_1），手机上不展示运维字段
+const kfLabel = (conversation) => {
+  const name = String(conversation?.kfName || '').trim()
+  return name && !/^kf_/i.test(name) ? name : '客服会话'
+}
+
+// 群名常以「【…】」开头，头像取第一个有效字符，避免显示成「【」
+const initial = (conversation) => {
+  const name = String(conversation?.nickname || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim()
+  return (name || '微').slice(0, 1)
+}
 
 const openPicker = (conversation) => {
   pickerConv.value = conversation
@@ -224,7 +285,7 @@ const bindLead = async (lead) => {
     const result = await api.bindWecomLead(conversation.externalUserId, lead.id)
     notify(result.added ? `已关联「${lead.childName}」，同步 ${result.added} 条聊天` : `已关联「${lead.childName}」`)
     pickerOpen.value = false
-    await loadConversations()
+    await loadConversations(true)
     const matched = conversations.value.find((c) => c.externalUserId === conversation.externalUserId)
     if (matched && active.value) {
       active.value = { ...active.value, leadId: matched.leadId, leadName: matched.leadName }
@@ -270,46 +331,98 @@ const voiceName = (message) => {
   return /\.(amr|awb)$/i.test(name) ? 'voice.wav' : name
 }
 
-const loadConversations = async () => {
-  loading.value = true
+// silent=true 用于轮询/返回刷新：不显示整页骨架，也不把后台失败提示成业务为空
+const loadConversations = async (silent = false) => {
+  if (!silent) {
+    listLoading.value = true
+    listError.value = ''
+  }
   try {
     conversations.value = await api.wecomConversations()
   } catch (e) {
-    notify(e.message)
+    if (!silent) listError.value = e.message || '网络异常，请稍后重试'
   } finally {
-    loading.value = false
+    if (!silent) listLoading.value = false
   }
 }
 
 const openConversation = async (conversation) => {
+  savedListScroll = listScroll.value ? listScroll.value.scrollTop : 0
+  lastConversation = conversation
   active.value = conversation
   analysis.value = null
-  // 首次进入会话直接定位到最新一条消息
-  await loadMessages(conversation, true)
+  emojiOpen.value = false
+  messagesError.value = ''
+  // 进入会话层压入一条历史：安卓返回先回列表，而不是直接离开站点
+  if (!window.history.state?.wecomChat) {
+    window.history.pushState({ ...(window.history.state || {}), wecomChat: true }, '')
+  }
+  await loadMessages(conversation, true, true)
   if (conversation.unread) {
     try {
       await api.readWecom(conversation.externalUserId, conversation.openKfId)
       conversation.unread = 0
+      // 已读后立刻让底栏企微角标与列表汇总同源归零，不必切 tab
+      window.dispatchEvent(new Event('qm-badges-refresh'))
     } catch (e) { /* 忽略已读失败 */ }
   }
 }
 
 // scroll=true 时才滚到底：轮询刷新不能把正在翻历史的用户拽回底部
-const loadMessages = async (conversation, scroll = false) => {
+const loadMessages = async (conversation, scroll = false, showLoading = false) => {
+  if (showLoading) {
+    messagesLoading.value = true
+    messagesError.value = ''
+  }
   try {
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
     if (scroll) await scrollBottom()
   } catch (e) {
-    notify(e.message)
+    if (showLoading || !messages.value.length) {
+      messagesError.value = e.message || '网络异常，请稍后重试'
+    }
+  } finally {
+    if (showLoading) messagesLoading.value = false
   }
 }
 
-const back = () => {
+const closeConversation = () => {
   active.value = null
   messages.value = []
   analysis.value = null
   emojiOpen.value = false
-  loadConversations()
+  messagesError.value = ''
+  messagesLoading.value = false
+  loadConversations(true)
+  // 返回列表时保留原滚动位置，不把用户拉回顶部
+  nextTick(() => {
+    if (listScroll.value) listScroll.value.scrollTop = savedListScroll
+  })
+}
+
+const onPopState = () => {
+  // 前进回到会话历史时恢复会话层；后退回列表时关闭会话层
+  if (window.history.state?.wecomChat) {
+    if (!active.value && lastConversation) {
+      active.value = lastConversation
+      messagesError.value = ''
+      loadMessages(lastConversation, true, true)
+    }
+    return
+  }
+  if (active.value) closeConversation()
+}
+
+const back = () => {
+  // 有会话历史时先走浏览器返回，让页面层级与历史栈一致；异常情况下兜底直接关层
+  if (window.history.state?.wecomChat) {
+    window.history.back()
+    setTimeout(() => {
+      if (active.value) closeConversation()
+    }, 250)
+    return
+  }
+  closeConversation()
 }
 
 const analyze = async () => {
@@ -334,6 +447,7 @@ const send = async () => {
     })
     messages.value.push(message)
     draft.value = ''
+    resetComposer()
     await scrollBottom()
   } catch (e) {
     notify(e.message)
@@ -366,8 +480,7 @@ const sendFile = async (event) => {
   }
 }
 
-// 消息区自己滚动，滚动的是 .msg-scroll 而不是整个页面：
-// 这样回退按钮和输入框都固定在可视区，顶部布局层也不会被内容顶走
+// 消息区自己滚动，滚动的是 .msg-scroll 而不是整个页面
 const scrollBottom = async () => {
   await nextTick()
   const box = scrollBox.value
@@ -379,6 +492,19 @@ const scrollBottom = async () => {
   setTimeout(toBottom, 420)
 }
 
+// 全局 [data-theme] .textarea 的 min-height:88px!important 会压过普通 scoped 高度，
+// 这里用更高权重 + CSS 变量控制实际高度：默认 44，输入多行最多 96
+const autoGrow = (event) => {
+  const el = event.target
+  el.style.setProperty('--chat-input-h', '44px')
+  const next = Math.min(Math.max(el.scrollHeight, 44), 96)
+  el.style.setProperty('--chat-input-h', `${next}px`)
+}
+
+const resetComposer = () => {
+  if (composerInput.value) composerInput.value.style.setProperty('--chat-input-h', '44px')
+}
+
 const insertEmoji = (emoji) => {
   draft.value += emoji
   emojiOpen.value = false
@@ -386,12 +512,13 @@ const insertEmoji = (emoji) => {
 
 onMounted(async () => {
   await loadConversations()
+  window.addEventListener('popstate', onPopState)
   timer = setInterval(async () => {
     try {
       if (active.value) {
         await loadMessages(active.value)
       } else {
-        await loadConversations()
+        await loadConversations(true)
       }
     } catch (e) { /* 静默 */ }
   }, 20000)
@@ -399,15 +526,16 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  window.removeEventListener('popstate', onPopState)
 })
 </script>
 
 <style scoped>
-/* 高度扣掉移动布局顶栏（70）与底栏（61）：页面本身不再滚动，
-   列表层 / 消息层各自滚动，输入框永远贴在底栏上方 */
+/* 高度由 .m-fill 的 flex 分配：这里只负责占满剩余空间，不做任何「视口减像素」计算 */
 .wecom-page {
-  height: calc(100vh - 131px);
-  height: calc(100dvh - 131px - env(safe-area-inset-bottom));
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   max-width: 560px;
   margin: 0 auto;
   padding: 10px 16px 0;
@@ -417,10 +545,10 @@ onBeforeUnmount(() => {
 }
 .list-head { flex: none; }
 .search-row { display: flex; gap: 6px; align-items: center; }
-.search-row .input { flex: 1; min-width: 0; }
+.search-row .input { flex: 1; min-width: 0; height: 42px; }
 .list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 0 12px; }
 .list-scroll .m-list { padding-bottom: 4px; }
-.conv-item { position: relative; width: 100%; text-align: left; align-items: flex-start; }
+.conv-item { position: relative; width: 100%; text-align: left; align-items: flex-start; min-height: 68px; }
 .conv-item .meta { min-width: 0; }
 .conv-line { display: flex; align-items: baseline; gap: 8px; }
 .conv-line b {
@@ -436,15 +564,19 @@ onBeforeUnmount(() => {
 .unread { flex: none; align-self: center; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 17px; }
 .unread-summary { margin-top: 9px; background: var(--c-warning-soft); border: 1px solid var(--c-border); color: var(--c-warning); border-radius: var(--r-sm); padding: 8px 11px; font-size: 11.5px; }
 .unread-summary b { color: var(--c-warning); }
+.inline-error { margin-top: 8px; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); border-radius: var(--r-sm); font-size: 11.5px; }
+.inline-error span { flex: 1; min-width: 0; }
+.link-btn { border: 0; background: none; color: var(--c-danger); font-size: 11.5px; font-weight: 600; padding: 6px 2px; min-height: 32px; }
 
 .chat-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; }
+.chat-avatar { width: 36px; height: 36px; }
 .chat-user { flex: 1; min-width: 0; }
 .chat-user b { display: block; font-size: 14px; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-user span { display: block; font-size: 11px; color: var(--ink-3); margin-top: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.icon-btn { width: 40px; height: 40px; flex: none; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink-2); font-size: 17px; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.icon-btn { width: 44px; height: 44px; flex: none; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink-2); font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; }
 .icon-btn:disabled { opacity: .5; cursor: not-allowed; }
 .icon-btn.back :deep(svg) { transform: rotate(180deg); }
-.icon-btn.tiny { width: 28px; height: 28px; border-radius: 50%; }
+.icon-btn.tiny { width: 32px; height: 32px; border-radius: 50%; }
 .chat-sub { flex: none; display: flex; padding-bottom: 8px; }
 .lead-chip { max-width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 4px 9px; font-size: 11px; color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lead-chip.bound { border-color: var(--pine-soft); color: var(--pine); background: var(--pine-soft); }
@@ -455,12 +587,12 @@ onBeforeUnmount(() => {
 .reply-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .reply-chip { text-align: left; border: 1px dashed var(--line-2); background: var(--card); border-radius: 8px; padding: 6px 9px; font-size: 11.5px; color: var(--ink-2); }
 
-.msg-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 2px 0 10px; }
+.msg-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 2px 0 12px; }
 .msg-row { display: flex; }
 .msg-row.out { justify-content: flex-end; }
 .bubble { max-width: 80%; padding: 9px 12px; border-radius: 12px; font-size: 13px; line-height: 1.7; word-break: break-word; }
 .bubble-media { padding: 4px; }
-.msg-text { white-space: pre-wrap; }
+.msg-text { white-space: pre-wrap; margin: 0; }
 .msg-image { max-width: 200px; width: 100%; border-radius: 8px; display: block; }
 .msg-video { max-width: 220px; width: 100%; border-radius: 8px; display: block; }
 .msg-file { display: flex; align-items: center; gap: 6px; padding: 5px 2px; word-break: break-all; }
@@ -469,12 +601,59 @@ onBeforeUnmount(() => {
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
 .auto-mark { font-style: normal; font-size: 9.5px; background: rgba(255,255,255,.22); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
 
-.composer { flex: none; position: relative; display: flex; gap: 6px; align-items: flex-end; padding: 8px 0 10px; border-top: 1px solid var(--line); background: var(--paper); }
-.composer .textarea { flex: 1; min-width: 0; height: 40px; min-height: 40px; max-height: 40px; padding: 7px 10px; line-height: 24px; resize: none; }
-.composer .icon-btn { width: 40px; height: 40px; }
-.composer .send { flex: none; height: 40px; padding: 0 14px; }
-.emoji-panel { position: absolute; bottom: 56px; left: 0; width: min(300px, calc(100vw - 32px)); display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35); z-index: 10; }
+.composer { flex: none; position: relative; display: flex; gap: 6px; align-items: flex-end; padding: 6px 0 8px; border-top: 1px solid var(--line); background: var(--paper); }
+.composer .icon-btn { width: 44px; height: 44px; }
+/* 不受全局 [data-theme] .textarea{min-height:88px!important} 影响：一行 44，多行最高 96 */
+.composer .chat-input {
+  flex: 1;
+  min-width: 0;
+  height: var(--chat-input-h, 44px) !important;
+  min-height: 44px !important;
+  max-height: 96px !important;
+  padding: 10px 12px !important;
+  line-height: 22px !important;
+  resize: none !important;
+  overflow-y: auto;
+}
+.composer .send { flex: none; height: 44px !important; min-height: 44px; padding: 0 14px; }
+/* 表情面板贴 composer 上沿，不按固定输入框高度算，避免遮挡 */
+.emoji-panel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: min(300px, calc(100vw - 32px));
+  max-height: 40vh;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35);
+  z-index: 10;
+}
 .emoji-item { border: none; background: transparent; font-size: 20px; line-height: 32px; border-radius: 6px; }
+
+.state-box { margin: 18px 0; padding: 22px 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--ink-3); }
+.state-box b { font-size: 14px; color: var(--ink); }
+.state-box span { font-size: 12px; line-height: 1.6; }
+.retry-btn { min-height: 44px; margin-top: 4px; }
+.sk-row { align-items: flex-start; }
+.sk-avatar { width: 34px; height: 34px; border-radius: var(--r-sm); background: var(--c-surface-3); flex: none; animation: skPulse 1.2s ease-in-out infinite; }
+.sk-body { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.sk-line { display: block; height: 11px; border-radius: 6px; background: var(--c-surface-3); animation: skPulse 1.2s ease-in-out infinite; }
+.sk-line.w40 { width: 40%; }
+.sk-line.w60 { width: 60%; }
+.sk-line.w70 { width: 70%; }
+.sk-line.w90 { width: 90%; }
+.sk-bubble { align-self: flex-start; width: 66%; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; border-top-left-radius: 4px; }
+.sk-bubble.out { align-self: flex-end; border-top-left-radius: 12px; border-top-right-radius: 4px; }
+@keyframes skPulse { 0%, 100% { opacity: .45; } 50% { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) {
+  .sk-avatar, .sk-line { animation: none; }
+}
 
 .picker-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .5); z-index: 100; display: flex; align-items: flex-end; }
 .picker-card { width: 100%; max-height: 76vh; display: flex; flex-direction: column; background: var(--card); border-radius: 16px 16px 0 0; padding: 16px; }

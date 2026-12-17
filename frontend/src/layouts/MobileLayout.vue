@@ -1,8 +1,8 @@
 <template>
-  <div class="m-shell">
+  <div class="m-shell" :class="{ 'm-fill': route.meta.fill }">
     <!-- 家长「我的」是独立路由页，自带统一头部与 h1 标题，这里不再重复渲染布局标题 -->
     <header v-if="!hideTopBar" class="m-top">
-      <div>
+      <div class="m-top-title">
         <div class="m-brand">启明AI · {{ auth.user?.orgName || '校区' }}</div>
         <!-- 顶栏标题是每个移动页的主标题，用 h1 让读屏能定位页面层级 -->
         <h1 class="m-title">{{ route.meta.title }}</h1>
@@ -16,15 +16,19 @@
       </div>
     </header>
 
-    <router-view />
+    <!-- 常规页面由文档流滚动；fill 页面（企微）由外层 flex 分配高度，
+         顶栏、内容区、底栏都在同一列里，不再用「视口减固定像素」算高 -->
+    <div class="m-body">
+      <router-view />
+    </div>
 
     <nav class="m-tabs" :style="{ gridTemplateColumns: 'repeat(' + tabs.length + ', 1fr)' }">
       <router-link v-for="tab in tabs" :key="tab.path" :to="tab.path" class="m-tab" :class="{ on: isActive(tab) }"
-                   :aria-label="tab.label + (badgeCount(tab) > 0 ? '，' + badgeCount(tab) + ' 条待处理' : '')">
+                   :aria-label="tab.label + badgeAria(tab)">
         <Icon :name="tab.icon" :size="19" />
         <span>{{ tab.label }}</span>
-        <i v-if="badgeCount(tab) > 0" class="tab-badge" :class="{ amber: badgeTone(tab) }" aria-hidden="true">
-          {{ badgeCount(tab) > 99 ? '99+' : badgeCount(tab) }}
+        <i v-if="badgeCount(tab) > 0" class="tab-badge" :class="{ amber: badgeTone(tab), dot: tab.dot }" aria-hidden="true">
+          {{ tab.dot ? '' : (badgeCount(tab) > 99 ? '99+' : badgeCount(tab)) }}
         </i>
       </router-link>
     </nav>
@@ -133,6 +137,16 @@ const badgeCount = (tab) => {
 
 const badgeTone = (tab) => ['checkinPending', 'bossTodo', 'noticesToday', 'todos'].includes(tab.badgeKey)
 
+// 角标读屏文案按口径区分：企微未读、站内信未读、普通待办不能都读成「待处理」
+const badgeAria = (tab) => {
+  const count = badgeCount(tab)
+  if (!count) return ''
+  if (tab.dot) return '，有未读消息'
+  if (tab.badgeKey === 'wecomUnread') return `，${count} 条未读企微消息`
+  if (tab.badgeKey === 'messagesUnread') return `，${count} 条未读消息`
+  return `，${count} 条待处理`
+}
+
 // 四个「中心」收成两个一级入口：待办（含审批）与消息。其余功能收进「我的」，不丢入口。
 // 销售每天要回家长企微，保留一级入口「企微」；底栏仍控制在 5 个，消息并入「我的」，
 // 未读数挂在「我的」tab 与页内「消息」行上。
@@ -170,8 +184,9 @@ const roleTabs = {
     { path: '/m/leads', label: '线索', icon: 'leads', badgeKey: 'leadsPending' },
     { path: '/m/wecom', label: '企微', icon: 'chat', badgeKey: 'wecomUnread' },
     { path: '/m/todos', label: '待办', icon: 'check', badgeKey: 'todos' },
-    // 消息不再单列一级 tab：未读数挂到「我的」，页内仍有「消息」入口与同一份红点
-    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'messagesUnread' }
+    // 消息不再单列一级 tab：未读数挂到「我的」，页内仍有「消息」入口与同一份红点。
+    // 底栏只显示小圆点，避免与页内「线索 / 企微 / 消息」多个数字并排时被误读成同一口径
+    { path: '/m/more', label: '我的', icon: 'user', badgeKey: 'messagesUnread', dot: true }
   ],
   PARENT: [
     { path: '/m/child', label: '孩子', icon: 'home' },
@@ -186,9 +201,21 @@ const roleTabs = {
 const tabs = computed(() => roleTabs[auth.user?.role] || roleTabs.TEACHER)
 
 // 底部 tab 一律精确匹配当前路径：/m/child/me 下只有「我的」高亮，「孩子」不再跟着亮
-// 二级页（上课提醒等）归属父级 tab，进入后父级仍高亮，避免出现「没有任何 tab 选中」的死胡同
-const SUB_PAGE_PARENT = { '/m/notices': '/m/more', '/m/leaves': '/m/todos', '/m/renewal': '/m/todos' }
-const isActive = (tab) => !!tab.path && (route.path === tab.path || SUB_PAGE_PARENT[route.path] === tab.path)
+// 二级页（上课提醒 / 站内信等）归属父级 tab，进入后父级仍高亮，避免出现「没有任何 tab 选中」的死胡同。
+// 销售没有「消息」一级 tab，/m/messages 归「我的」；其他角色的消息仍是 tab，由精确匹配高亮。
+const SUB_PAGE_PARENT = {
+  '/m/notices': '/m/more',
+  '/m/leaves': '/m/todos',
+  '/m/renewal': '/m/todos',
+  '/m/messages': '/m/more'
+}
+const isActive = (tab) => {
+  if (!tab.path) return false
+  if (route.path === tab.path) return true
+  if (SUB_PAGE_PARENT[route.path] !== tab.path) return false
+  // 当前角色本身有同路径一级 tab 时，不能再让「我的」跟着亮
+  return !tabs.value.some((item) => item.path === route.path)
+}
 
 const roleName = (role) => ({
   BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长', PLATFORM_ADMIN: '平台管理员'
@@ -276,18 +303,23 @@ const refreshBadges = async () => {
   }
 }
 
+// 子页（企微已读、消息已读等）改完未读后派发事件，底栏立即刷新，不必等切 tab
+const onBadgesRefresh = () => refreshBadges()
+
 onMounted(() => {
   // 移动布局标记挂在 body 上：Toast 走 Teleport 到 body，只有这样才能在桌面宽度打开 /m 页面时
   // 也把提示放到顶部，不压住底部 tabbar 与吸底操作条（媒体查询只按宽度判断会漏掉这种情况）
   document.body.classList.add('m-layout')
   window.addEventListener('qm-notify', onGlobalNotify)
   window.addEventListener('qm-announce', onAnnounce)
+  window.addEventListener('qm-badges-refresh', onBadgesRefresh)
   refreshBadges()
 })
 onBeforeUnmount(() => {
   document.body.classList.remove('m-layout')
   window.removeEventListener('qm-notify', onGlobalNotify)
   window.removeEventListener('qm-announce', onAnnounce)
+  window.removeEventListener('qm-badges-refresh', onBadgesRefresh)
   clearTimeout(liveTimer)
 })
 watch(() => route.path, () => {
@@ -298,10 +330,20 @@ watch(() => route.path, () => {
 
 <style scoped>
 .m-shell { min-height: 100vh; max-width: 560px; margin: 0 auto; background: var(--paper); position: relative; }
+/* 企微这类整屏应用页：顶栏、内容、底栏都参与同一列 flex，
+   高度只用 dvh，机构名变长时顶栏自然变高，内容区自动让位，不再减固定像素 */
+.m-fill { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+.m-fill .m-top { flex: none; }
+.m-fill .m-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-fill .m-tabs { position: static; left: auto; bottom: auto; transform: none; width: 100%; flex: none; }
+.m-body { min-width: 0; }
 .m-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px 4px; position: sticky; top: 0; z-index: 20; background: linear-gradient(180deg, var(--paper) 72%, rgba(245,242,233,0)); }
-.m-brand { font-size: 10.5px; color: var(--ink-3); letter-spacing: .5px; }
+/* 左侧标题区可收缩：长机构名只做单行省略，不把顶栏撑高，也不挤出头像 */
+.m-top-title { min-width: 0; flex: 1 1 auto; }
+.m-top > .row { flex: 0 0 auto; }
+.m-brand { font-size: 10.5px; color: var(--ink-3); letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 顶栏标题改成 h1 后保持原有版面：字重、外边距与原来的 div 一致 */
-.m-title { font-family: var(--kai); font-size: 21px; font-weight: 400; color: var(--pine-deep); letter-spacing: 1px; margin: 2px 0 0; }
+.m-title { font-family: var(--kai); font-size: 21px; font-weight: 400; color: var(--pine-deep); letter-spacing: 1px; margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 头像同时是切换账号入口，触控目标按 44×44 兜底；视觉仍是圆角方块，不改变顶栏高度 */
 .avatar.account-btn { border: none; font-size: 13px; font-weight: 600; cursor: pointer; width: 44px; height: 44px; border-radius: 12px; }
 .account-btn { border: none; font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -310,6 +352,8 @@ watch(() => route.path, () => {
 .m-tab.on { color: var(--cinnabar); }
 .tab-badge { position: absolute; top: 0; right: 50%; transform: translateX(16px); background: var(--cinnabar); color: #fff; font-size: 9px; font-style: normal; line-height: 14px; min-width: 14px; text-align: center; border-radius: 999px; padding: 0 3px; box-shadow: 0 0 0 2px rgba(255,253,247,.96); }
 .tab-badge.amber { background: var(--amber, #B7791F); }
+/* 消息类角标只用小圆点：数字留给页内「消息」行，避免和企微/线索数字并排误读 */
+.tab-badge.dot { top: 5px; width: 8px; height: 8px; min-width: 8px; line-height: 0; padding: 0; transform: translateX(13px); }
 .acc-line { margin-top: 10px; }
 .acc-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .acc-item { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; color: var(--pine-deep); }
