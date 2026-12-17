@@ -1,5 +1,49 @@
 <template>
-  <div class="page">
+  <div class="page wecom-page" :class="{ 'single-module': isSales }" :style="{ '--pc-top-h': topH + 'px' }">
+    <!-- 手机浏览器直接打开 /pc/wecom 时的独立顶栏：全局只保留一个返回入口，
+         列表态返回工作台，会话态返回列表；会话操作收进「更多」 -->
+    <div class="phone-bar">
+      <button class="phone-back" type="button"
+              :aria-label="mobileChat && active ? '返回会话列表' : '返回工作台'"
+              :title="mobileChat && active ? '返回会话列表' : '返回工作台'" @click="onPhoneBack">
+        <Icon name="arrow" :size="19" />
+      </button>
+      <template v-if="mobileChat && active">
+        <div class="avatar sm" :style="{ background: 'var(--pine)' }">{{ initial(active) }}</div>
+        <div class="phone-user">
+          <b>{{ active.nickname }}</b>
+          <span>{{ kfLabel(active) }} · {{ linkSummary(active) }}</span>
+        </div>
+      </template>
+      <b v-else class="phone-title">企微会话</b>
+      <span class="spacer"></span>
+      <button v-if="mobileChat && active" class="phone-icon" type="button"
+              :aria-expanded="String(phoneMoreOpen)" aria-label="更多会话操作" title="更多会话操作"
+              @click="phoneMoreOpen = !phoneMoreOpen">⋯</button>
+      <button v-else class="phone-icon" type="button" aria-label="刷新会话" title="刷新会话" @click="refreshForPhone">
+        <Icon name="renew" :size="18" />
+      </button>
+    </div>
+    <div v-if="mobileChat && active && phoneMoreOpen" class="phone-more">
+      <button type="button" :disabled="analyzing" @click="phoneAction(analyze)">
+        <Icon name="spark" :size="16" /> {{ analyzing ? '分析中…' : 'AI 分析' }}
+      </button>
+      <button type="button" @click="phoneAction(openMinutes)">
+        <Icon name="feedback" :size="16" /> AI 纪要
+      </button>
+      <button type="button" @click="phoneAction(() => loadMessages(active))">
+        <Icon name="renew" :size="16" /> 刷新消息
+      </button>
+      <button type="button" @click="phoneAction(() => active.leadId ? goLead(active.leadId) : openLeadPicker(active))">
+        <Icon name="leads" :size="16" /> {{ active.leadId ? '查看线索' : '关联线索' }}
+      </button>
+      <button type="button" @click="phoneAction(() => active.studentId ? openReminder() : openStudentPicker(active))">
+        <Icon name="students" :size="16" /> {{ active.studentId ? '推送提醒' : '关联学员' }}
+      </button>
+      <button v-if="active.studentId" type="button" @click="phoneAction(unbindStudent)">
+        <Icon name="close" :size="16" /> 解绑学员
+      </button>
+    </div>
     <div class="page-head">
       <div>
         <div class="page-title">企微会话</div>
@@ -28,7 +72,7 @@
       </div>
     </div>
 
-    <ModuleTabs :items="moduleTabs" label="企微模块" />
+    <ModuleTabs v-if="!isSales" :items="moduleTabs" label="企微模块" />
 
     <div v-if="!config.configured && !isSales" class="card setup">
       <div class="setup-head">
@@ -65,43 +109,61 @@
             {{ kf.name }}
           </button>
         </div>
+        <div v-if="listError && conversations.length" class="list-error-bar" role="alert">
+          <span>会话刷新失败：{{ listError }}</span>
+          <button class="btn btn-sm btn-ghost" @click="loadConversations()">重试</button>
+        </div>
         <div class="conv-list">
-          <button v-for="c in filteredConversations" :key="c.externalUserId + '|' + c.openKfId" class="conv-item"
-                  :class="{ on: isActive(c) }" @click="openConversation(c)">
-            <div class="avatar" :style="{ background: 'var(--pine)' }">{{ (c.nickname || '微').slice(0, 1) }}</div>
-            <div class="conv-meta">
-              <b>{{ c.nickname }}</b>
-              <span>{{ c.lastMessage || '暂无消息' }}</span>
-              <div class="row" style="gap: 4px; margin-top: 3px; flex-wrap: wrap">
-                <em class="kf-tag">{{ c.kfName }}</em>
-                <em class="kf-tag" :class="c.leadId ? 'lead-tag' : 'lead-tag off'">
-                  {{ c.leadId ? '线索 · ' + c.leadName : '未关联线索' }}
-                </em>
-                <em class="kf-tag" :class="c.studentId ? 'student-tag' : 'student-tag off'">
-                  {{ c.studentId ? '学员 · ' + c.studentName : '未关联学员' }}
-                </em>
+          <template v-if="listLoading && !conversations.length">
+            <div v-for="n in 4" :key="'sk' + n" class="conv-item conv-sk">
+              <span class="sk-avatar"></span>
+              <div class="conv-meta">
+                <span class="sk-line w60"></span>
+                <span class="sk-line w90"></span>
+                <span class="sk-line w40"></span>
               </div>
             </div>
-            <div class="conv-side">
-              <span class="small muted">{{ shortTime(c.lastMessageTime) }}</span>
-              <span v-if="c.unread" class="unread">{{ c.unread > 99 ? '99+' : c.unread }}</span>
-            </div>
-          </button>
-          <div v-if="!filteredConversations.length" class="empty">
-            <b>还没有家长会话</b>家长给任一个客服发消息后会自动出现，或点右上角「同步全部客服」
+          </template>
+          <div v-else-if="listError && !conversations.length" class="conv-state" role="alert">
+            <b>会话加载失败</b>
+            <span>{{ listError }}</span>
+            <button class="btn btn-sm" @click="loadConversations()">重试</button>
           </div>
+          <template v-else>
+            <button v-for="c in filteredConversations" :key="c.externalUserId + '|' + c.openKfId" class="conv-item"
+                    :class="{ on: isActive(c) }" @click="openConversation(c)">
+              <div class="avatar" :style="{ background: 'var(--pine)' }">{{ initial(c) }}</div>
+              <div class="conv-meta">
+                <b>{{ c.nickname }}</b>
+                <span>{{ c.lastMessage || '暂无消息' }}</span>
+                <div class="row conv-tags">
+                  <em class="kf-tag conv-kf">{{ kfLabel(c) }}</em>
+                  <!-- 线索/学员都未关联时只留一个「未关联」，避免两个同样的状态并排误导 -->
+                  <em v-if="c.leadId" class="kf-tag lead-tag">线索 · {{ c.leadName }}</em>
+                  <em v-if="c.studentId" class="kf-tag student-tag">学员 · {{ c.studentName }}</em>
+                  <em v-if="!c.leadId && !c.studentId" class="kf-tag off">未关联</em>
+                </div>
+              </div>
+              <div class="conv-side">
+                <span class="small muted">{{ shortTime(c.lastMessageTime) }}</span>
+                <span v-if="c.unread" class="unread">{{ c.unread > 99 ? '99+' : c.unread }}</span>
+              </div>
+            </button>
+            <div v-if="!filteredConversations.length" class="empty">
+              <b>还没有家长会话</b>家长给任一个客服发消息后会自动出现，或点右上角「同步全部客服」
+            </div>
+          </template>
         </div>
       </aside>
 
       <section class="chat-panel">
         <template v-if="active">
           <div class="chat-head">
-            <button class="btn btn-sm btn-ghost chat-back" aria-label="返回会话列表" @click="mobileChat = false">← 列表</button>
-            <div class="avatar sm" :style="{ background: 'var(--pine)' }">{{ (active.nickname || '微').slice(0, 1) }}</div>
+            <button class="btn btn-sm btn-ghost chat-back" aria-label="返回会话列表" @click="backToList">← 列表</button>
+            <div class="avatar sm" :style="{ background: 'var(--pine)' }">{{ initial(active) }}</div>
             <div class="chat-user">
               <b class="small">{{ active.nickname }}</b>
               <div class="row" style="gap: 6px; flex-wrap: wrap">
-                <span class="small muted mono">{{ active.externalUserId }}</span>
                 <button class="lead-link" :class="{ bound: active.leadId }"
                         @click="active.leadId ? goLead(active.leadId) : openLeadPicker(active)">
                   {{ active.leadId ? '线索：' + active.leadName + ' →' : '未关联线索 · 点击关联' }}
@@ -116,7 +178,7 @@
               </div>
             </div>
             <span class="spacer"></span>
-            <span class="tag tag-plain chat-kf">{{ active.kfName }}</span>
+            <span class="tag tag-plain chat-kf">{{ kfLabel(active) }}</span>
             <button class="btn btn-sm" :disabled="analyzing" @click="analyze">
               <Icon name="spark" :size="13" /> {{ analyzing ? '分析中…' : 'AI 分析' }}
             </button>
@@ -127,19 +189,24 @@
             <button class="btn btn-sm btn-ghost" @click="loadMessages(active)">刷新</button>
           </div>
 
-          <div class="memory-card" :class="{ empty: !active.aiSummary }">
-            <div class="row" style="flex-wrap: wrap">
+          <div class="memory-card" :class="{ empty: !active.aiSummary, collapsed: !memoryOpen }">
+            <div class="row memory-head">
               <span class="ai-label">AI 客户记忆</span>
               <span v-if="active.aiStage" class="tag tag-jade">{{ active.aiStage }}</span>
               <span v-for="tag in tagList" :key="tag" class="tag tag-plain">{{ tag }}</span>
               <span class="spacer"></span>
+              <button class="btn btn-sm btn-ghost memory-toggle" @click="memoryOpen = !memoryOpen">
+                {{ memoryOpen ? '收起' : '展开' }}
+              </button>
               <button class="btn btn-sm btn-ghost" :disabled="memoryLoading" @click="refreshMemory">
                 {{ memoryLoading ? '整理中…' : (active.aiSummary ? '刷新记忆' : '生成记忆') }}
               </button>
             </div>
-            <p v-if="active.aiSummary" class="small">{{ active.aiSummary }}</p>
-            <span v-else class="small muted">把这段对话沉淀成阶段、标签与下一步动作，AI 接待时会自动参考。</span>
-            <div v-if="active.aiNextAction" class="small muted">建议下一步：{{ active.aiNextAction }}</div>
+            <template v-if="memoryOpen">
+              <p v-if="active.aiSummary" class="small">{{ active.aiSummary }}</p>
+              <span v-else class="small muted">把这段对话沉淀成阶段、标签与下一步动作，AI 接待时会自动参考。</span>
+              <div v-if="active.aiNextAction" class="small muted">建议下一步：{{ active.aiNextAction }}</div>
+            </template>
           </div>
 
           <div v-if="analysis" class="analysis">
@@ -148,7 +215,7 @@
               <span class="tag tag-amber">意向 {{ analysis.intentLevel }}</span>
               <span v-for="o in analysis.objections || []" :key="o" class="tag tag-plain">{{ o }}</span>
               <span class="spacer"></span>
-              <button class="btn btn-sm btn-ghost" @click="analysis = null">收起</button>
+              <button class="btn btn-sm btn-ghost analysis-collapse" @click="analysis = null">收起</button>
             </div>
             <p class="small">{{ analysis.summary }}</p>
             <div class="row" style="margin-top: 8px">
@@ -158,30 +225,47 @@
             </div>
           </div>
 
-          <div ref="scrollBox" class="messages">
-            <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.direction === 'OUT' ? 'out' : 'in'">
-              <div class="bubble" :class="[m.direction === 'OUT' ? 'bubble-out' : 'bubble-in',
-                                            m.mediaPath && m.msgType !== 'voice' ? 'bubble-media' : '']">
-                <img v-if="m.msgType === 'image' && m.mediaPath" class="msg-image"
-                     :src="api.fileUrl(m.mediaPath)" alt="图片消息" @click="previewImage(m.mediaPath)" />
-                <video v-else-if="m.msgType === 'video' && m.mediaPath" class="msg-video"
-                       :src="api.fileUrl(m.mediaPath)" controls></video>
-                <VoicePlayer v-else-if="m.msgType === 'voice'"
-                             :src="voiceSrc(m)" :name="voiceName(m)" />
-                <a v-else-if="m.msgType === 'file' && m.mediaPath" class="msg-file"
-                   :href="api.fileUrl(m.mediaPath)" :download="m.fileName || ''">
-                  <Icon name="file" :size="16" />
-                  <span>{{ m.fileName || '文件' }}</span>
-                </a>
-                <p v-else class="msg-text" v-html="chatHtml(m.content)"></p>
-                <span class="msg-time">
-                  <em v-if="m.autoReply" class="auto-mark">AI 自动</em>
-                  <em v-else-if="m.openKfId && m.openKfId !== active.openKfId" class="auto-mark">{{ kfNameOf(m.openKfId) }}</em>
-                  {{ shortTime(m.sendTime) }}
-                </span>
+          <div v-if="messagesError && messages.length" class="list-error-bar msg-error-bar" role="alert">
+            <span>消息刷新失败：{{ messagesError }}</span>
+            <button class="btn btn-sm" @click="loadMessages(active)">重试</button>
+          </div>
+          <div ref="scrollBox" class="messages" aria-live="polite">
+            <template v-if="messagesLoading">
+              <div v-for="n in 3" :key="'msk' + n" class="sk-bubble" :class="{ out: n === 2 }">
+                <span class="sk-line w70"></span>
+                <span class="sk-line w40"></span>
               </div>
+            </template>
+            <div v-else-if="messagesError && !messages.length" class="msg-state" role="alert">
+              <b>消息加载失败</b>
+              <span>{{ messagesError }}</span>
+              <button class="btn btn-sm" @click="loadMessages(active, { loading: true })">重试</button>
             </div>
-            <div v-if="!messages.length" class="empty"><b>还没有消息</b>对方发来消息后可在下方直接回复</div>
+            <template v-else>
+              <div v-for="m in messages" :key="m.id" class="msg-row" :class="m.direction === 'OUT' ? 'out' : 'in'">
+                <div class="bubble" :class="[m.direction === 'OUT' ? 'bubble-out' : 'bubble-in',
+                                              m.mediaPath && m.msgType !== 'voice' ? 'bubble-media' : '']">
+                  <img v-if="m.msgType === 'image' && m.mediaPath" class="msg-image"
+                       :src="api.fileUrl(m.mediaPath)" alt="图片消息" @click="previewImage(m.mediaPath)" />
+                  <video v-else-if="m.msgType === 'video' && m.mediaPath" class="msg-video"
+                         :src="api.fileUrl(m.mediaPath)" controls></video>
+                  <VoicePlayer v-else-if="m.msgType === 'voice'"
+                               :src="voiceSrc(m)" :name="voiceName(m)" />
+                  <a v-else-if="m.msgType === 'file' && m.mediaPath" class="msg-file"
+                     :href="api.fileUrl(m.mediaPath)" :download="m.fileName || ''">
+                    <Icon name="file" :size="16" />
+                    <span>{{ m.fileName || '文件' }}</span>
+                  </a>
+                  <p v-else class="msg-text" v-html="chatHtml(m.content)"></p>
+                  <span class="msg-time">
+                    <em v-if="m.autoReply" class="auto-mark">AI 自动</em>
+                    <em v-else-if="m.openKfId && m.openKfId !== active.openKfId" class="auto-mark">{{ kfNameOf(m.openKfId) }}</em>
+                    {{ shortTime(m.sendTime) }}
+                  </span>
+                </div>
+              </div>
+              <div v-if="!messages.length" class="empty"><b>还没有消息</b>对方发来消息后可在下方直接回复</div>
+            </template>
           </div>
 
           <div class="composer">
@@ -192,8 +276,9 @@
             <input ref="fileInput" type="file" hidden
                    accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
                    @change="sendFile" />
-            <textarea v-model="draft" class="textarea" rows="2"
-                      placeholder="输入回复，Enter 发送，Shift + Enter 换行" @keydown.enter.exact.prevent="send"></textarea>
+            <textarea ref="composerInput" v-model="draft" class="textarea chat-input" rows="2"
+                      :placeholder="isPhone ? '回复…' : '输入回复，Enter 发送，Shift + Enter 换行'"
+                      @input="autoGrow" @keydown.enter.exact.prevent="send"></textarea>
             <button class="btn btn-primary" :disabled="!draft.trim() || sending" @click="send">
               <Icon name="send" :size="14" /> {{ sending ? '发送中…' : '发送' }}
             </button>
@@ -506,9 +591,93 @@ const conversations = ref([])
 const messages = ref([])
 const active = ref(null)
 const mobileChat = ref(false)
+const listLoading = ref(false)
+const listError = ref('')
+const messagesLoading = ref(false)
+const messagesError = ref('')
+const phoneMoreOpen = ref(false)
+const isPhone = ref(false)
+const composerInput = ref(null)
+const topH = ref(70)
+let phoneQuery = null
+let lastConversation = null
+
+// 桌面布局的高度交给 flex：先量出 PC 顶栏真实高度，页面只占「视口 - 顶栏」剩余空间
+const syncTopH = () => {
+  const top = document.querySelector('.main > .top')
+  if (top) topH.value = Math.ceil(top.getBoundingClientRect().height)
+}
+
+const kfLabel = (conversation) => {
+  const name = String(conversation?.kfName || '').trim()
+  const internal = !name || /^(kf|wm)[_-]/i.test(name) || /(^|[_-])demo([_-]|$)/i.test(name)
+  return internal ? '客服会话' : name
+}
+
+// 群名常以「【…】」开头，头像取第一个有效字符，避免显示成「【」
+const initial = (conversation) => {
+  const name = String(conversation?.nickname || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim()
+  return (name || '微').slice(0, 1)
+}
+
+const linkSummary = (conversation) => {
+  if (conversation?.leadId && conversation?.studentId) return `线索 ${conversation.leadName} · 学员 ${conversation.studentName}`
+  if (conversation?.leadId) return `线索 ${conversation.leadName}`
+  if (conversation?.studentId) return `学员 ${conversation.studentName}`
+  return '未关联'
+}
+
+const phoneAction = (fn) => {
+  phoneMoreOpen.value = false
+  if (typeof fn === 'function') fn()
+}
+
+// 手机端只有一条返回：会话态回列表，列表态回工作台
+const onPhoneBack = () => {
+  if (mobileChat.value && active.value) {
+    backToList()
+    return
+  }
+  router.push('/pc/dashboard')
+}
+
+const closeChatLayer = () => {
+  mobileChat.value = false
+  phoneMoreOpen.value = false
+}
+
+const backToList = () => {
+  // 手机端会话层压了历史，返回键与页面返回保持一致；兜底再直接关层
+  if (isPhone.value && window.history.state?.wecomChat) {
+    window.history.back()
+    setTimeout(() => {
+      if (mobileChat.value) closeChatLayer()
+    }, 250)
+    return
+  }
+  closeChatLayer()
+}
+
+const onPopState = () => {
+  if (!isPhone.value) return
+  // 前进回到会话历史时恢复会话层；后退回列表时关闭会话层
+  if (window.history.state?.wecomChat) {
+    if (!mobileChat.value && lastConversation) {
+      active.value = lastConversation
+      mobileChat.value = true
+      loadMessages(lastConversation, { loading: true })
+    }
+    return
+  }
+  if (mobileChat.value) closeChatLayer()
+}
+
+// 手机端顶栏的刷新按钮：会话中刷新消息，列表页刷新会话，和当前所处层级保持一致
+const refreshForPhone = () => (mobileChat.value && active.value ? loadMessages(active.value) : loadConversations())
 const analysis = ref(null)
 const analyzing = ref(false)
 const memoryLoading = ref(false)
+const memoryOpen = ref(false)
 const tagList = computed(() => String(active.value?.aiTags || '').split(/[,，]/).map((t) => t.trim()).filter(Boolean))
 const minutesOpen = ref(false)
 const minutesLoading = ref(false)
@@ -595,11 +764,20 @@ const toggleAutoReply = async () => {
   }
 }
 
-const loadConversations = async () => {
+const loadConversations = async (silent = false) => {
+  if (!silent) {
+    listLoading.value = true
+    listError.value = ''
+  }
   try {
     conversations.value = await api.wecomConversations()
   } catch (e) {
-    notify(e.message)
+    if (!silent) {
+      listError.value = e.message || '网络异常，请稍后重试'
+      if (conversations.value.length) notify(listError.value)
+    }
+  } finally {
+    if (!silent) listLoading.value = false
   }
 }
 
@@ -753,10 +931,19 @@ const unbindStudent = async () => {
 }
 
 const openConversation = async (conversation) => {
+  lastConversation = conversation
   active.value = conversation
   mobileChat.value = true
   analysis.value = null
-  await loadMessages(conversation)
+  phoneMoreOpen.value = false
+  memoryOpen.value = false
+  messages.value = []
+  messagesError.value = ''
+  // 手机端把会话层压入历史：安卓返回 / 浏览器返回先回列表
+  if (isPhone.value && !window.history.state?.wecomChat) {
+    window.history.pushState({ ...(window.history.state || {}), wecomChat: true }, '')
+  }
+  await loadMessages(conversation, { loading: true })
   if (conversation.unread) {
     try {
       await api.readWecom(conversation.externalUserId, conversation.openKfId)
@@ -765,14 +952,33 @@ const openConversation = async (conversation) => {
   }
 }
 
-const loadMessages = async (conversation) => {
+const loadMessages = async (conversation, { loading = false } = {}) => {
+  if (!conversation) return
+  const initial = loading || !messages.value.length
+  if (initial) messagesLoading.value = true
+  // 已有消息时刷新失败保留旧消息，只在顶部显示错误条
+  messagesError.value = ''
   try {
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
     await nextTick()
     if (scrollBox.value) scrollBox.value.scrollTop = scrollBox.value.scrollHeight
   } catch (e) {
-    notify(e.message)
+    messagesError.value = e.message || '网络异常，请稍后重试'
+  } finally {
+    if (initial) messagesLoading.value = false
   }
+}
+
+// 手机端输入框默认一行 44，最多 96；用 CSS 变量避开全局 textarea 的 88px !important
+const autoGrow = (event) => {
+  const el = event.target
+  el.style.setProperty('--chat-input-h', '44px')
+  const next = Math.min(Math.max(el.scrollHeight, 44), 96)
+  el.style.setProperty('--chat-input-h', `${next}px`)
+}
+
+const resetComposer = () => {
+  if (composerInput.value) composerInput.value.style.setProperty('--chat-input-h', '44px')
 }
 
 const sync = async () => {
@@ -949,6 +1155,7 @@ const send = async () => {
     })
     messages.value.push(message)
     draft.value = ''
+    resetComposer()
     await scrollBottom()
   } catch (e) {
     notify(e.message)
@@ -1058,6 +1265,14 @@ const shortTime = (value) => {
 }
 
 onMounted(async () => {
+  // 手机断点用 matchMedia 跟踪：旋转/分屏时会跟随变化，返回键只在手机布局接管历史
+  phoneQuery = window.matchMedia('(max-width: 560px)')
+  isPhone.value = phoneQuery.matches
+  phoneQuery.addEventListener('change', onPhoneQueryChange)
+  window.addEventListener('popstate', onPopState)
+  window.addEventListener('resize', syncTopH)
+  syncTopH()
+
   if (isSales.value) {
     try {
       kfList.value = await api.wecomKfAccounts()
@@ -1072,14 +1287,22 @@ onMounted(async () => {
   timer = setInterval(async () => {
     if (!config.value.configured && !isSales.value) return
     try {
-      await loadConversations()
+      await loadConversations(true)
       if (active.value) await loadMessages(active.value)
     } catch (e) { /* 静默 */ }
   }, 20000)
 })
 
+const onPhoneQueryChange = (event) => {
+  isPhone.value = event.matches
+  if (!event.matches) closeChatLayer()
+}
+
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  window.removeEventListener('popstate', onPopState)
+  window.removeEventListener('resize', syncTopH)
+  if (phoneQuery) phoneQuery.removeEventListener('change', onPhoneQueryChange)
 })
 </script>
 
@@ -1102,6 +1325,7 @@ onBeforeUnmount(() => {
 .conv-meta { flex: 1; min-width: 0; }
 .conv-meta b { display: block; font-size: 13px; }
 .conv-meta span { display: block; font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conv-tags { gap: 4px; margin-top: 3px; flex-wrap: wrap; }
 .conv-side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 .kf-filter { display: flex; gap: 5px; padding: 6px 8px 8px; overflow-x: auto; border-bottom: 1px solid var(--line); }
 .kf-chip { border: 1px solid var(--line-2); background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
@@ -1115,6 +1339,29 @@ onBeforeUnmount(() => {
 /* 学员家长标签与入口，用蓝色系与线索的绿色区分 */
 .student-tag { color: #1D6FA8; background: #E5F0FA; }
 .student-tag.off { color: var(--ink-3); background: #F1EFE7; }
+.kf-tag.off { color: var(--ink-3); background: #F1EFE7; }
+.list-error-bar { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); font-size: 11.5px; }
+.list-error-bar span { flex: 1; min-width: 0; }
+.list-error-bar .btn { min-height: 44px; }
+.msg-error-bar { margin: 8px 12px 0; border: 1px solid var(--c-danger); border-radius: var(--r-sm); flex: none; }
+.analysis-collapse { min-height: 44px; min-width: 44px; }
+.conv-state, .msg-state { margin: 18px 12px; padding: 22px 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--ink-3); background: var(--card); }
+.conv-state b, .msg-state b { font-size: 13px; color: var(--ink); }
+.conv-state span, .msg-state span { font-size: 11.5px; line-height: 1.6; }
+.conv-state .btn, .msg-state .btn { min-height: 40px; margin-top: 2px; }
+.conv-sk { pointer-events: none; align-items: flex-start; }
+.sk-avatar { width: 34px; height: 34px; flex: none; border-radius: var(--r-sm); background: var(--c-surface-3); animation: skPulse 1.2s ease-in-out infinite; }
+.sk-line { display: block; height: 10px; border-radius: 6px; background: var(--c-surface-3); animation: skPulse 1.2s ease-in-out infinite; margin-bottom: 6px; }
+.sk-line.w40 { width: 40%; }
+.sk-line.w60 { width: 60%; }
+.sk-line.w70 { width: 70%; }
+.sk-line.w90 { width: 90%; }
+.sk-bubble { align-self: flex-start; width: 62%; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; border-top-left-radius: 4px; }
+.sk-bubble.out { align-self: flex-end; border-top-left-radius: 12px; border-top-right-radius: 4px; }
+@keyframes skPulse { 0%, 100% { opacity: .45; } 50% { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) {
+  .sk-avatar, .sk-line { animation: none; }
+}
 .student-link { border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 1px 7px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
 .student-link:hover { border-color: #1D6FA8; color: #1D6FA8; }
 .student-link.bound { border-color: #CFE0EA; color: #1D6FA8; background: #E5F0FA; }
@@ -1133,6 +1380,11 @@ onBeforeUnmount(() => {
 .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #FBF8EF; }
 .analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }
 .memory-card { border-bottom: 1px solid var(--line); background: linear-gradient(135deg, #EDF5F0, #FBF8ED); padding: 9px 14px; display: flex; flex-direction: column; gap: 4px; }
+.memory-head { flex-wrap: nowrap; }
+/* 折叠态固定 45px（一行按钮高度）：全局 .empty 的 48px 上下留白带 !important，这里覆盖掉，
+   否则无记忆的会话折叠后仍会被撑到 97px */
+.memory-card.collapsed { height: 45px; max-height: 45px; min-height: 0; padding: 0 14px !important; overflow: hidden; align-items: center; }
+.memory-card.collapsed .tag-plain { display: none; }
 .memory-card.empty { opacity: .9; }
 .memory-card p { margin: 0; color: var(--ink-2); line-height: 1.65; }
 .reply-chip { text-align: left; border: 1px dashed var(--line-2); background: #fff; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; color: var(--ink-2); max-width: 100%; }
@@ -1148,16 +1400,27 @@ onBeforeUnmount(() => {
 .attach-btn { height: 40px; width: 42px; padding: 0; flex: none; }
 .image-mask { position: fixed; inset: 0; background: rgba(10, 16, 12, .78); z-index: 100; display: grid; place-items: center; padding: 24px; }
 .image-preview { max-width: 92vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, .4); }
-.emoji-panel { position: absolute; bottom: 62px; left: 52px; width: 268px; display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35); z-index: 10; }
+.emoji-panel { position: absolute; bottom: calc(100% + 6px); left: 8px; width: min(268px, calc(100vw - 32px)); max-height: 40vh; overflow-y: auto; display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35); z-index: 10; }
 .emoji-item { border: none; background: transparent; font-size: 19px; line-height: 30px; border-radius: 6px; }
 .emoji-item:hover { background: var(--paper); }
 .bubble-in { background: #fff; border: 1px solid var(--line); border-top-left-radius: 4px; }
 .bubble-out { background: var(--pine); color: var(--on-dark); border-top-right-radius: 4px; }
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
 .composer { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); align-items: flex-end; position: relative; }
-.composer .textarea { min-height: 46px; }
-.composer .btn { height: 40px; }
+/* 三处消息输入框统一：默认 44，多行最高 96；用更高权重覆盖全局 textarea 的 88px !important */
+.composer .chat-input {
+  height: var(--chat-input-h, 44px) !important;
+  min-height: 44px !important;
+  max-height: 96px !important;
+  padding: 10px 12px !important;
+  line-height: 22px !important;
+  resize: none !important;
+  overflow-y: auto;
+}
+.composer .btn { height: 44px; min-height: 44px; }
 .chat-back { display: none; }
+/* 手机端独立顶栏默认不占位，只在窄屏断点显形 */
+.phone-bar { display: none; }
 .minutes-summary { margin: 0; line-height: 1.75; }
 .minute-list { margin: 6px 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--ink-2); line-height: 1.65; }
 @media (max-width: 960px) {
@@ -1187,6 +1450,110 @@ onBeforeUnmount(() => {
   .attach-btn { width: 46px; height: 46px; padding: 0; }
   .msg-image { max-width: 200px; }
   .msg-video { max-width: 220px; }
+}
+/* 手机浏览器（390 / 430）直接访问 PC 企微：整屏两层布局，
+   列表与会话都在自己的容器里滚动，不出现横向滚动，也不依赖 /m 路由 */
+@media (max-width: 560px) {
+  .wecom-page {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    padding: 0 !important;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--paper);
+    animation: none;
+  }
+  .phone-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-height: 56px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--paper);
+  }
+  .phone-back, .phone-icon {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--card);
+    color: var(--ink-2);
+    font-size: 18px;
+    cursor: pointer;
+  }
+  .phone-back :deep(svg) { transform: rotate(180deg); }
+  .phone-title { font-family: var(--kai); font-size: 18px; color: var(--pine-deep); letter-spacing: 1px; }
+  .phone-user { flex: 1; min-width: 0; }
+  .phone-user b { display: block; font-size: 13.5px; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .phone-user span { display: block; font-size: 10.5px; color: var(--ink-3); margin-top: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .phone-more { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 7px; padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+  .phone-more button { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); color: var(--ink-2); font-size: 12px; }
+  .page-head, .module-tabs { display: none !important; }
+  .chat-shell { flex: 1; min-height: 0; height: auto; display: flex; gap: 0; }
+  .chat-shell:not(.mv-chat) .chat-panel { display: none; }
+  .chat-shell.mv-chat .conv-panel { display: none; }
+  .conv-panel, .chat-panel { flex: 1; min-height: 0; height: auto; border: 0; border-radius: 0; }
+  .conv-head { padding: 10px 12px; }
+  .conv-list { padding: 4px 8px 12px; }
+  .conv-item { padding: 11px 8px; min-height: 68px; }
+  /* 手机列表不展示 kf_demo_1 这类内部客服标识，状态由「线索 / 学员 / 未关联」表达 */
+  .conv-kf { display: none; }
+  /* 会话头在手机上整体收起：返回与操作已移到唯一的手机顶栏 / 更多菜单 */
+  .chat-head { display: none; }
+  .memory-card { display: none; }
+  .analysis { max-height: 30vh; overflow-y: auto; }
+  .messages { padding: 12px 10px; }
+  .composer { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); }
+}
+/* 桌面 / 平板：页面占满「视口 - PC 顶栏」的剩余高度，会话区自适应，
+   不再用 100vh - 190/215 的固定扣减，窗口高度或页头换行时输入框仍可见 */
+@media (min-width: 561px) {
+  .wecom-page {
+    /* 内容高于视口时允许页面正常滚动，避免为了塞进固定高度把消息区压到 550 以下 */
+    height: auto;
+    min-height: calc(100vh - var(--pc-top-h, 70px));
+    min-height: calc(100dvh - var(--pc-top-h, 70px));
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    /* 全局 .page 的 48px 底部留白带 !important，这里显式收回，把高度让给消息区 */
+    padding-top: 8px !important;
+    padding-bottom: 2px !important;
+  }
+  .wecom-page .page-head { margin-bottom: 4px; }
+  /* 销售只有「企微会话」一个页签：桌面直接收起页头，把高度让给会话区 */
+  .wecom-page.single-module .page-head { display: none; }
+  /* 桌面端把副标题让给消息区：标题与状态标签已足够说明模块 */
+  .wecom-page .page-sub { display: none; }
+  .wecom-page .page-head, .wecom-page .module-tabs { flex: none; }
+  /* 550 消息区 + 会话头/记忆卡/输入区，低于这个高度就让页面滚动而不是压缩消息区 */
+  .wecom-page .chat-shell { flex: 1 0 auto; min-height: 711px; height: auto; }
+  .wecom-page .conv-panel, .wecom-page .chat-panel { height: auto; min-height: 0; }
+  .wecom-page .chat-head { padding: 6px 14px; }
+  .wecom-page .messages { min-height: 550px; }
+  .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
+  .wecom-page .memory-card.collapsed { max-height: 45px; }
+  .wecom-page .composer { padding: 4px 12px; }
+  .wecom-page .setup { flex: 1; min-height: 0; overflow-y: auto; }
+}
+/* 矮屏（含最常见的 1440×900）：所有角色统一收口固定开销，
+   页头只留操作条、模块页签压成一行小标签，把高度让给消息区 */
+@media (min-width: 561px) and (max-height: 920px) {
+  .wecom-page .page-head { margin-bottom: 2px; }
+  .wecom-page .page-head > div:first-child { display: none; }
+  .wecom-page :deep(.module-tabs) { margin-bottom: 4px !important; padding: 2px !important; }
+  .wecom-page :deep(.module-tab) { padding: 2px 10px !important; font-size: 12px !important; }
 }
 </style>
 

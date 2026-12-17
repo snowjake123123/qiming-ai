@@ -23,6 +23,17 @@
       <Icon name="arrow" :size="15" />
     </router-link>
 
+    <!-- 消息并入「我的」后提到首屏：底栏「我的」只显示小圆点，具体未读数由这一行承担 -->
+    <router-link to="/m/messages" class="m-row acc msg-entry"
+                 :aria-label="`消息${badgeFor('/m/messages') > 0 ? '，' + badgeFor('/m/messages') + ' 条未读' : ''}`">
+      <Icon name="bell" :size="18" />
+      <div class="meta">
+        <b>消息<i v-if="badgeFor('/m/messages') > 0" class="entry-badge" aria-hidden="true">{{ badgeFor('/m/messages') > 99 ? '99+' : badgeFor('/m/messages') }}</i></b>
+        <span>{{ badgeFor('/m/messages') > 0 ? `${badgeFor('/m/messages')} 条未读通知与业务提醒` : '我收到的系统通知与业务提醒' }}</span>
+      </div>
+      <Icon name="arrow" :size="15" />
+    </router-link>
+
     <template v-for="group in groups" :key="group.title">
       <h2 class="m-sec">{{ group.title }}</h2>
       <div class="tile-grid" :style="{ gridTemplateColumns: `repeat(${gridCols(group.items.length)}, 1fr)` }">
@@ -37,11 +48,6 @@
 
     <h2 class="m-sec">账号与设置</h2>
     <div class="m-list">
-      <router-link to="/m/messages" class="m-row acc">
-        <Icon name="bell" :size="18" />
-        <div class="meta"><b>消息</b><span>我收到的系统通知与业务提醒</span></div>
-        <Icon name="arrow" :size="15" />
-      </router-link>
       <button class="m-row acc" @click="pwdOpen = true">
         <Icon name="user" :size="18" />
         <div class="meta"><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
@@ -103,6 +109,7 @@ const todayCheckins = ref(0)
 // 每个入口对应自己的未处理数量，避免只看到「我的」一个总数却不知道点哪里
 const badgeKeys = {
   '/m/todos': 'todos',
+  '/m/messages': 'messagesUnread',
   '/m/leads': 'leadsPending',
   '/m/trials': 'trialsTodo',
   '/m/wecom': 'wecomUnread',
@@ -319,6 +326,8 @@ const logout = () => {
 <style scoped>
 .profile { margin-top: 2px; }
 .profile .meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* 消息行紧跟待办，作为「我的」红点对应的具体入口，放在首屏而不是账号设置末尾 */
+.msg-entry { margin: 0 0 12px; }
 /* 个人卡与待办中心之间留 12px，避免两块卡片粘在一起 */
 .todo-entry { position: relative; margin: 12px 0; padding-left: 16px; }
 /* 左侧色条把「待办中心」与下面的「修改密码」等设置项在视觉上区分开 */
