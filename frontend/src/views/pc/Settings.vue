@@ -41,7 +41,7 @@
         <div id="set-appearance" class="card">
           <div class="card-title">外观</div>
           <div class="small muted" style="margin-top: 4px">
-            选择界面主题，点击即时生效并保存在本机（localStorage），刷新和跨页面保持；不影响业务数据与权限。
+            选择界面主题，点击后在当前浏览器立即生效并保存在本机（localStorage），刷新和跨页面保持；只影响你自己的界面，不改变机构配置、业务数据与权限。
           </div>
           <div class="theme-grid">
             <button v-for="item in THEMES" :key="item.id" class="theme-card"
@@ -177,15 +177,16 @@
 
     <div class="card" style="margin-top: 16px" id="set-points">
       <div class="card-title">
-        学员积分与礼品
+        学员积分规则与兑换礼品
         <span v-if="unitDirtyCount('points-rules')" class="dirty-badge">已修改 {{ unitDirtyCount('points-rules') }} 项</span>
-        <span class="scope-tag">保存单元：积分分值（礼品为即时操作）</span>
+        <span class="scope-tag">学员积分 · 与「AI 积分与套餐」不是同一套</span>
       </div>
       <div v-if="unitStatus['points-rules'] === 'error'" class="unit-error">
         积分规则读取失败：{{ unitLoadError['points-rules'] }}。为避免用默认分值覆盖线上，积分规则保存已禁用。
         <button class="btn btn-sm" type="button" @click="reloadUnit('points-rules')">重试读取</button>
       </div>
       <div class="small muted" style="margin-top: 4px">
+        这里的「积分」是学员打卡、交作业获得的学员积分，用于兑换实物或课程礼品；「AI 积分与套餐」是调用 AI 的计费额度，两者互不相通。
         打卡、作业提交成功时按下面分值自动加分（同一条记录只加一次）；活动积分由老师在学员档案里手动发放。
       </div>
       <div class="info-line" style="margin-top: 10px">
@@ -218,7 +219,7 @@
       </div>
 
       <div class="row" style="margin-top: 18px">
-        <b style="font-size: 13.5px">积分礼品</b>
+        <b style="font-size: 13.5px">学员积分兑换礼品</b>
         <span class="spacer"></span>
         <button class="btn btn-sm" @click="openGoods()"><Icon name="plus" :size="14" /> 新增礼品</button>
       </div>
