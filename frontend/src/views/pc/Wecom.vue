@@ -72,7 +72,7 @@
       </div>
     </div>
 
-    <ModuleTabs :items="moduleTabs" label="企微模块" />
+    <ModuleTabs v-if="!isSales" :items="moduleTabs" label="企微模块" />
 
     <div v-if="!config.configured && !isSales" class="card setup">
       <div class="setup-head">
@@ -164,7 +164,6 @@
             <div class="chat-user">
               <b class="small">{{ active.nickname }}</b>
               <div class="row" style="gap: 6px; flex-wrap: wrap">
-                <span class="small muted mono">{{ active.externalUserId }}</span>
                 <button class="lead-link" :class="{ bound: active.leadId }"
                         @click="active.leadId ? goLead(active.leadId) : openLeadPicker(active)">
                   {{ active.leadId ? '线索：' + active.leadName + ' →' : '未关联线索 · 点击关联' }}
@@ -211,7 +210,7 @@
               <span class="tag tag-amber">意向 {{ analysis.intentLevel }}</span>
               <span v-for="o in analysis.objections || []" :key="o" class="tag tag-plain">{{ o }}</span>
               <span class="spacer"></span>
-              <button class="btn btn-sm btn-ghost" @click="analysis = null">收起</button>
+              <button class="btn btn-sm btn-ghost analysis-collapse" @click="analysis = null">收起</button>
             </div>
             <p class="small">{{ analysis.summary }}</p>
             <div class="row" style="margin-top: 8px">
@@ -221,6 +220,10 @@
             </div>
           </div>
 
+          <div v-if="messagesError && messages.length" class="list-error-bar msg-error-bar" role="alert">
+            <span>消息刷新失败：{{ messagesError }}</span>
+            <button class="btn btn-sm" @click="loadMessages(active)">重试</button>
+          </div>
           <div ref="scrollBox" class="messages" aria-live="polite">
             <template v-if="messagesLoading">
               <div v-for="n in 3" :key="'msk' + n" class="sk-bubble" :class="{ out: n === 2 }">
@@ -228,7 +231,7 @@
                 <span class="sk-line w40"></span>
               </div>
             </template>
-            <div v-else-if="messagesError" class="msg-state" role="alert">
+            <div v-else-if="messagesError && !messages.length" class="msg-state" role="alert">
               <b>消息加载失败</b>
               <span>{{ messagesError }}</span>
               <button class="btn btn-sm" @click="loadMessages(active, { loading: true })">重试</button>
@@ -269,7 +272,7 @@
                    accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
                    @change="sendFile" />
             <textarea ref="composerInput" v-model="draft" class="textarea chat-input" rows="2"
-                      :placeholder="isPhone ? '输入回复…' : '输入回复，Enter 发送，Shift + Enter 换行'"
+                      :placeholder="isPhone ? '回复…' : '输入回复，Enter 发送，Shift + Enter 换行'"
                       @input="autoGrow" @keydown.enter.exact.prevent="send"></textarea>
             <button class="btn btn-primary" :disabled="!draft.trim() || sending" @click="send">
               <Icon name="send" :size="14" /> {{ sending ? '发送中…' : '发送' }}
@@ -602,7 +605,8 @@ const syncTopH = () => {
 
 const kfLabel = (conversation) => {
   const name = String(conversation?.kfName || '').trim()
-  return name && !/^kf_/i.test(name) ? name : '客服会话'
+  const internal = !name || /^(kf|wm)[_-]/i.test(name) || /(^|[_-])demo([_-]|$)/i.test(name)
+  return internal ? '客服会话' : name
 }
 
 // 群名常以「【…】」开头，头像取第一个有效字符，避免显示成「【」
@@ -926,6 +930,7 @@ const openConversation = async (conversation) => {
   mobileChat.value = true
   analysis.value = null
   phoneMoreOpen.value = false
+  messages.value = []
   messagesError.value = ''
   // 手机端把会话层压入历史：安卓返回 / 浏览器返回先回列表
   if (isPhone.value && !window.history.state?.wecomChat) {
@@ -942,22 +947,18 @@ const openConversation = async (conversation) => {
 
 const loadMessages = async (conversation, { loading = false } = {}) => {
   if (!conversation) return
-  if (loading) {
-    messagesLoading.value = true
-    messagesError.value = ''
-  }
+  const initial = loading || !messages.value.length
+  if (initial) messagesLoading.value = true
+  // 已有消息时刷新失败保留旧消息，只在顶部显示错误条
+  messagesError.value = ''
   try {
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
     await nextTick()
     if (scrollBox.value) scrollBox.value.scrollTop = scrollBox.value.scrollHeight
   } catch (e) {
-    if (loading || !messages.value.length) {
-      messagesError.value = e.message || '网络异常，请稍后重试'
-    } else {
-      notify(e.message)
-    }
+    messagesError.value = e.message || '网络异常，请稍后重试'
   } finally {
-    if (loading) messagesLoading.value = false
+    if (initial) messagesLoading.value = false
   }
 }
 
@@ -1332,8 +1333,11 @@ onBeforeUnmount(() => {
 .student-tag { color: #1D6FA8; background: #E5F0FA; }
 .student-tag.off { color: var(--ink-3); background: #F1EFE7; }
 .kf-tag.off { color: var(--ink-3); background: #F1EFE7; }
-.list-error-bar { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); font-size: 11.5px; }
+.list-error-bar { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); font-size: 11.5px; }
 .list-error-bar span { flex: 1; min-width: 0; }
+.list-error-bar .btn { min-height: 44px; }
+.msg-error-bar { margin: 8px 12px 0; border: 1px solid var(--c-danger); border-radius: var(--r-sm); flex: none; }
+.analysis-collapse { min-height: 44px; min-width: 44px; }
 .conv-state, .msg-state { margin: 18px 12px; padding: 22px 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--ink-3); background: var(--card); }
 .conv-state b, .msg-state b { font-size: 13px; color: var(--ink); }
 .conv-state span, .msg-state span { font-size: 11.5px; line-height: 1.6; }
@@ -1509,11 +1513,20 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding-bottom: 16px;
+    /* 全局 .page 的 48px 底部留白带 !important，这里显式收回，把高度让给消息区 */
+    padding-top: 8px !important;
+    padding-bottom: 2px !important;
   }
+  .wecom-page .page-head { margin-bottom: 4px; }
+  /* 桌面端把副标题让给消息区：标题与状态标签已足够说明模块 */
+  .wecom-page .page-sub { display: none; }
   .wecom-page .page-head, .wecom-page .module-tabs { flex: none; }
   .wecom-page .chat-shell { flex: 1; min-height: 0; height: auto; }
   .wecom-page .conv-panel, .wecom-page .chat-panel { height: auto; min-height: 0; }
+  .wecom-page .chat-head { padding: 6px 14px; }
+  .wecom-page .messages { min-height: 360px; }
+  .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
+  .wecom-page .composer { padding: 4px 12px; }
   .wecom-page .setup { flex: 1; min-height: 0; overflow-y: auto; }
 }
 </style>

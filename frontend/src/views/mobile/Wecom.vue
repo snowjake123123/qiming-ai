@@ -109,6 +109,10 @@
         </div>
       </div>
 
+      <div v-if="messagesError && messages.length" class="inline-error msg-inline-error" role="alert">
+        <span>刷新失败：{{ messagesError }}</span>
+        <button class="link-btn" @click="loadMessages(active, true)">重试</button>
+      </div>
       <div ref="scrollBox" class="msg-scroll" aria-live="polite">
         <template v-if="messagesLoading">
           <div v-for="n in 3" :key="'sk' + n" class="sk-bubble" :class="{ out: n === 2 }">
@@ -116,7 +120,7 @@
             <span class="sk-line w40"></span>
           </div>
         </template>
-        <div v-else-if="messagesError" class="state-box" role="alert">
+        <div v-else-if="messagesError && !messages.length" class="state-box" role="alert">
           <b>消息加载失败</b>
           <span>{{ messagesError }}</span>
           <button class="btn btn-sm retry-btn" @click="loadMessages(active, true, true)">重试</button>
@@ -248,10 +252,11 @@ let lastConversation = null
 
 const goLead = (id) => router.push({ path: '/m/leads', query: { open: id } })
 
-// 客服名可能是内部 id（kf_demo_1），手机上不展示运维字段
+// 客服名可能是内部 id（kf_demo_1 / wm_demo_new），手机上不展示运维字段
 const kfLabel = (conversation) => {
   const name = String(conversation?.kfName || '').trim()
-  return name && !/^kf_/i.test(name) ? name : '客服会话'
+  const internal = !name || /^(kf|wm)[_-]/i.test(name) || /(^|[_-])demo([_-]|$)/i.test(name)
+  return internal ? '客服会话' : name
 }
 
 // 群名常以「【…】」开头，头像取第一个有效字符，避免显示成「【」
@@ -350,6 +355,7 @@ const openConversation = async (conversation) => {
   savedListScroll = listScroll.value ? listScroll.value.scrollTop : 0
   lastConversation = conversation
   active.value = conversation
+  messages.value = []
   analysis.value = null
   emojiOpen.value = false
   messagesError.value = ''
@@ -370,19 +376,17 @@ const openConversation = async (conversation) => {
 
 // scroll=true 时才滚到底：轮询刷新不能把正在翻历史的用户拽回底部
 const loadMessages = async (conversation, scroll = false, showLoading = false) => {
-  if (showLoading) {
-    messagesLoading.value = true
-    messagesError.value = ''
-  }
+  const initial = showLoading && !messages.value.length
+  if (initial) messagesLoading.value = true
+  // 已有消息时刷新失败只显示顶部错误条，不能把旧消息替换成错误卡片
+  messagesError.value = ''
   try {
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
     if (scroll) await scrollBottom()
   } catch (e) {
-    if (showLoading || !messages.value.length) {
-      messagesError.value = e.message || '网络异常，请稍后重试'
-    }
+    messagesError.value = e.message || '网络异常，请稍后重试'
   } finally {
-    if (showLoading) messagesLoading.value = false
+    if (initial) messagesLoading.value = false
   }
 }
 
@@ -564,9 +568,10 @@ onBeforeUnmount(() => {
 .unread { flex: none; align-self: center; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 17px; }
 .unread-summary { margin-top: 9px; background: var(--c-warning-soft); border: 1px solid var(--c-border); color: var(--c-warning); border-radius: var(--r-sm); padding: 8px 11px; font-size: 11.5px; }
 .unread-summary b { color: var(--c-warning); }
-.inline-error { margin-top: 8px; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); border-radius: var(--r-sm); font-size: 11.5px; }
+.inline-error { margin-top: 8px; display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); border-radius: var(--r-sm); font-size: 11.5px; }
+.msg-inline-error { margin: 0 0 8px; flex: none; }
 .inline-error span { flex: 1; min-width: 0; }
-.link-btn { border: 0; background: none; color: var(--c-danger); font-size: 11.5px; font-weight: 600; padding: 6px 2px; min-height: 32px; }
+.link-btn { border: 0; background: none; color: var(--c-danger); font-size: 11.5px; font-weight: 600; padding: 0 6px; min-height: 44px; min-width: 44px; }
 
 .chat-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; }
 .chat-avatar { width: 36px; height: 36px; }
@@ -576,9 +581,11 @@ onBeforeUnmount(() => {
 .icon-btn { width: 44px; height: 44px; flex: none; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--card); color: var(--ink-2); font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; }
 .icon-btn:disabled { opacity: .5; cursor: not-allowed; }
 .icon-btn.back :deep(svg) { transform: rotate(180deg); }
-.icon-btn.tiny { width: 32px; height: 32px; border-radius: 50%; }
+.icon-btn.tiny { width: 44px; height: 44px; border-radius: 50%; }
 .chat-sub { flex: none; display: flex; padding-bottom: 8px; }
-.lead-chip { max-width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 4px 9px; font-size: 11px; color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lead-chip { position: relative; min-height: 32px; display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 5px 10px; font-size: 11px; color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; touch-action: manipulation; }
+/* 视觉高度 32，命中区补到 44，避免小 chip 难点 */
+.lead-chip::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
 .lead-chip.bound { border-color: var(--pine-soft); color: var(--pine); background: var(--pine-soft); }
 
 .analysis { flex: none; max-height: 30%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }

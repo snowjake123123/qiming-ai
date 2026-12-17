@@ -353,7 +353,7 @@ watch(() => route.path, () => {
 .tab-badge { position: absolute; top: 0; right: 50%; transform: translateX(16px); background: var(--cinnabar); color: #fff; font-size: 9px; font-style: normal; line-height: 14px; min-width: 14px; text-align: center; border-radius: 999px; padding: 0 3px; box-shadow: 0 0 0 2px rgba(255,253,247,.96); }
 .tab-badge.amber { background: var(--amber, #B7791F); }
 /* 消息类角标只用小圆点：数字留给页内「消息」行，避免和企微/线索数字并排误读 */
-.tab-badge.dot { top: 5px; width: 8px; height: 8px; min-width: 8px; line-height: 0; padding: 0; transform: translateX(13px); }
+.tab-badge.dot { top: 3px; width: 8px; height: 8px; min-width: 8px; line-height: 0; padding: 0; transform: translateX(13px); }
 .acc-line { margin-top: 10px; }
 .acc-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .acc-item { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; color: var(--pine-deep); }
