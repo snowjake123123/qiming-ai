@@ -15,7 +15,7 @@
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="设置分区">
         <div class="nav-group-label">外观</div>
-        <button :class="{ on: activeSection === 'appearance' }" @click="jumpTo('appearance')">外观与主题</button>
+        <button :class="{ on: activeSection === 'appearance' }" @click="jumpTo('appearance')">外观说明</button>
         <div class="nav-group-label">业务规则</div>
         <button :class="{ on: activeSection === 'lead' }" @click="jumpTo('lead')">线索与转介绍</button>
         <button :class="{ on: activeSection === 'points' }" @click="jumpTo('points')">积分与投屏</button>
@@ -32,25 +32,12 @@
         <div id="set-appearance" class="card">
           <div class="card-title">外观</div>
           <div class="small muted" style="margin-top: 4px">
-            选择界面主题，点击即时生效并保存在本机（localStorage），刷新和跨页面保持；不影响业务数据与权限。
+            主题切换已统一到电脑版顶栏右上角的快捷按钮，避免两个入口；选择会即时生效并保存在本机（localStorage），刷新和跨页面保持。
           </div>
-          <div class="theme-grid">
-            <button v-for="item in THEMES" :key="item.id" class="theme-card"
-                    :class="{ on: theme === item.id }" :data-theme-preview="item.id"
-                    :aria-pressed="theme === item.id" @click="chooseTheme(item.id)">
-              <span class="theme-swatch" aria-hidden="true">
-                <i class="sw-side"></i>
-                <span class="sw-body"><i></i></span>
-              </span>
-              <span>
-                <b>{{ item.name }}</b>
-                <span>{{ item.desc }}</span>
-                <span v-if="theme === item.id" class="theme-check">✓ 已选</span>
-              </span>
-            </button>
-          </div>
-          <div class="small muted" style="margin-top: 10px">
-            当前主题：{{ themeName }}。经典松绿为主题的可选项，后续新增页面同样复用语义 token。
+          <div class="theme-readonly">
+            <span class="theme-readonly-label">当前主题</span>
+            <b>{{ themeName }}</b>
+            <span class="small muted">如需切换，请使用顶栏右上角「Calm / 经典松绿」按钮。</span>
           </div>
         </div>
 
@@ -930,7 +917,7 @@ import { tvShareApi } from '../../api/tvShare'
 import { paymentAdminApi } from '../../api/paymentAdmin'
 import { contractApi } from '../../api/contract'
 import { giftBackfillApi } from '../../api/giftBackfill'
-import { THEMES, applyTheme } from '../../theme'
+import { THEMES } from '../../theme'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
@@ -1174,21 +1161,21 @@ const v3Error = ref('')
 const v3Info = ref('')
 const v3CheckResult = ref(null)
 
-// ===== 外观主题：calm 默认，legacy 保留历史视觉；写 localStorage，刷新与跨页保持 =====
+// ===== 外观主题：只读展示当前主题，切换统一走电脑版顶栏右上角快捷按钮 =====
 const theme = ref(document.documentElement.getAttribute('data-theme') === 'legacy' ? 'legacy' : 'calm')
 const themeName = computed(() => THEMES.find((item) => item.id === theme.value)?.name || 'Calm 蓝')
+const onThemeChange = (event) => {
+  theme.value = event.detail === 'legacy' ? 'legacy' : 'calm'
+}
 const activeSection = ref('appearance')
 const settingsSections = ['appearance', 'lead', 'points', 'attendance', 'pay', 'perm', 'other', 'repair']
-const chooseTheme = (id) => {
-  theme.value = applyTheme(id)
-  notify(theme.value === 'legacy' ? '已切换到经典松绿' : '已切换到 Calm 蓝')
-}
 const jumpTo = (id) => {
   activeSection.value = id
   document.getElementById('set-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 let settingsObserver = null
 onMounted(() => {
+  window.addEventListener('qm-theme-change', onThemeChange)
   settingsObserver = new IntersectionObserver((entries) => {
     const visible = entries.filter((entry) => entry.isIntersecting)
       .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0]
@@ -1201,7 +1188,10 @@ onMounted(() => {
     if (el) settingsObserver.observe(el)
   })
 })
-onBeforeUnmount(() => settingsObserver?.disconnect())
+onBeforeUnmount(() => {
+  settingsObserver?.disconnect()
+  window.removeEventListener('qm-theme-change', onThemeChange)
+})
 
 const loadV3Config = async () => {
   v3Loading.value = true
@@ -1972,6 +1962,11 @@ const loadActionLogs = async () => {
 .placeholder-list code { padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px; background: #FBF8EF; color: var(--pine-deep); font-size: 11.5px; }
 .contract-editor { min-height: 280px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
 .stock-warn { margin-top: 2px; color: var(--cinnabar); font-size: 11.5px; }
+/* 外观只读说明：与顶栏快捷按钮保持单一入口，不再渲染可点击主题卡 */
+.theme-readonly { margin-top: 14px; padding: 12px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--c-fill, #FBF8EF); }
+.theme-readonly-label { font-size: 12px; color: var(--ink-3); }
+.theme-readonly b { font-size: 13px; color: var(--pine-deep); }
+.theme-readonly .small { flex: 1 1 260px; min-width: 0; }
 
 @media (max-width: 860px) {
   .rule-preview { grid-template-columns: 1fr; }

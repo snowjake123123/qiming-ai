@@ -105,6 +105,13 @@
           <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on">
             <i></i>处理家长企微消息
           </router-link>
+          <button type="button" class="top-action theme-toggle"
+                  :title="`当前主题：${themeName}，点击切换为${nextThemeName}`"
+                  :aria-label="`当前主题：${themeName}，点击切换为${nextThemeName}`"
+                  @click="toggleTheme">
+            <Icon name="theme" :size="16" />
+            <span class="top-action-text">{{ theme === LEGACY ? '经典松绿' : 'Calm' }}</span>
+          </button>
         </div>
       </header>
       <router-view />
@@ -198,6 +205,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { permissionApi } from '../api/permission'
 import { useAuthStore } from '../stores/auth'
+import { CALM, LEGACY, THEMES, applyTheme } from '../theme'
 import Icon from '../components/Icon.vue'
 import Drawer from '../components/Drawer.vue'
 import Toast from '../components/Toast.vue'
@@ -363,6 +371,18 @@ const activeOrgName = computed(() => {
 const wecomManage = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
 
 const today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+// 顶栏快捷换肤：与主题模块共用 data-theme + localStorage，设置页不再提供第二个切换入口
+const theme = ref(document.documentElement.getAttribute('data-theme') === LEGACY ? LEGACY : CALM)
+const themeName = computed(() => THEMES.find((item) => item.id === theme.value)?.name || 'Calm 蓝')
+const nextThemeName = computed(() => (theme.value === LEGACY ? 'Calm 蓝' : '经典松绿'))
+const onThemeChange = (event) => {
+  theme.value = event.detail === LEGACY ? LEGACY : CALM
+}
+const toggleTheme = () => {
+  const next = theme.value === LEGACY ? CALM : LEGACY
+  theme.value = applyTheme(next)
+  notify(next === LEGACY ? '已切换到经典松绿' : '已切换到 Calm 蓝')
+}
 const menuOpen = ref(false)
 const pwdOpen = ref(false)
 const pwdSaving = ref(false)
@@ -477,6 +497,7 @@ const loadPermissionMenus = async () => {
 onMounted(async () => {
   window.addEventListener('qm-notify', onGlobalNotify)
   window.addEventListener('qm-announce', onAnnounce)
+  window.addEventListener('qm-theme-change', onThemeChange)
   try {
     await auth.refresh()
   } catch (e) { /* 忽略身份刷新失败 */ }
@@ -533,6 +554,7 @@ watch(() => route.path, async (path) => {
 onBeforeUnmount(() => {
   window.removeEventListener('qm-notify', onGlobalNotify)
   window.removeEventListener('qm-announce', onAnnounce)
+  window.removeEventListener('qm-theme-change', onThemeChange)
   clearTimeout(toastTimer)
 })
 </script>
@@ -589,6 +611,9 @@ onBeforeUnmount(() => {
 /* 顶栏固定入口：待办 / 消息，替代原侧边栏菜单项 */
 .top-action { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: .16s; }
 .top-action:hover { border-color: var(--pine); color: var(--pine-deep); background: #F7FBF8; }
+/* 顶栏换肤按钮沿用 top-action 的尺寸与 hover，仅补齐 button 的字体与焦点样式 */
+.theme-toggle { font-family: inherit; cursor: pointer; }
+.theme-toggle:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
 .top-action-badge { position: absolute; top: -7px; right: -7px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: var(--r-sm); background: var(--cinnabar); color: #fff; font-size: 10.5px; font-style: normal; line-height: 17px; text-align: center; }
 .menu-btn { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 36px; height: 34px; border: 1px solid var(--line-2); background: #fff; border-radius: var(--r-sm); flex: none; cursor: pointer; }
 .campus-select { height: 30px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; font-size: 12.5px; color: var(--pine-deep); padding: 0 8px; max-width: 160px; }
