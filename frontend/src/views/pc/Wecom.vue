@@ -1,5 +1,5 @@
 <template>
-  <div class="page wecom-page" :style="{ '--pc-top-h': topH + 'px' }">
+  <div class="page wecom-page" :class="{ 'single-module': isSales }" :style="{ '--pc-top-h': topH + 'px' }">
     <!-- 手机浏览器直接打开 /pc/wecom 时的独立顶栏：全局只保留一个返回入口，
          列表态返回工作台，会话态返回列表；会话操作收进「更多」 -->
     <div class="phone-bar">
@@ -189,19 +189,24 @@
             <button class="btn btn-sm btn-ghost" @click="loadMessages(active)">刷新</button>
           </div>
 
-          <div class="memory-card" :class="{ empty: !active.aiSummary }">
-            <div class="row" style="flex-wrap: wrap">
+          <div class="memory-card" :class="{ empty: !active.aiSummary, collapsed: !memoryOpen }">
+            <div class="row memory-head">
               <span class="ai-label">AI 客户记忆</span>
               <span v-if="active.aiStage" class="tag tag-jade">{{ active.aiStage }}</span>
               <span v-for="tag in tagList" :key="tag" class="tag tag-plain">{{ tag }}</span>
               <span class="spacer"></span>
+              <button class="btn btn-sm btn-ghost memory-toggle" @click="memoryOpen = !memoryOpen">
+                {{ memoryOpen ? '收起' : '展开' }}
+              </button>
               <button class="btn btn-sm btn-ghost" :disabled="memoryLoading" @click="refreshMemory">
                 {{ memoryLoading ? '整理中…' : (active.aiSummary ? '刷新记忆' : '生成记忆') }}
               </button>
             </div>
-            <p v-if="active.aiSummary" class="small">{{ active.aiSummary }}</p>
-            <span v-else class="small muted">把这段对话沉淀成阶段、标签与下一步动作，AI 接待时会自动参考。</span>
-            <div v-if="active.aiNextAction" class="small muted">建议下一步：{{ active.aiNextAction }}</div>
+            <template v-if="memoryOpen">
+              <p v-if="active.aiSummary" class="small">{{ active.aiSummary }}</p>
+              <span v-else class="small muted">把这段对话沉淀成阶段、标签与下一步动作，AI 接待时会自动参考。</span>
+              <div v-if="active.aiNextAction" class="small muted">建议下一步：{{ active.aiNextAction }}</div>
+            </template>
           </div>
 
           <div v-if="analysis" class="analysis">
@@ -672,6 +677,7 @@ const refreshForPhone = () => (mobileChat.value && active.value ? loadMessages(a
 const analysis = ref(null)
 const analyzing = ref(false)
 const memoryLoading = ref(false)
+const memoryOpen = ref(false)
 const tagList = computed(() => String(active.value?.aiTags || '').split(/[,，]/).map((t) => t.trim()).filter(Boolean))
 const minutesOpen = ref(false)
 const minutesLoading = ref(false)
@@ -930,6 +936,7 @@ const openConversation = async (conversation) => {
   mobileChat.value = true
   analysis.value = null
   phoneMoreOpen.value = false
+  memoryOpen.value = false
   messages.value = []
   messagesError.value = ''
   // 手机端把会话层压入历史：安卓返回 / 浏览器返回先回列表
@@ -1373,6 +1380,9 @@ onBeforeUnmount(() => {
 .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #FBF8EF; }
 .analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }
 .memory-card { border-bottom: 1px solid var(--line); background: linear-gradient(135deg, #EDF5F0, #FBF8ED); padding: 9px 14px; display: flex; flex-direction: column; gap: 4px; }
+.memory-head { flex-wrap: nowrap; }
+.memory-card.collapsed { max-height: 48px; overflow: hidden; padding-top: 7px; padding-bottom: 7px; }
+.memory-card.collapsed .tag-plain { display: none; }
 .memory-card.empty { opacity: .9; }
 .memory-card p { margin: 0; color: var(--ink-2); line-height: 1.65; }
 .reply-chip { text-align: left; border: 1px dashed var(--line-2); background: #fff; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; color: var(--ink-2); max-width: 100%; }
@@ -1520,6 +1530,8 @@ onBeforeUnmount(() => {
     padding-bottom: 2px !important;
   }
   .wecom-page .page-head { margin-bottom: 4px; }
+  /* 销售只有「企微会话」一个页签：桌面直接收起页头，把高度让给会话区 */
+  .wecom-page.single-module .page-head { display: none; }
   /* 桌面端把副标题让给消息区：标题与状态标签已足够说明模块 */
   .wecom-page .page-sub { display: none; }
   .wecom-page .page-head, .wecom-page .module-tabs { flex: none; }
@@ -1529,6 +1541,7 @@ onBeforeUnmount(() => {
   .wecom-page .chat-head { padding: 6px 14px; }
   .wecom-page .messages { min-height: 550px; }
   .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
+  .wecom-page .memory-card.collapsed { max-height: 48px; overflow: hidden; padding-top: 7px; padding-bottom: 7px; }
   .wecom-page .composer { padding: 4px 12px; }
   .wecom-page .setup { flex: 1; min-height: 0; overflow-y: auto; }
 }
