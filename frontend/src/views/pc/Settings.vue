@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page" :style="pageStyle">
     <div class="page-head">
       <div>
         <div class="page-title">系统设置</div>
@@ -22,7 +22,7 @@
     </div>
 
     <div class="settings-tabs" role="tablist" aria-label="设置分区">
-      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab"
+      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab" :data-tab="tab.id"
               :aria-selected="activeTab === tab.id" :class="{ on: activeTab === tab.id }"
               @click="selectTab(tab.id)">
         <span>{{ tab.label }}</span>
@@ -31,7 +31,7 @@
       </button>
     </div>
     <div class="settings-sections" aria-label="当前页签分区">
-      <button v-for="sec in currentSections" :key="sec.id" type="button"
+      <button v-for="sec in currentSections" :key="sec.id" type="button" :data-section="sec.id"
               :class="{ on: activeSection === sec.id }" @click="jumpTo(sec.id)">{{ sec.label }}</button>
     </div>
 
@@ -190,8 +190,9 @@
         打卡、作业提交成功时按下面分值自动加分（同一条记录只加一次）；活动积分由老师在学员档案里手动发放。
       </div>
       <div class="info-line" style="margin-top: 10px">
-        礼品与兑换属于日常运营，本应放在「学员积分」页；当前没有独立的学员积分页，暂留本页维护，避免形成死链。
-        单个学员的积分余额与明细请到 <button type="button" class="inline-link" @click="go('/pc/students')">学员档案 → 学员详情 → 积分</button> 查看。
+        礼品与兑换待办在这里维护；单个学员的积分余额与明细，请到
+        <button type="button" class="inline-link" @click="go('/pc/students')">学员档案 → 学员详情 → 积分</button>
+        查看。
       </div>
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
@@ -651,13 +652,13 @@
       <div class="row">
         <div>
           <div class="card-title">
-            前台扫码收款（微信支付 APIv3）
+            前台扫码收款（微信支付）
             <span v-if="unitDirtyCount('pay-v3')" class="dirty-badge">已修改 {{ unitDirtyCount('pay-v3') }} 项</span>
             <span class="scope-tag">前台收款 / 线下扫码 · 按校区</span>
           </div>
           <div class="small muted" style="margin-top: 4px">
             谁在用：前台老师在 PC 收款、线下扫码与 T+1 对账；按校区独立一套商户号，共 14 项配置，总部与各校区互不影响。
-            私钥与 APIv3 密钥只写不读，页面仅回显掩码。
+            接口使用微信支付 APIv3；私钥与 APIv3 密钥只写不读，页面仅回显掩码。
           </div>
         </div>
         <span class="spacer"></span>
@@ -934,12 +935,30 @@
             </button>
             <span class="small muted">{{ permMenuAll ? '该角色可见全部菜单' : `已限定 ${permForm.menus.length} 个菜单` }}</span>
           </div>
-          <div class="perm-menus" :class="{ 'is-disabled': permMenuAll }">
-            <label v-for="menu in permMenus" :key="menu.path" class="perm-menu-item">
-              <input v-model="permForm.menus" type="checkbox" :value="menu.path" :disabled="permMenuAll"
-                     @change="permMenuAll = false" />
-              <span>{{ menu.label }}</span>
+          <div v-if="permErrors.menus" class="field-error">{{ permErrors.menus }}</div>
+          <div v-if="permMenuAll" class="info-line" style="margin-top: 10px">
+            当前为「全部菜单（不限制）」：该角色可见全部菜单，不做单项限制。关闭上方开关后，可按分组勾选需要显示的菜单。
+          </div>
+          <div v-else class="perm-menu-groups">
+            <label class="perm-menu-item perm-menu-all">
+              <input type="checkbox" :checked="permMenuAllSelected" :indeterminate.prop="permMenuPartSelected"
+                     @change="toggleAllMenusChecked($event.target.checked)" />
+              <b>全选（{{ permForm.menus.length }} / {{ permMenus.length }}）</b>
             </label>
+            <div v-for="group in permMenuGroups" :key="group.title" class="perm-menu-group">
+              <label class="perm-menu-group-head">
+                <input type="checkbox" :checked="menuGroupAll(group.items)" :indeterminate.prop="menuGroupPart(group.items)"
+                       @change="toggleMenuGroup(group.items, $event.target.checked)" />
+                <b>{{ group.title }}</b>
+                <span class="small muted">{{ menuGroupCount(group.items) }} / {{ group.items.length }}</span>
+              </label>
+              <div class="perm-menus">
+                <label v-for="menu in group.items" :key="menu.path" class="perm-menu-item">
+                  <input v-model="permForm.menus" type="checkbox" :value="menu.path" @change="permMenuAll = false" />
+                  <span>{{ menu.label }}</span>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1165,7 +1184,7 @@
       </div>
     </div>
 
-    <div class="save-bar" :class="{ 'is-dirty': dirtyUnitIds.length, 'is-blocked': isBlocked }" aria-live="polite">
+    <div v-if="showSaveBar" class="save-bar" :class="{ 'is-dirty': dirtyUnitIds.length, 'is-blocked': isBlocked }" aria-live="polite">
       <div class="save-bar-info">
         <div class="save-bar-status">
           <b v-if="savingAny">保存中…</b>
@@ -1179,10 +1198,11 @@
         <div v-if="dirtyUnitIds.length" class="save-bar-chips">
           <button v-for="id in dirtyUnitIds" :key="id" type="button" class="save-chip"
                   :class="{ 'is-blocked': unitStatus[id] !== 'ready' || unitErrorCount(id) }"
-                  :title="`${unitMeta[id].scope}；点击只保存该单元`" @click="saveSingleUnit(id)">
+                  :title="`${unitMeta[id].scope}；点击定位到对应设置，不会直接保存`" @click="focusUnit(id)">
             {{ unitMeta[id].label }} · {{ unitDirty[id].length }} 项
             <span v-if="unitStatus[id] === 'error'" class="chip-warn">读取失败</span>
             <span v-else-if="unitErrorCount(id)" class="chip-warn">{{ unitErrorCount(id) }} 项待修正</span>
+            <span class="chip-hint">定位</span>
           </button>
         </div>
         <div v-if="saveResult.text" class="save-bar-result" :class="'is-' + saveResult.tone" role="status">
@@ -1680,7 +1700,7 @@ const TAB_SECTIONS = {
   ],
   pay: [
     { id: 'pay', label: '家长端在线支付' },
-    { id: 'v3', label: '前台扫码收款（APIv3）' },
+    { id: 'v3', label: '前台扫码收款' },
     { id: 'contract', label: '合同模板' }
   ],
   access: [
@@ -1752,32 +1772,60 @@ const sectionOfTab = (tab, section) => {
   const list = TAB_SECTIONS[tab] || []
   return list.some((item) => item.id === section) ? section : (list[0]?.id || '')
 }
+// ===== 定位：按“顶栏 + 吸顶页签 + 吸顶分区”实际高度留出偏移 =====
+const stickyOffset = ref(84)
+const pageStyle = computed(() => ({ '--settings-sticky-offset': `${stickyOffset.value}px` }))
+const measureSticky = () => {
+  const top = document.querySelector('.top')?.offsetHeight || 0
+  const tabs = document.querySelector('.settings-tabs')?.offsetHeight || 0
+  const sections = document.querySelector('.settings-sections')?.offsetHeight || 0
+  stickyOffset.value = Math.round(top + tabs + sections + 10)
+  const root = document.documentElement
+  root.style.setProperty('--settings-topbar-h', `${top}px`)
+  root.style.setProperty('--settings-tabs-h', `${tabs}px`)
+}
+const scrollToElement = (el, behavior = 'smooth') => {
+  if (!el) return
+  const top = window.scrollY + el.getBoundingClientRect().top - stickyOffset.value
+  window.scrollTo({ top: Math.max(0, top), behavior })
+}
 const scrollToSection = (section, behavior = 'smooth') => {
-  const el = document.getElementById(SECTION_ELEMENT[section] || '')
-  if (el) el.scrollIntoView({ behavior, block: 'start' })
+  scrollToElement(document.getElementById(SECTION_ELEMENT[section] || ''), behavior)
 }
-// 首次进入时路由 scrollBehavior 会在挂载后再回顶一次，延迟校正一次确保深链落点准确
-const landSection = (section) => {
-  scrollToSection(section, 'auto')
-  setTimeout(() => {
-    const el = document.getElementById(SECTION_ELEMENT[section] || '')
-    if (!el) return
-    const top = el.getBoundingClientRect().top
-    if (top < -120 || top > 420) el.scrollIntoView({ behavior: 'auto', block: 'start' })
-  }, 400)
+// 390 下页签条横向滚动：当前页签自动进入视口，避免第 4/5 个看不到
+const ensureTabVisible = (tab) => {
+  const bar = document.querySelector('.settings-tabs')
+  const btn = bar?.querySelector(`button[data-tab="${tab}"]`)
+  if (!bar || !btn) return
+  const left = btn.offsetLeft - (bar.clientWidth - btn.offsetWidth) / 2
+  bar.scrollTo({ left: Math.max(0, left), behavior: 'smooth' })
 }
-const syncUrl = async () => {
+// 只有显式 ?section=（或旧锚点）才滚动定位；?tab= 只切页签并回顶
+const locationState = () => {
+  const hash = String(route.hash || '').replace(/^#/, '')
+  const querySection = String(route.query.section || '')
+  const explicit = Boolean(hash && LEGACY_HASH[hash])
+    || Boolean(querySection && (LEGACY_SECTION_TAB[querySection]
+      || Object.values(TAB_SECTIONS).some((list) => list.some((item) => item.id === querySection))))
+  return { hash, querySection, explicit }
+}
+const syncUrl = async (includeSection) => {
   const tab = activeTab.value
-  const section = activeSection.value
-  if (String(route.query.tab || '') === tab && String(route.query.section || '') === section && !route.hash) return
+  const query = { tab }
+  if (includeSection) query.section = activeSection.value
+  const sameTab = String(route.query.tab || '') === tab
+  const sameSection = includeSection
+    ? String(route.query.section || '') === activeSection.value
+    : !route.query.section
+  if (sameTab && sameSection && !route.hash) return
   // 等路由滚动（scrollBehavior 回顶）结束再定位，避免被强行拉回顶部
-  await router.replace({ path: '/pc/settings', query: { ...route.query, tab, section }, hash: '' })
+  await router.replace({ path: '/pc/settings', query, hash: '' })
 }
 // 解析 URL：query 优先，其次旧 hash；未识别的 tab 回落到业务规则，不白屏
 const applyLocation = () => {
+  const { hash, explicit } = locationState()
   let tab = String(route.query.tab || '')
   let section = String(route.query.section || '')
-  const hash = String(route.hash || '').replace(/^#/, '')
   if (hash && LEGACY_HASH[hash]) {
     [tab, section] = LEGACY_HASH[hash]
   }
@@ -1788,28 +1836,53 @@ const applyLocation = () => {
   const changed = activeTab.value !== tab || activeSection.value !== nextSection
   activeTab.value = tab
   activeSection.value = nextSection
-  return changed
+  return { changed, explicit }
 }
 const selectTab = async (tab) => {
   if (tab === activeTab.value) return
   activeTab.value = tab
   activeSection.value = (TAB_SECTIONS[tab] || [])[0]?.id || ''
-  await syncUrl()
+  await syncUrl(false)
   await nextTick()
+  ensureTabVisible(tab)
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 const jumpTo = async (section) => {
   const owner = Object.keys(TAB_SECTIONS).find((tab) => TAB_SECTIONS[tab].some((item) => item.id === section))
   if (owner && owner !== activeTab.value) activeTab.value = owner
   activeSection.value = section
-  await syncUrl()
+  await syncUrl(true)
   await nextTick()
   scrollToSection(section)
 }
-watch(() => route.fullPath, async () => {
-  if (!applyLocation()) return
+const UNIT_SECTION = {
+  'org-rules': 'lead', 'points-rules': 'points',
+  'payment-v2': 'pay', 'pay-v3': 'v3', contract: 'contract',
+  'role-perm': 'menus', 'action-perms': 'actions', 'action-enforce': 'enforce'
+}
+// 保存条 chip 只做定位，不直接保存，避免像状态徽标却触发写操作
+const focusUnit = async (id) => {
+  const tab = UNIT_TAB[id]
+  if (!tab) return
+  if (tab !== activeTab.value) {
+    activeTab.value = tab
+    await nextTick()
+    ensureTabVisible(tab)
+  }
+  if (UNIT_SECTION[id]) activeSection.value = UNIT_SECTION[id]
   await nextTick()
-  landSection(activeSection.value)
+  scrollToElement(document.getElementById(unitMeta[id].card))
+}
+const showSaveBar = computed(() => !(activeTab.value === 'display'
+  && !dirtyUnitIds.value.length && !loadFailedUnits.value.length))
+watch(() => route.fullPath, async () => {
+  const loc = applyLocation()
+  if (!loc.changed) return
+  await nextTick()
+  measureSticky()
+  ensureTabVisible(activeTab.value)
+  if (loc.explicit) scrollToSection(activeSection.value, 'auto')
+  else window.scrollTo({ top: 0, behavior: 'auto' })
 })
 // 深链直接落在折叠卡时自动展开，避免“到了分区却看不到配置”
 watch(activeSection, (section) => {
@@ -2269,12 +2342,20 @@ const testAsr = async () => {
   }
 }
 
+let userScrolledSinceMount = false
+const markUserScrolled = () => { userScrolledSinceMount = true }
+
 onMounted(async () => {
-  // 深链与旧锚点先定位页签，再读取配置，避免落在错误分区
-  applyLocation()
-  await syncUrl()
+  const loc = applyLocation()
+  if (route.query.tab || route.query.section || route.hash) await syncUrl(loc.explicit)
   await nextTick()
-  landSection(activeSection.value)
+  measureSticky()
+  ensureTabVisible(activeTab.value)
+  // 直接进入 / 仅 ?tab=：首屏保持顶部，页头与 5 个页签都可见
+  if (!loc.explicit) window.scrollTo({ top: 0, behavior: 'auto' })
+  window.addEventListener('wheel', markUserScrolled, { passive: true, once: true })
+  window.addEventListener('touchstart', markUserScrolled, { passive: true, once: true })
+  window.addEventListener('resize', measureSticky)
   // 每个保存单元独立读取：任一失败只影响该单元，且该单元保存会被禁用
   await Promise.all([
     reloadUnit('org-rules', { force: true }),
@@ -2290,12 +2371,53 @@ onMounted(async () => {
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }
+  // 数据加载完后按最终高度再定位一次；用户已滚动则不再打扰
+  await nextTick()
+  measureSticky()
+  if (loc.explicit && !userScrolledSinceMount) scrollToSection(activeSection.value, 'auto')
+  else if (!loc.explicit) window.scrollTo({ top: 0, behavior: 'auto' })
 })
 
 // ===== 角色与权限：菜单可见性、导出开关与家长手机号脱敏 =====
 const permRoles = ref({})
 const permMenus = ref([])
 const permRole = ref('SALES')
+// 菜单按业务分组展示，组头与全选支持半选状态，避免 52 项平铺无从下手
+const MENU_GROUP_RULES = [
+  { title: '工作台', paths: ['/pc/dashboard', '/pc/todos'] },
+  { title: '线索与营销', paths: ['/pc/leads', '/pc/dormant', '/pc/channels', '/pc/intake', '/pc/quality', '/pc/scripts', '/pc/trials', '/pc/referrals', '/pc/assets', '/pc/marketing', '/pc/marketing-data', '/pc/wecom'] },
+  { title: '教务与课程', paths: ['/pc/courses', '/pc/coursewares', '/pc/lessons', '/pc/courseware-review', '/pc/courseware-logs', '/pc/classes', '/pc/schedule-board', '/pc/one-on-one'] },
+  { title: '学员与考勤', paths: ['/pc/students', '/pc/leave', '/pc/makeups', '/pc/student-changes', '/pc/message-center', '/pc/checkin', '/pc/feedback', '/pc/homework', '/pc/album', '/pc/assessments', '/pc/assessment', '/pc/growth', '/pc/survey', '/pc/parent-meetings'] },
+  { title: '财务与订单', paths: ['/pc/orders', '/pc/renewals', '/pc/inventory', '/pc/purchase', '/pc/notices', '/pc/reports', '/pc/payroll', '/pc/credits'] },
+  { title: '组织与设置', paths: ['/pc/campuses', '/pc/staff', '/pc/wecom-accounts', '/pc/wechat-mp', '/pc/knowledge', '/pc/import', '/pc/settings', '/pc/platform'] }
+]
+const permMenuGroups = computed(() => {
+  const groups = MENU_GROUP_RULES.map((rule) => ({
+    title: rule.title,
+    items: permMenus.value.filter((menu) => rule.paths.includes(menu.path))
+  }))
+  const used = new Set(MENU_GROUP_RULES.flatMap((rule) => rule.paths))
+  const rest = permMenus.value.filter((menu) => !used.has(menu.path))
+  if (rest.length) groups.push({ title: '其他', items: rest })
+  return groups.filter((group) => group.items.length)
+})
+const menuSelected = (path) => permForm.menus.includes(path)
+const menuGroupCount = (items) => items.filter((item) => menuSelected(item.path)).length
+const menuGroupAll = (items) => items.length > 0 && menuGroupCount(items) === items.length
+const menuGroupPart = (items) => {
+  const count = menuGroupCount(items)
+  return count > 0 && count < items.length
+}
+const permMenuAllSelected = computed(() => permMenus.value.length > 0 && permForm.menus.length === permMenus.value.length)
+const permMenuPartSelected = computed(() => permForm.menus.length > 0 && permForm.menus.length < permMenus.value.length)
+const toggleAllMenusChecked = (checked) => {
+  permForm.menus = checked ? permMenus.value.map((menu) => menu.path) : []
+}
+const toggleMenuGroup = (items, checked) => {
+  const paths = items.map((item) => item.path)
+  if (checked) permForm.menus = [...new Set([...permForm.menus, ...paths])]
+  else permForm.menus = permForm.menus.filter((path) => !paths.includes(path))
+}
 const newRole = ref('')
 const permSaving = ref(false)
 const permReason = ref('')
@@ -2325,6 +2447,7 @@ const applyRole = () => {
 }
 
 const toggleAllMenus = () => {
+  delete permErrors.menus
   if (permMenuAll.value) {
     // 从“不限”切到“限定”：先列出全部菜单，再由用户取消不需要的项
     permMenuAll.value = false
@@ -2424,6 +2547,8 @@ const addRole = async () => {
     }, permReason.value.trim())
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
+    // 后端返回的 roles 不含仅存在于动作矩阵的财务角色，先补齐再从下拉展示
+    ensureActionRoles()
     permRole.value = role
     newRole.value = ''
     permReason.value = ''
@@ -2450,6 +2575,7 @@ const removeRole = async () => {
   try {
     const data = await permissionApi.remove(permRole.value, permReason.value.trim())
     permRoles.value = data.roles || {}
+    ensureActionRoles()
     permRole.value = 'SALES'
     permReason.value = ''
     applyRole()
@@ -2805,13 +2931,24 @@ const cancelSave = () => {
   return error
 }
 
+// 显式勾选模式下不允许空列表：后端把空菜单当成“不限制”，会与界面语义相反
+const validateRolePerm = () => {
+  const reasonOk = validatePermReason()
+  if (!permMenuAll.value && !permForm.menus.length) {
+    permErrors.menus = '至少选择一个菜单；若不想限制菜单，请开启「全部菜单（不限制）」'
+    return false
+  }
+  delete permErrors.menus
+  return reasonOk
+}
+
 const unitValidators = {
   'org-rules': () => validateSettings(),
   'points-rules': () => validatePoints(),
   'payment-v2': () => validatePayment(),
   'pay-v3': () => validateV3(),
   'contract': () => validateContract(),
-  'role-perm': () => validatePermReason(),
+  'role-perm': () => validateRolePerm(),
   'action-perms': () => validatePermReason(),
   'action-enforce': () => validateEnforceReason()
 }
@@ -2892,6 +3029,8 @@ const unitSavers = {
       }, permReason.value.trim())
       permRoles.value = data.roles || permRoles.value
       permMenus.value = data.menus || permMenus.value
+      // 保存响应会覆盖角色列表：合并回财务等动作角色，避免 FINANCE 从下拉消失
+      ensureActionRoles()
       applyRole()
       return []
     } finally {
@@ -3132,17 +3271,18 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .settings-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.settings-tabs { position: sticky; top: var(--settings-topbar-h, 74px); z-index: 18; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .97); box-shadow: 0 6px 18px rgba(30, 50, 40, .06); backdrop-filter: blur(6px); }
 .settings-tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 0; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; }
 .settings-tabs button:hover { background: var(--pine-soft, #EDF5F0); color: var(--pine-deep); }
 .settings-tabs button.on { background: var(--pine); color: #fff; font-weight: 600; }
 .tab-dirty { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--amber-soft, #FDF6E7); color: var(--amber, #A97417); font-size: 11px; line-height: 18px; text-align: center; }
 .settings-tabs button.on .tab-dirty { background: rgba(255, 255, 255, .22); color: #fff; }
-.settings-sections { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.settings-sections { position: sticky; top: calc(var(--settings-topbar-h, 74px) + var(--settings-tabs-h, 48px)); z-index: 17; display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 8px 6px; background: rgba(248, 246, 239, .97); backdrop-filter: blur(6px); border-bottom: 1px solid rgba(0, 0, 0, .04); }
 .settings-sections button { padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font-size: 12px; cursor: pointer; }
 .settings-sections button:hover { border-color: var(--pine); color: var(--pine-deep); }
 .settings-sections button.on { border-color: var(--pine); background: var(--pine-soft, #EDF5F0); color: var(--pine-deep); font-weight: 600; }
 .settings-layout.has-tabs { display: block; }
-.card[id^="set-"] { scroll-margin-top: 84px; }
+.card[id^="set-"] { scroll-margin-top: var(--settings-sticky-offset, 84px); }
 .page-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 10px 13px; border-radius: var(--r-sm); background: var(--amber-soft, #FDF6E7); border-left: 2px solid var(--amber, #A97417); color: var(--ink-1); font-size: 12.5px; }
 .page-summary.is-error { background: var(--cinnabar-soft); border-left-color: var(--cinnabar); }
 .page-summary b { color: var(--pine-deep); }
@@ -3160,6 +3300,8 @@ onBeforeUnmount(() => {
 .save-bar-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .save-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font-size: 11.5px; cursor: pointer; }
 .save-chip:hover { border-color: var(--pine); color: var(--pine-deep); }
+.chip-hint { color: var(--ink-3); font-size: 10.5px; }
+.save-chip:hover .chip-hint { color: var(--pine-deep); }
 .save-chip.is-blocked { border-color: var(--cinnabar); color: var(--cinnabar); }
 .chip-warn { color: var(--cinnabar); font-size: 11px; }
 .save-bar-result { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: var(--r-sm); background: var(--jade-soft, #EDF5F0); color: var(--ink-1); font-size: 12.5px; line-height: 1.6; }
@@ -3203,7 +3345,11 @@ onBeforeUnmount(() => {
 .perm-menu-item.is-locked { color: var(--ink-3); }
 .perm-menu-item.is-locked input { cursor: not-allowed; }
 .perm-switches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.perm-menus { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 10px; margin-top: 10px; max-height: 320px; overflow-y: auto; }
+.perm-menus { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 10px; margin-top: 8px; }
+.perm-menu-groups { margin-top: 12px; max-height: 360px; overflow-y: auto; padding-right: 4px; }
+.perm-menu-group { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.perm-menu-group-head { display: flex; align-items: center; gap: 8px; color: var(--pine-deep); font-size: 12.5px; cursor: pointer; }
+.perm-menu-all { padding: 7px 10px; border-radius: var(--r-sm); background: var(--pine-soft, #EDF5F0); color: var(--pine-deep); }
 .perm-menu-item { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
 .goods-form { margin-top: 12px; padding: 12px; border: 1px dashed var(--line); border-radius: 12px; background: #fff; }
 .redemption-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -3218,12 +3364,21 @@ onBeforeUnmount(() => {
 .stock-warn { margin-top: 2px; color: var(--cinnabar); font-size: 11.5px; }
 
 @media (max-width: 860px) {
-  .settings-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .settings-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 20px), transparent 100%); }
   .settings-tabs::-webkit-scrollbar { display: none; }
-  .settings-tabs button { flex: none; min-height: 40px; }
-  .settings-sections { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .settings-tabs button { flex: none; min-height: 44px; scroll-snap-align: center; padding: 0 14px; }
+  .settings-sections { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
   .settings-sections::-webkit-scrollbar { display: none; }
-  .settings-sections button { flex: none; min-height: 34px; }
+  .settings-sections button { flex: none; min-height: 44px; scroll-snap-align: start; padding: 0 14px; }
+  /* 触控命中区：视觉不放大，靠内边距与整行高度到 44px */
+  .save-bar .btn, .save-chip, .seg button, .seg-toggle, .theme-card { min-height: 44px; }
+  .save-chip { padding: 0 14px; }
+  .save-chip .chip-hint { display: none; }
+  .input, .select, textarea.input { min-height: 44px; }
+  .switch-row, .perm-menu-item, .perm-menu-group-head, .clear-flag, .perm-menu-all { min-height: 44px; }
+  .perm-menu-item, .perm-menu-group-head { display: flex; align-items: center; }
   .pay-compare { grid-template-columns: 1fr; }
   .rule-preview { grid-template-columns: 1fr; }
   .role-grid, .perm-switches { grid-template-columns: 1fr; }
