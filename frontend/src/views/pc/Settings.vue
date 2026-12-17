@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">系统设置</div>
-        <div class="page-sub">公海、转介绍、积分礼品、在线支付、合同模板与考勤规则对全机构生效，保存后立即生效</div>
+        <div class="page-sub">{{ tabDesc }}</div>
       </div>
     </div>
 
@@ -21,23 +21,23 @@
       </button>
     </div>
 
-    <div class="settings-layout">
-      <nav class="settings-nav" aria-label="设置分区">
-        <div class="nav-group-label">外观</div>
-        <button :class="{ on: activeSection === 'appearance' }" @click="jumpTo('appearance')">外观与主题</button>
-        <div class="nav-group-label">业务规则</div>
-        <button :class="{ on: activeSection === 'lead' }" @click="jumpTo('lead')">线索与转介绍</button>
-        <button :class="{ on: activeSection === 'tv' }" @click="jumpTo('tv')">投屏与学员积分</button>
-        <button :class="{ on: activeSection === 'attendance' }" @click="jumpTo('attendance')">唤醒与考勤</button>
-        <div class="nav-group-label">收款与合同</div>
-        <button :class="{ on: activeSection === 'pay' }" @click="jumpTo('pay')">在线支付与合同</button>
-        <div class="nav-group-label">安全与工具</div>
-        <button :class="{ on: activeSection === 'perm' }" @click="jumpTo('perm')">角色与权限</button>
-        <button :class="{ on: activeSection === 'other' }" @click="jumpTo('other')">语音与其他入口</button>
-        <button :class="{ on: activeSection === 'repair' }" @click="jumpTo('repair')">数据修复</button>
-      </nav>
+    <div class="settings-tabs" role="tablist" aria-label="设置分区">
+      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab"
+              :aria-selected="activeTab === tab.id" :class="{ on: activeTab === tab.id }"
+              @click="selectTab(tab.id)">
+        <span>{{ tab.label }}</span>
+        <span v-if="tabDirtyCount(tab.id)" class="tab-dirty"
+              :title="`${tabDirtyCount(tab.id)} 项未保存`">{{ tabDirtyCount(tab.id) }}</span>
+      </button>
+    </div>
+    <div class="settings-sections" aria-label="当前页签分区">
+      <button v-for="sec in currentSections" :key="sec.id" type="button"
+              :class="{ on: activeSection === sec.id }" @click="jumpTo(sec.id)">{{ sec.label }}</button>
+    </div>
 
+    <div class="settings-layout has-tabs">
       <div class="settings-main">
+        <div v-show="activeTab === 'display'" class="tab-panel" role="tabpanel" aria-label="外观与集成" data-tab-panel="display">
         <div id="set-appearance" class="card">
           <div class="card-title">外观</div>
           <div class="small muted" style="margin-top: 4px">
@@ -63,6 +63,36 @@
           </div>
         </div>
 
+    <div class="card" style="margin-top: 16px" id="set-tv">
+      <div class="row">
+        <div>
+          <div class="card-title">数据大屏投屏 <span class="scope-tag">即时生效 · 无需保存</span></div>
+          <div class="small muted" style="margin-top: 4px">
+            电视浏览器打开链接即可免登录查看；链接仅可只读访问本机构全部校区，不能切换或读取其他校区，也不能执行写操作。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" :disabled="tvShareLoading" @click="loadTvShareLink">
+          {{ tvShareLoading ? '生成中…' : '刷新链接' }}
+        </button>
+      </div>
+      <div class="field-row" style="margin-top: 12px">
+        <div class="field" style="flex: 1">
+          <label>投屏链接（包含机构只读凭证，请勿公开传播）</label>
+          <input v-model="tvShareUrl" class="input mono" readonly placeholder="点击「生成 / 复制链接」获取" />
+        </div>
+      </div>
+      <div class="row" style="margin-top: 8px; flex-wrap: wrap">
+        <button class="btn btn-sm btn-primary" :disabled="tvShareLoading" @click="copyTvShareLink">复制投屏链接</button>
+        <button class="btn btn-sm btn-ghost" :disabled="tvShareResetting" @click="resetTvShareToken">
+          {{ tvShareResetting ? '重置中…' : '重置投屏码' }}
+        </button>
+        <span class="small muted">重置后旧链接立即失效；不影响正常账号登录与校区锁定。</span>
+      </div>
+    </div>
+
+        </div>
+        <div v-show="activeTab === 'rules'" class="tab-panel" role="tabpanel" aria-label="业务规则" data-tab-panel="rules">
     <div class="card" id="set-lead">
       <div class="card-title">
         线索公海规则
@@ -154,34 +184,6 @@
           <div v-if="serverWarningText('referralRewardAmount')" class="field-warning">{{ serverWarningText('referralRewardAmount') }}</div>
           <div class="small muted" style="margin-top: 4px">选择现金红包时默认发放的金额，不能小于 0</div>
         </div>
-      </div>
-    </div>
-
-    <div class="card" style="margin-top: 16px" id="set-tv">
-      <div class="row">
-        <div>
-          <div class="card-title">数据大屏投屏 <span class="scope-tag">即时生效 · 无需保存</span></div>
-          <div class="small muted" style="margin-top: 4px">
-            电视浏览器打开链接即可免登录查看；链接仅可只读访问本机构全部校区，不能切换或读取其他校区，也不能执行写操作。
-          </div>
-        </div>
-        <span class="spacer"></span>
-        <button class="btn btn-sm" :disabled="tvShareLoading" @click="loadTvShareLink">
-          {{ tvShareLoading ? '生成中…' : '刷新链接' }}
-        </button>
-      </div>
-      <div class="field-row" style="margin-top: 12px">
-        <div class="field" style="flex: 1">
-          <label>投屏链接（包含机构只读凭证，请勿公开传播）</label>
-          <input v-model="tvShareUrl" class="input mono" readonly placeholder="点击「生成 / 复制链接」获取" />
-        </div>
-      </div>
-      <div class="row" style="margin-top: 8px; flex-wrap: wrap">
-        <button class="btn btn-sm btn-primary" :disabled="tvShareLoading" @click="copyTvShareLink">复制投屏链接</button>
-        <button class="btn btn-sm btn-ghost" :disabled="tvShareResetting" @click="resetTvShareToken">
-          {{ tvShareResetting ? '重置中…' : '重置投屏码' }}
-        </button>
-        <span class="small muted">重置后旧链接立即失效；不影响正常账号登录与校区锁定。</span>
       </div>
     </div>
 
@@ -348,6 +350,131 @@
       </div>
     </div>
 
+    <div class="card" style="margin-top: 16px" id="set-attendance">
+      <div class="card-title">沉睡客户与自动唤醒</div>
+      <div class="small muted" style="margin-top: 4px">
+        长期未跟进且未成交、试听后长期未转化的客户会自动判定为沉睡，系统生成站内待办并推荐跟进话术；
+        企微、短信触达按下面的开关自动执行，也可以到「沉睡客户」页手动唤醒。
+      </div>
+      <div class="field-row" style="margin-top: 16px">
+        <div class="field">
+          <label>未跟进且未成交（天）</label>
+          <input id="f-dormantInactiveDays" v-model.number="form.dormantInactiveDays" type="number" min="1" max="365" class="input"
+                 :class="{ 'input-invalid': settingsErrors.dormantInactiveDays }"
+                 @blur="validateSettingsField('dormantInactiveDays')" />
+          <div v-if="settingsErrors.dormantInactiveDays" class="field-error">{{ settingsErrors.dormantInactiveDays }}</div>
+          <div v-if="serverWarningText('dormantInactiveDays')" class="field-warning">{{ serverWarningText('dormantInactiveDays') }}</div>
+          <div class="small muted" style="margin-top: 4px">超过这个天数没有跟进记录且尚未成交，判定为沉睡客户（1–365）</div>
+        </div>
+        <div class="field">
+          <label>试听未转化（天）</label>
+          <input id="f-dormantTrialDays" v-model.number="form.dormantTrialDays" type="number" min="1" max="365" class="input"
+                 :class="{ 'input-invalid': settingsErrors.dormantTrialDays }"
+                 @blur="validateSettingsField('dormantTrialDays')" />
+          <div v-if="settingsErrors.dormantTrialDays" class="field-error">{{ settingsErrors.dormantTrialDays }}</div>
+          <div v-if="serverWarningText('dormantTrialDays')" class="field-warning">{{ serverWarningText('dormantTrialDays') }}</div>
+          <div class="small muted" style="margin-top: 4px">试听结束后超过这个天数还没报名，判定为沉睡客户（1–365）</div>
+        </div>
+      </div>
+      <div class="field" style="margin-top: 12px">
+        <label>沉睡超期自动回收公海</label>
+        <div class="seg" style="margin-bottom: 8px">
+          <button type="button" :class="{ on: recycleMode === 'remind' }" @click="setRecycleMode('remind')">
+            只提醒，不回收
+          </button>
+          <button type="button" :class="{ on: recycleMode === 'days' }" @click="setRecycleMode('days')">
+            沉睡 N 天后回收公海
+          </button>
+        </div>
+        <input v-if="recycleMode === 'days'" id="f-dormantRecycleDays" v-model.number="form.dormantRecycleDays"
+               type="number" min="1" max="3650" class="input"
+               :class="{ 'input-invalid': settingsErrors.dormantRecycleDays }"
+               @blur="validateSettingsField('dormantRecycleDays')" />
+        <div v-else id="f-dormantRecycleDays" class="choice-static" tabindex="-1">只提醒，不自动回收（保存为 0）</div>
+        <div v-if="settingsErrors.dormantRecycleDays" class="field-error">{{ settingsErrors.dormantRecycleDays }}</div>
+        <div v-if="serverWarningText('dormantRecycleDays')" class="field-warning">{{ serverWarningText('dormantRecycleDays') }}</div>
+        <div class="small muted" style="margin-top: 4px">
+          选「N 天后回收」时填 1–3650 天；选「只提醒」时保存为 0，不会把客户放回公海
+        </div>
+      </div>
+      <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
+        <button type="button" class="switch-row" :class="{ on: form.wakeWecomEnabled }"
+                @click="form.wakeWecomEnabled = !form.wakeWecomEnabled">
+          <span class="switch" :class="{ on: form.wakeWecomEnabled }"><i></i></span>
+          <span class="switch-text">
+            <b>企微自动触达</b>
+            <em class="small muted">识别到沉睡时，自动给已绑定企微的家长发一条唤醒消息</em>
+          </span>
+        </button>
+        <button type="button" class="switch-row" :class="{ on: form.wakeSmsEnabled }"
+                @click="form.wakeSmsEnabled = !form.wakeSmsEnabled">
+          <span class="switch" :class="{ on: form.wakeSmsEnabled }"><i></i></span>
+          <span class="switch-text">
+            <b>短信自动触达</b>
+            <em class="small muted">识别到沉睡时，自动给家长手机号发一条唤醒短信（需先配置短信）</em>
+          </span>
+        </button>
+      </div>
+      <div class="info-line" style="margin-top: 12px">
+        站内待办与话术推荐默认开启，可在「沉睡客户」页一键唤醒或忽略；自动触达只在第一次识别到沉睡时发送一次，避免重复打扰家长。
+      </div>
+      <div class="info-line" style="margin-top: 8px">
+        当前策略：企微自动触达{{ form.wakeWecomEnabled ? '已开启' : '关闭' }} · 短信自动触达{{ form.wakeSmsEnabled ? '已开启' : '关闭' }} ·
+        {{ recycleMode === 'days' ? '沉睡满 ' + form.dormantRecycleDays + ' 天回收公海' : '只提醒，不回收公海' }}
+      </div>
+      <div v-if="dormantOnlyRemind" class="info-line" style="margin-top: 8px">
+        当前仅提醒，不会自动触达/回收
+      </div>
+    </div>
+
+
+    <div class="card" style="margin-top: 16px" id="set-attendance-rules">
+      <div class="card-title">考勤规则</div>
+      <div class="small muted" style="margin-top: 4px">
+        点名时按下面的容差提示迟到异常；系统每天在设定时间扫一遍当天考勤，
+        把「缺勤未请假」与「迟到超过容差」的记录生成老师待办。
+      </div>
+      <div class="field-row" style="margin-top: 16px">
+        <div class="field">
+          <label>迟到容差（分钟）</label>
+          <input id="f-attendanceLateToleranceMinutes" v-model.number="form.attendanceLateToleranceMinutes" type="number" min="0" max="240" class="input"
+                 :class="{ 'input-invalid': settingsErrors.attendanceLateToleranceMinutes }"
+                 @blur="validateSettingsField('attendanceLateToleranceMinutes')" />
+          <div v-if="settingsErrors.attendanceLateToleranceMinutes" class="field-error">{{ settingsErrors.attendanceLateToleranceMinutes }}</div>
+          <div v-if="serverWarningText('attendanceLateToleranceMinutes')" class="field-warning">{{ serverWarningText('attendanceLateToleranceMinutes') }}</div>
+          <div class="small muted" style="margin-top: 4px">迟到超过这个分钟数才算异常（0–240）；填 0 表示只要有迟到就提醒</div>
+        </div>
+        <div class="field">
+          <label>每日扫描时间</label>
+          <input id="f-attendanceScanTime" v-model="form.attendanceScanTime" type="time" class="input"
+                 :class="{ 'input-invalid': settingsErrors.attendanceScanTime }"
+                 @blur="validateSettingsField('attendanceScanTime')" />
+          <div v-if="settingsErrors.attendanceScanTime" class="field-error">{{ settingsErrors.attendanceScanTime }}</div>
+          <div v-if="serverWarningText('attendanceScanTime')" class="field-warning">{{ serverWarningText('attendanceScanTime') }}</div>
+          <div class="small muted" style="margin-top: 4px">
+            默认 20:30；当天漏扫可在「班级与排课」的点名抽屉里手动补跑
+          </div>
+        </div>
+      </div>
+      <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
+        <button type="button" class="switch-row" :class="{ on: form.attendanceAbsentNoticeEnabled }"
+                @click="form.attendanceAbsentNoticeEnabled = !form.attendanceAbsentNoticeEnabled">
+          <span class="switch" :class="{ on: form.attendanceAbsentNoticeEnabled }"><i></i></span>
+          <span class="switch-text">
+            <b>缺勤未请假提醒</b>
+            <em class="small muted">学员缺勤且当天没有请假记录时，给老师生成一条核实待办</em>
+          </span>
+        </button>
+      </div>
+      <div class="info-line" style="margin-top: 12px">
+        当前策略：迟到超过 {{ form.attendanceLateToleranceMinutes ?? 15 }} 分钟算异常 ·
+        缺勤未请假提醒{{ form.attendanceAbsentNoticeEnabled ? '已开启' : '关闭' }} ·
+        每天 {{ form.attendanceScanTime || '20:30' }} 自动扫描
+      </div>
+    </div>
+
+        </div>
+        <div v-show="activeTab === 'pay'" class="tab-panel" role="tabpanel" aria-label="收款与支付" data-tab-panel="pay">
     <div class="card" style="margin-top: 16px" id="set-pay">
       <div class="row">
         <div>
@@ -711,129 +838,9 @@
       </div>
     </div>
 
-    <div class="card" style="margin-top: 16px" id="set-attendance">
-      <div class="card-title">沉睡客户与自动唤醒</div>
-      <div class="small muted" style="margin-top: 4px">
-        长期未跟进且未成交、试听后长期未转化的客户会自动判定为沉睡，系统生成站内待办并推荐跟进话术；
-        企微、短信触达按下面的开关自动执行，也可以到「沉睡客户」页手动唤醒。
-      </div>
-      <div class="field-row" style="margin-top: 16px">
-        <div class="field">
-          <label>未跟进且未成交（天）</label>
-          <input id="f-dormantInactiveDays" v-model.number="form.dormantInactiveDays" type="number" min="1" max="365" class="input"
-                 :class="{ 'input-invalid': settingsErrors.dormantInactiveDays }"
-                 @blur="validateSettingsField('dormantInactiveDays')" />
-          <div v-if="settingsErrors.dormantInactiveDays" class="field-error">{{ settingsErrors.dormantInactiveDays }}</div>
-          <div v-if="serverWarningText('dormantInactiveDays')" class="field-warning">{{ serverWarningText('dormantInactiveDays') }}</div>
-          <div class="small muted" style="margin-top: 4px">超过这个天数没有跟进记录且尚未成交，判定为沉睡客户（1–365）</div>
-        </div>
-        <div class="field">
-          <label>试听未转化（天）</label>
-          <input id="f-dormantTrialDays" v-model.number="form.dormantTrialDays" type="number" min="1" max="365" class="input"
-                 :class="{ 'input-invalid': settingsErrors.dormantTrialDays }"
-                 @blur="validateSettingsField('dormantTrialDays')" />
-          <div v-if="settingsErrors.dormantTrialDays" class="field-error">{{ settingsErrors.dormantTrialDays }}</div>
-          <div v-if="serverWarningText('dormantTrialDays')" class="field-warning">{{ serverWarningText('dormantTrialDays') }}</div>
-          <div class="small muted" style="margin-top: 4px">试听结束后超过这个天数还没报名，判定为沉睡客户（1–365）</div>
-        </div>
-      </div>
-      <div class="field" style="margin-top: 12px">
-        <label>沉睡超期自动回收公海</label>
-        <div class="seg" style="margin-bottom: 8px">
-          <button type="button" :class="{ on: recycleMode === 'remind' }" @click="setRecycleMode('remind')">
-            只提醒，不回收
-          </button>
-          <button type="button" :class="{ on: recycleMode === 'days' }" @click="setRecycleMode('days')">
-            沉睡 N 天后回收公海
-          </button>
-        </div>
-        <input v-if="recycleMode === 'days'" id="f-dormantRecycleDays" v-model.number="form.dormantRecycleDays"
-               type="number" min="1" max="3650" class="input"
-               :class="{ 'input-invalid': settingsErrors.dormantRecycleDays }"
-               @blur="validateSettingsField('dormantRecycleDays')" />
-        <div v-else id="f-dormantRecycleDays" class="choice-static" tabindex="-1">只提醒，不自动回收（保存为 0）</div>
-        <div v-if="settingsErrors.dormantRecycleDays" class="field-error">{{ settingsErrors.dormantRecycleDays }}</div>
-        <div v-if="serverWarningText('dormantRecycleDays')" class="field-warning">{{ serverWarningText('dormantRecycleDays') }}</div>
-        <div class="small muted" style="margin-top: 4px">
-          选「N 天后回收」时填 1–3650 天；选「只提醒」时保存为 0，不会把客户放回公海
-        </div>
-      </div>
-      <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
-        <button type="button" class="switch-row" :class="{ on: form.wakeWecomEnabled }"
-                @click="form.wakeWecomEnabled = !form.wakeWecomEnabled">
-          <span class="switch" :class="{ on: form.wakeWecomEnabled }"><i></i></span>
-          <span class="switch-text">
-            <b>企微自动触达</b>
-            <em class="small muted">识别到沉睡时，自动给已绑定企微的家长发一条唤醒消息</em>
-          </span>
-        </button>
-        <button type="button" class="switch-row" :class="{ on: form.wakeSmsEnabled }"
-                @click="form.wakeSmsEnabled = !form.wakeSmsEnabled">
-          <span class="switch" :class="{ on: form.wakeSmsEnabled }"><i></i></span>
-          <span class="switch-text">
-            <b>短信自动触达</b>
-            <em class="small muted">识别到沉睡时，自动给家长手机号发一条唤醒短信（需先配置短信）</em>
-          </span>
-        </button>
-      </div>
-      <div class="info-line" style="margin-top: 12px">
-        站内待办与话术推荐默认开启，可在「沉睡客户」页一键唤醒或忽略；自动触达只在第一次识别到沉睡时发送一次，避免重复打扰家长。
-      </div>
-      <div class="info-line" style="margin-top: 8px">
-        当前策略：企微自动触达{{ form.wakeWecomEnabled ? '已开启' : '关闭' }} · 短信自动触达{{ form.wakeSmsEnabled ? '已开启' : '关闭' }} ·
-        {{ recycleMode === 'days' ? '沉睡满 ' + form.dormantRecycleDays + ' 天回收公海' : '只提醒，不回收公海' }}
-      </div>
-      <div v-if="dormantOnlyRemind" class="info-line" style="margin-top: 8px">
-        当前仅提醒，不会自动触达/回收
-      </div>
-    </div>
 
-
-    <div class="card" style="margin-top: 16px" id="set-attendance-rules">
-      <div class="card-title">考勤规则</div>
-      <div class="small muted" style="margin-top: 4px">
-        点名时按下面的容差提示迟到异常；系统每天在设定时间扫一遍当天考勤，
-        把「缺勤未请假」与「迟到超过容差」的记录生成老师待办。
-      </div>
-      <div class="field-row" style="margin-top: 16px">
-        <div class="field">
-          <label>迟到容差（分钟）</label>
-          <input id="f-attendanceLateToleranceMinutes" v-model.number="form.attendanceLateToleranceMinutes" type="number" min="0" max="240" class="input"
-                 :class="{ 'input-invalid': settingsErrors.attendanceLateToleranceMinutes }"
-                 @blur="validateSettingsField('attendanceLateToleranceMinutes')" />
-          <div v-if="settingsErrors.attendanceLateToleranceMinutes" class="field-error">{{ settingsErrors.attendanceLateToleranceMinutes }}</div>
-          <div v-if="serverWarningText('attendanceLateToleranceMinutes')" class="field-warning">{{ serverWarningText('attendanceLateToleranceMinutes') }}</div>
-          <div class="small muted" style="margin-top: 4px">迟到超过这个分钟数才算异常（0–240）；填 0 表示只要有迟到就提醒</div>
         </div>
-        <div class="field">
-          <label>每日扫描时间</label>
-          <input id="f-attendanceScanTime" v-model="form.attendanceScanTime" type="time" class="input"
-                 :class="{ 'input-invalid': settingsErrors.attendanceScanTime }"
-                 @blur="validateSettingsField('attendanceScanTime')" />
-          <div v-if="settingsErrors.attendanceScanTime" class="field-error">{{ settingsErrors.attendanceScanTime }}</div>
-          <div v-if="serverWarningText('attendanceScanTime')" class="field-warning">{{ serverWarningText('attendanceScanTime') }}</div>
-          <div class="small muted" style="margin-top: 4px">
-            默认 20:30；当天漏扫可在「班级与排课」的点名抽屉里手动补跑
-          </div>
-        </div>
-      </div>
-      <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
-        <button type="button" class="switch-row" :class="{ on: form.attendanceAbsentNoticeEnabled }"
-                @click="form.attendanceAbsentNoticeEnabled = !form.attendanceAbsentNoticeEnabled">
-          <span class="switch" :class="{ on: form.attendanceAbsentNoticeEnabled }"><i></i></span>
-          <span class="switch-text">
-            <b>缺勤未请假提醒</b>
-            <em class="small muted">学员缺勤且当天没有请假记录时，给老师生成一条核实待办</em>
-          </span>
-        </button>
-      </div>
-      <div class="info-line" style="margin-top: 12px">
-        当前策略：迟到超过 {{ form.attendanceLateToleranceMinutes ?? 15 }} 分钟算异常 ·
-        缺勤未请假提醒{{ form.attendanceAbsentNoticeEnabled ? '已开启' : '关闭' }} ·
-        每天 {{ form.attendanceScanTime || '20:30' }} 自动扫描
-      </div>
-    </div>
-
+        <div v-show="activeTab === 'access'" class="tab-panel" role="tabpanel" aria-label="权限与角色" data-tab-panel="access">
     <div class="card" style="margin-top: 16px" id="set-perm">
       <div class="row">
         <div class="card-title" style="margin: 0">
@@ -999,6 +1006,8 @@
       </div>
     </div>
 
+        </div>
+        <div v-show="activeTab === 'advanced'" class="tab-panel" role="tabpanel" aria-label="高级与维护" data-tab-panel="advanced">
     <div class="card" style="margin-top: 16px" id="set-other">
       <div class="row">
         <div class="card-title" style="margin: 0">语音识别（豆包）</div>
@@ -1097,6 +1106,7 @@
         {{ giftBackfill.lastResult }}
       </div>
       </div>
+        </div>
       </div>
     </div>
 
@@ -1170,8 +1180,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { api } from '../../api'
 import { permissionApi } from '../../api/permission'
 import { actionPermApi } from '../../api/actionPermission'
@@ -1556,31 +1566,154 @@ const validateV3 = () => ['notifyUrl', 'refundNotifyUrl', 'h5Domain']
 // ===== 外观主题：calm 默认，legacy 保留历史视觉；写 localStorage，刷新与跨页保持 =====
 const theme = ref(document.documentElement.getAttribute('data-theme') === 'legacy' ? 'legacy' : 'calm')
 const themeName = computed(() => THEMES.find((item) => item.id === theme.value)?.name || 'Calm 蓝')
-const activeSection = ref('appearance')
-const settingsSections = ['appearance', 'lead', 'tv', 'attendance', 'pay', 'perm', 'other', 'repair']
+// ===== 页签与深链：?tab=&section=，旧 #set-xxx 自动重定向（P1-1）=====
+const TABS = [
+  { id: 'rules', label: '业务规则', desc: '维护公海认领、转介绍、沉睡唤醒、考勤与学员积分的判定口径；保存后对后续业务生效，不影响已产生的记录。' },
+  { id: 'pay', label: '收款与支付', desc: '维护家长端在线支付、前台扫码收款与合同模板；只改凭证和文本，不改动已生成的订单与合同。' },
+  { id: 'access', label: '权限与角色', desc: '同一角色在一个页面维护菜单、字段与动作；菜单与字段下次登录生效，动作灰度单独保存。' },
+  { id: 'display', label: '外观与集成', desc: '主题只影响当前浏览器，投屏链接在数据大屏页管理；这里只保留入口说明。' },
+  { id: 'advanced', label: '高级与维护', desc: '低频诊断与一次性写库操作；执行前需二次确认。' }
+]
+const TAB_SECTIONS = {
+  rules: [
+    { id: 'lead', label: '线索公海' },
+    { id: 'referral', label: '转介绍' },
+    { id: 'points', label: '学员积分与礼品' },
+    { id: 'attendance', label: '沉睡与唤醒' },
+    { id: 'attendance-rules', label: '考勤' }
+  ],
+  pay: [
+    { id: 'pay', label: '家长端在线支付' },
+    { id: 'v3', label: '前台扫码收款（APIv3）' },
+    { id: 'contract', label: '合同模板' }
+  ],
+  access: [
+    { id: 'perm', label: '菜单与字段' },
+    { id: 'action-perm', label: '动作权限' }
+  ],
+  display: [
+    { id: 'appearance', label: '主题（仅本机）' },
+    { id: 'tv', label: '投屏链接' }
+  ],
+  advanced: [
+    { id: 'other', label: '语音连通诊断' },
+    { id: 'repair', label: '数据修复' }
+  ]
+}
+const SECTION_ELEMENT = {
+  lead: 'set-lead', referral: 'set-referral', points: 'set-points',
+  attendance: 'set-attendance', 'attendance-rules': 'set-attendance-rules',
+  pay: 'set-pay', v3: 'set-v3', contract: 'set-contract',
+  perm: 'set-perm', 'action-perm': 'set-action-perm',
+  appearance: 'set-appearance', tv: 'set-tv',
+  other: 'set-other', repair: 'set-repair'
+}
+// 旧书签 #set-xxx → 新 tab/section；保留全部历史锚点，避免 404 或落空
+const LEGACY_HASH = {
+  'set-appearance': ['display', 'appearance'],
+  'set-tv': ['display', 'tv'],
+  'set-lead': ['rules', 'lead'],
+  'set-referral': ['rules', 'referral'],
+  'set-points': ['rules', 'points'],
+  'set-attendance': ['rules', 'attendance'],
+  'set-attendance-rules': ['rules', 'attendance-rules'],
+  'set-pay': ['pay', 'pay'],
+  'set-v3': ['pay', 'v3'],
+  'set-contract': ['pay', 'contract'],
+  'set-perm': ['access', 'perm'],
+  'set-action-perm': ['access', 'action-perm'],
+  'set-other': ['advanced', 'other'],
+  'set-repair': ['advanced', 'repair']
+}
+// 旧版左侧导航的分区名（没有对应 URL，但历史外链可能带 ?section=）
+const LEGACY_SECTION_TAB = {
+  appearance: 'display', tv: 'display',
+  lead: 'rules', referral: 'rules', points: 'rules',
+  attendance: 'rules', 'attendance-rules': 'rules',
+  pay: 'pay', v3: 'pay', contract: 'pay',
+  perm: 'access', 'action-perm': 'access',
+  other: 'advanced', repair: 'advanced'
+}
+const UNIT_TAB = {
+  'org-rules': 'rules', 'points-rules': 'rules',
+  'payment-v2': 'pay', 'pay-v3': 'pay', contract: 'pay',
+  'role-perm': 'access', 'action-perms': 'access'
+}
+const route = useRoute()
+const activeTab = ref('rules')
+const activeSection = ref('lead')
+const tabDesc = computed(() => TABS.find((tab) => tab.id === activeTab.value)?.desc || '')
+const currentSections = computed(() => TAB_SECTIONS[activeTab.value] || [])
+const tabDirtyCount = (tab) => UNIT_IDS
+  .filter((id) => UNIT_TAB[id] === tab)
+  .reduce((sum, id) => sum + (unitDirty.value[id] || []).length, 0)
+const sectionOfTab = (tab, section) => {
+  const list = TAB_SECTIONS[tab] || []
+  return list.some((item) => item.id === section) ? section : (list[0]?.id || '')
+}
+const scrollToSection = (section, behavior = 'smooth') => {
+  const el = document.getElementById(SECTION_ELEMENT[section] || '')
+  if (el) el.scrollIntoView({ behavior, block: 'start' })
+}
+// 首次进入时路由 scrollBehavior 会在挂载后再回顶一次，延迟校正一次确保深链落点准确
+const landSection = (section) => {
+  scrollToSection(section, 'auto')
+  setTimeout(() => {
+    const el = document.getElementById(SECTION_ELEMENT[section] || '')
+    if (!el) return
+    const top = el.getBoundingClientRect().top
+    if (top < -120 || top > 420) el.scrollIntoView({ behavior: 'auto', block: 'start' })
+  }, 400)
+}
+const syncUrl = async () => {
+  const tab = activeTab.value
+  const section = activeSection.value
+  if (String(route.query.tab || '') === tab && String(route.query.section || '') === section && !route.hash) return
+  // 等路由滚动（scrollBehavior 回顶）结束再定位，避免被强行拉回顶部
+  await router.replace({ path: '/pc/settings', query: { ...route.query, tab, section }, hash: '' })
+}
+// 解析 URL：query 优先，其次旧 hash；未识别的 tab 回落到业务规则，不白屏
+const applyLocation = () => {
+  let tab = String(route.query.tab || '')
+  let section = String(route.query.section || '')
+  const hash = String(route.hash || '').replace(/^#/, '')
+  if (hash && LEGACY_HASH[hash]) {
+    [tab, section] = LEGACY_HASH[hash]
+  }
+  if (!TABS.some((item) => item.id === tab)) {
+    tab = LEGACY_SECTION_TAB[section] || LEGACY_SECTION_TAB[tab] || 'rules'
+  }
+  const nextSection = sectionOfTab(tab, section || (TAB_SECTIONS[tab] || [])[0]?.id)
+  const changed = activeTab.value !== tab || activeSection.value !== nextSection
+  activeTab.value = tab
+  activeSection.value = nextSection
+  return changed
+}
+const selectTab = async (tab) => {
+  if (tab === activeTab.value) return
+  activeTab.value = tab
+  activeSection.value = (TAB_SECTIONS[tab] || [])[0]?.id || ''
+  await syncUrl()
+  await nextTick()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+const jumpTo = async (section) => {
+  const owner = Object.keys(TAB_SECTIONS).find((tab) => TAB_SECTIONS[tab].some((item) => item.id === section))
+  if (owner && owner !== activeTab.value) activeTab.value = owner
+  activeSection.value = section
+  await syncUrl()
+  await nextTick()
+  scrollToSection(section)
+}
+watch(() => route.fullPath, async () => {
+  if (!applyLocation()) return
+  await nextTick()
+  landSection(activeSection.value)
+})
 const chooseTheme = (id) => {
   theme.value = applyTheme(id)
   notify(theme.value === 'legacy' ? '已切换到经典松绿' : '已切换到 Calm 蓝')
 }
-const jumpTo = (id) => {
-  activeSection.value = id
-  document.getElementById('set-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-let settingsObserver = null
-onMounted(() => {
-  settingsObserver = new IntersectionObserver((entries) => {
-    const visible = entries.filter((entry) => entry.isIntersecting)
-      .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0]
-    if (visible) {
-      activeSection.value = visible.target.id.replace('set-', '')
-    }
-  }, { rootMargin: '-96px 0px -60% 0px', threshold: [0.05, 0.3, 0.6] })
-  settingsSections.forEach((id) => {
-    const el = document.getElementById('set-' + id)
-    if (el) settingsObserver.observe(el)
-  })
-})
-onBeforeUnmount(() => settingsObserver?.disconnect())
 
 const loadV3Config = async () => {
   v3Loading.value = true
@@ -2090,6 +2223,11 @@ const testAsr = async () => {
 }
 
 onMounted(async () => {
+  // 深链与旧锚点先定位页签，再读取配置，避免落在错误分区
+  applyLocation()
+  await syncUrl()
+  await nextTick()
+  landSection(activeSection.value)
   // 每个保存单元独立读取：任一失败只影响该单元，且该单元保存会被禁用
   await Promise.all([
     reloadUnit('org-rules', { force: true }),
@@ -2862,6 +3000,18 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.settings-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.settings-tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 0; border-radius: 9px; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; }
+.settings-tabs button:hover { background: var(--pine-soft, #EDF5F0); color: var(--pine-deep); }
+.settings-tabs button.on { background: var(--pine); color: #fff; font-weight: 600; }
+.tab-dirty { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--amber-soft, #FDF6E7); color: var(--amber, #A97417); font-size: 11px; line-height: 18px; text-align: center; }
+.settings-tabs button.on .tab-dirty { background: rgba(255, 255, 255, .22); color: #fff; }
+.settings-sections { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.settings-sections button { padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font-size: 12px; cursor: pointer; }
+.settings-sections button:hover { border-color: var(--pine); color: var(--pine-deep); }
+.settings-sections button.on { border-color: var(--pine); background: var(--pine-soft, #EDF5F0); color: var(--pine-deep); font-weight: 600; }
+.settings-layout.has-tabs { display: block; }
+.card[id^="set-"] { scroll-margin-top: 84px; }
 .page-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 10px 13px; border-radius: var(--r-sm); background: var(--amber-soft, #FDF6E7); border-left: 2px solid var(--amber, #A97417); color: var(--ink-1); font-size: 12.5px; }
 .page-summary.is-error { background: var(--cinnabar-soft); border-left-color: var(--cinnabar); }
 .page-summary b { color: var(--pine-deep); }
@@ -2928,6 +3078,12 @@ onBeforeUnmount(() => {
 .stock-warn { margin-top: 2px; color: var(--cinnabar); font-size: 11.5px; }
 
 @media (max-width: 860px) {
+  .settings-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .settings-tabs::-webkit-scrollbar { display: none; }
+  .settings-tabs button { flex: none; min-height: 40px; }
+  .settings-sections { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .settings-sections::-webkit-scrollbar { display: none; }
+  .settings-sections button { flex: none; min-height: 34px; }
   .rule-preview { grid-template-columns: 1fr; }
   .link-grid { grid-template-columns: 1fr; }
   .role-grid, .perm-switches { grid-template-columns: 1fr; }
