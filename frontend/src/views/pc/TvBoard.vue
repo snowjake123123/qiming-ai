@@ -25,8 +25,8 @@
         <button type="button" class="tool" title="下一屏" @click="next">下一屏 ›</button>
         <button type="button" class="tool" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏显示' }}</button>
         <button v-if="canManageShare && !shareMode" type="button" class="tool"
-                :disabled="shareLoading" @click="copyShareLink">
-          {{ shareLoading ? '生成中…' : '复制投屏链接' }}
+                :disabled="shareLoading" @click="openSharePanel">
+          投屏链接
         </button>
         <button type="button" class="tool primary" :disabled="loading" @click="load()">
           {{ loading ? '刷新中…' : '立即刷新' }}
@@ -35,6 +35,29 @@
         <button v-else type="button" class="tool" @click="exitBoard">退出大屏</button>
       </div>
     </header>
+
+    <div v-if="sharePanelOpen" class="share-mask" @click.self="sharePanelOpen = false">
+      <div class="share-panel" role="dialog" aria-modal="true" aria-label="投屏链接管理">
+        <div class="share-panel-head">
+          <b>投屏链接管理</b>
+          <button type="button" class="tool" @click="sharePanelOpen = false">关闭</button>
+        </div>
+        <p class="share-panel-tip">
+          电视浏览器打开链接即可免登录只读查看本机构全部校区；链接包含机构只读凭证，请勿公开传播。
+        </p>
+        <input class="share-input" :value="shareUrl" readonly placeholder="点击「刷新链接」生成" aria-label="投屏链接" />
+        <div class="share-actions">
+          <button type="button" class="tool" :disabled="shareLoading" @click="loadShareLink">
+            {{ shareLoading ? '生成中…' : '刷新链接' }}
+          </button>
+          <button type="button" class="tool" :disabled="shareLoading || !shareUrl" @click="copyShareUrl">复制链接</button>
+          <button type="button" class="tool danger" :disabled="shareResetting" @click="resetShareLink">
+            {{ shareResetting ? '重置中…' : '重置投屏码' }}
+          </button>
+        </div>
+        <p class="share-panel-tip">重置后旧链接立即失效，电视需重新打开新链接；不影响账号登录与校区锁定。</p>
+      </div>
+    </div>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
@@ -214,6 +237,9 @@ const canManageShare = computed(() => {
   }
 })
 const shareLoading = ref(false)
+const sharePanelOpen = ref(false)
+const shareUrl = ref('')
+const shareResetting = ref(false)
 const notice = ref('')
 let noticeTimer = null
 
@@ -477,20 +503,54 @@ const copyText = async (text) => {
   if (!copied) throw new Error('copy failed')
 }
 
-const copyShareLink = async () => {
+const flashNotice = (text) => {
+  notice.value = text
+  clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => { notice.value = '' }, 5000)
+}
+
+const loadShareLink = async () => {
   if (shareLoading.value) return
   shareLoading.value = true
   try {
     const result = await tvShareApi.getLink()
     if (!result?.shareUrl) throw new Error('投屏链接生成失败')
-    await copyText(result.shareUrl)
-    notice.value = '投屏链接已复制，可在电视浏览器直接打开；请勿公开传播。'
-    clearTimeout(noticeTimer)
-    noticeTimer = setTimeout(() => { notice.value = '' }, 5000)
+    shareUrl.value = result.shareUrl
   } catch (e) {
-    error.value = e.message || '投屏链接复制失败，请稍后重试'
+    error.value = e.message || '投屏链接读取失败，请稍后重试'
   } finally {
     shareLoading.value = false
+  }
+}
+
+const openSharePanel = async () => {
+  sharePanelOpen.value = true
+  if (!shareUrl.value) await loadShareLink()
+}
+
+const copyShareUrl = async () => {
+  if (!shareUrl.value) return
+  try {
+    await copyText(shareUrl.value)
+    flashNotice('投屏链接已复制，可在电视浏览器直接打开；请勿公开传播。')
+  } catch (e) {
+    error.value = '自动复制失败，请选中输入框中的链接手动复制'
+  }
+}
+
+const resetShareLink = async () => {
+  if (shareResetting.value) return
+  if (!window.confirm('重置后旧投屏链接立即失效，电视需要重新打开新链接。确认重置？')) return
+  shareResetting.value = true
+  try {
+    const result = await tvShareApi.resetLink()
+    if (!result?.shareUrl) throw new Error('投屏链接重置失败')
+    shareUrl.value = result.shareUrl
+    flashNotice('投屏码已重置，请复制新链接并在电视上重新打开。')
+  } catch (e) {
+    error.value = e.message || '投屏链接重置失败'
+  } finally {
+    shareResetting.value = false
   }
 }
 
@@ -734,6 +794,17 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .rail-scroll.auto .rail-track { animation: none; }
 }
+
+/* 投屏链接管理：从系统设置移入数据大屏，保留刷新 / 复制 / 重置完整能力 */
+.share-mask { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(4, 12, 9, .66); }
+.share-panel { width: min(620px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 20px 22px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 16px; background: #0F1F18; color: #E8F1EC; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); }
+.share-panel-head { display: flex; align-items: center; gap: 12px; }
+.share-panel-head b { flex: 1; font-size: 17px; }
+.share-panel-tip { margin: 0; color: rgba(232, 241, 236, .72); font-size: 13px; line-height: 1.6; }
+.share-input { width: 100%; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, .2); border-radius: 9px; background: rgba(255, 255, 255, .06); color: #E8F1EC; font-family: var(--num, monospace); font-size: 12.5px; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.share-actions .tool { min-height: 38px; }
+.share-actions .danger { border-color: rgba(214, 108, 78, .7); color: #F0B4A0; }
 </style>
 
 <style>

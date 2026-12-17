@@ -66,28 +66,16 @@
     <div class="card" style="margin-top: 16px" id="set-tv">
       <div class="row">
         <div>
-          <div class="card-title">数据大屏投屏 <span class="scope-tag">即时生效 · 无需保存</span></div>
+          <div class="card-title">数据大屏投屏 <span class="scope-tag">已移至「数据大屏」页管理</span></div>
           <div class="small muted" style="margin-top: 4px">
-            电视浏览器打开链接即可免登录查看；链接仅可只读访问本机构全部校区，不能切换或读取其他校区，也不能执行写操作。
+            投屏链接包含机构只读凭证，属于对外展示入口，已移到「数据大屏」页统一管理，避免设置页与数据大屏两处入口不一致。
           </div>
         </div>
         <span class="spacer"></span>
-        <button class="btn btn-sm" :disabled="tvShareLoading" @click="loadTvShareLink">
-          {{ tvShareLoading ? '生成中…' : '刷新链接' }}
-        </button>
+        <button class="btn btn-sm btn-primary" @click="go('/pc/tv')">去数据大屏管理投屏链接</button>
       </div>
-      <div class="field-row" style="margin-top: 12px">
-        <div class="field" style="flex: 1">
-          <label>投屏链接（包含机构只读凭证，请勿公开传播）</label>
-          <input v-model="tvShareUrl" class="input mono" readonly placeholder="点击「生成 / 复制链接」获取" />
-        </div>
-      </div>
-      <div class="row" style="margin-top: 8px; flex-wrap: wrap">
-        <button class="btn btn-sm btn-primary" :disabled="tvShareLoading" @click="copyTvShareLink">复制投屏链接</button>
-        <button class="btn btn-sm btn-ghost" :disabled="tvShareResetting" @click="resetTvShareToken">
-          {{ tvShareResetting ? '重置中…' : '重置投屏码' }}
-        </button>
-        <span class="small muted">重置后旧链接立即失效；不影响正常账号登录与校区锁定。</span>
+      <div class="info-line" style="margin-top: 10px">
+        在数据大屏右上角点「投屏链接」，可刷新、复制或重置投屏码；重置后旧链接立即失效，不影响账号登录与校区锁定。
       </div>
     </div>
 
@@ -199,6 +187,10 @@
       </div>
       <div class="small muted" style="margin-top: 4px">
         打卡、作业提交成功时按下面分值自动加分（同一条记录只加一次）；活动积分由老师在学员档案里手动发放。
+      </div>
+      <div class="info-line" style="margin-top: 10px">
+        礼品与兑换属于日常运营，本应放在「学员积分」页；当前没有独立的学员积分页，暂留本页维护，避免形成死链。
+        单个学员的积分余额与明细请到 <button type="button" class="inline-link" @click="go('/pc/students')">学员档案 → 学员详情 → 积分</button> 查看。
       </div>
       <div class="field-row" style="margin-top: 16px">
         <div class="field">
@@ -661,7 +653,16 @@
         <button v-if="v3CampusId !== 0" class="btn btn-sm" :disabled="v3Copying" @click="copyV3FromHq">
           {{ v3Copying ? '复制中…' : '从总部复制' }}
         </button>
+        <button class="btn btn-sm btn-ghost" type="button" :aria-expanded="!v3Collapsed"
+                @click="v3Collapsed = !v3Collapsed">
+          {{ v3Collapsed ? '展开配置（14 项）' : '收起配置' }}
+        </button>
       </div>
+
+      <div v-if="v3Collapsed" class="small muted" style="margin-top: 8px">
+        已折叠 · {{ v3CampusId === 0 ? '总部' : (v3Form.campusName || '当前校区') }} · 14 项商户配置{{ v3Form.enabled ? ' · 已启用' : ' · 未启用' }}
+      </div>
+      <div v-show="!v3Collapsed">
 
       <div v-if="unitStatus['pay-v3'] === 'error'" class="unit-error">
         读取失败：{{ unitLoadError['pay-v3'] }}。保存已禁用，避免把默认值写回该校区商户配置。
@@ -791,6 +792,7 @@
       <div class="small muted" style="margin-top: 12px">
         保存时做连通性自检：用该配置查询一笔不存在的订单，返回 ORDER_NOT_EXIST 视为可用；自检失败会强制关闭支付入口并提示原因。
       </div>
+      </div>
     </div>
 
     <div class="card" style="margin-top: 16px" id="set-contract">
@@ -812,7 +814,16 @@
         <button class="btn btn-sm" :disabled="contractLoading" @click="reloadUnit('contract')">
           {{ contractLoading ? '读取中…' : '重新读取' }}
         </button>
+        <button class="btn btn-sm btn-ghost" type="button" :aria-expanded="!contractCollapsed"
+                @click="contractCollapsed = !contractCollapsed">
+          {{ contractCollapsed ? '展开编辑' : '收起编辑' }}
+        </button>
       </div>
+      <div v-if="contractCollapsed" class="small muted" style="margin-top: 8px">
+        已折叠 · {{ contractForm.configured ? '当前使用自定义模板' : '当前使用内置默认模板' }} · 修改会影响新生成或刷新的未签合同
+      </div>
+      <div v-show="!contractCollapsed">
+
       <div v-if="unitStatus['contract'] === 'error'" class="unit-error">
         读取失败：{{ unitLoadError['contract'] }}。保存已禁用，避免空内容覆盖自定义模板。
         <button class="btn btn-sm" type="button" @click="reloadUnit('contract')">重试读取</button>
@@ -835,6 +846,7 @@
           留空保存即恢复内置默认模板；已签署合同不受模板修改影响。未识别的占位符生成合同时会显示为“—”。
           当前 {{ (contractForm.content || '').length }} / {{ CONTRACT_MAX_LENGTH }} 字符（受机构设置字段长度限制）。
         </div>
+      </div>
       </div>
     </div>
 
@@ -1028,22 +1040,9 @@
 
     <div class="card" style="margin-top: 16px" id="set-links">
       <div class="card-title">其他设置入口</div>
-      <div class="link-grid">
-        <button class="link-card" @click="go('/pc/staff')">
-          <b>员工与岗位</b><span>按校区维护校长、招生顾问与老师</span>
-        </button>
-        <button class="link-card" @click="go('/pc/wecom-accounts')">
-          <b>客服账号</b><span>企微客服、接待人员与会话分配</span>
-        </button>
-        <button class="link-card" @click="go('/pc/knowledge')">
-          <b>机构知识库</b><span>家长常见问题与标准答复</span>
-        </button>
-        <button class="link-card" @click="go('/pc/marketing-data')">
-          <b>营销数据</b><span>渠道、意向分布与顾问业绩</span>
-        </button>
-        <button class="link-card" @click="go('/pc/assets')">
-          <b>礼品与体验课</b><span>可送礼品、体验课与按意向推荐</span>
-        </button>
+      <div class="small muted" style="margin-top: 4px">
+        员工与岗位、客服账号、机构知识库、营销数据、礼品与体验课在左侧导航均有同名入口，本页不再重复列出。
+        设置页只保留规则、收款、权限与维护类配置。
       </div>
     </div>
 
@@ -1187,7 +1186,6 @@ import { permissionApi } from '../../api/permission'
 import { actionPermApi } from '../../api/actionPermission'
 import { useAuthStore } from '../../stores/auth'
 import { pointsApi } from '../../api/points'
-import { tvShareApi } from '../../api/tvShare'
 import { paymentAdminApi } from '../../api/paymentAdmin'
 import { contractApi } from '../../api/contract'
 import { giftBackfillApi } from '../../api/giftBackfill'
@@ -1545,6 +1543,9 @@ const v3Error = ref('')
 const v3Errors = reactive({})
 const v3Info = ref('')
 const v3CheckResult = ref(null)
+// APIv3 与合同模板属于低频高级配置，默认折叠；深链到对应分区时自动展开
+const v3Collapsed = ref(true)
+const contractCollapsed = ref(true)
 
 // 回调地址与 H5 授权域名的前端格式校验：非法值不提交，避免保存后再被渠道拒单
 const validateV3Field = (key) => {
@@ -1597,6 +1598,7 @@ const TAB_SECTIONS = {
   ],
   advanced: [
     { id: 'other', label: '语音连通诊断' },
+    { id: 'links', label: '其他入口' },
     { id: 'repair', label: '数据修复' }
   ]
 }
@@ -1606,7 +1608,7 @@ const SECTION_ELEMENT = {
   pay: 'set-pay', v3: 'set-v3', contract: 'set-contract',
   perm: 'set-perm', 'action-perm': 'set-action-perm',
   appearance: 'set-appearance', tv: 'set-tv',
-  other: 'set-other', repair: 'set-repair'
+  other: 'set-other', links: 'set-links', repair: 'set-repair'
 }
 // 旧书签 #set-xxx → 新 tab/section；保留全部历史锚点，避免 404 或落空
 const LEGACY_HASH = {
@@ -1623,6 +1625,7 @@ const LEGACY_HASH = {
   'set-perm': ['access', 'perm'],
   'set-action-perm': ['access', 'action-perm'],
   'set-other': ['advanced', 'other'],
+  'set-links': ['advanced', 'links'],
   'set-repair': ['advanced', 'repair']
 }
 // 旧版左侧导航的分区名（没有对应 URL，但历史外链可能带 ?section=）
@@ -1632,7 +1635,7 @@ const LEGACY_SECTION_TAB = {
   attendance: 'rules', 'attendance-rules': 'rules',
   pay: 'pay', v3: 'pay', contract: 'pay',
   perm: 'access', 'action-perm': 'access',
-  other: 'advanced', repair: 'advanced'
+  other: 'advanced', links: 'advanced', repair: 'advanced'
 }
 const UNIT_TAB = {
   'org-rules': 'rules', 'points-rules': 'rules',
@@ -1710,6 +1713,11 @@ watch(() => route.fullPath, async () => {
   await nextTick()
   landSection(activeSection.value)
 })
+// 深链直接落在折叠卡时自动展开，避免“到了分区却看不到配置”
+watch(activeSection, (section) => {
+  if (section === 'v3') v3Collapsed.value = false
+  if (section === 'contract') contractCollapsed.value = false
+}, { immediate: true })
 const chooseTheme = (id) => {
   theme.value = applyTheme(id)
   notify(theme.value === 'legacy' ? '已切换到经典松绿' : '已切换到 Calm 蓝')
@@ -1979,65 +1987,6 @@ const cancelRedemption = async (row) => {
   }
 }
 
-// ===== 大屏投屏链接：首次读取自动生成 32 位随机 token，重置后旧链接立即失效 =====
-const tvShareUrl = ref('')
-const tvShareLoading = ref(false)
-const tvShareResetting = ref(false)
-
-const loadTvShareLink = async () => {
-  tvShareLoading.value = true
-  try {
-    const data = await tvShareApi.getLink()
-    tvShareUrl.value = data?.shareUrl || ''
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    tvShareLoading.value = false
-  }
-}
-
-const fallbackCopy = (text) => {
-  const input = document.createElement('textarea')
-  input.value = text
-  input.style.position = 'fixed'
-  input.style.opacity = '0'
-  document.body.appendChild(input)
-  input.select()
-  const ok = document.execCommand('copy')
-  document.body.removeChild(input)
-  if (!ok) throw new Error('copy failed')
-}
-
-const copyTvShareLink = async () => {
-  if (!tvShareUrl.value) {
-    await loadTvShareLink()
-  }
-  if (!tvShareUrl.value) return
-  try {
-    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(tvShareUrl.value)
-    else fallbackCopy(tvShareUrl.value)
-    notify('投屏链接已复制，可在电视浏览器直接打开')
-  } catch (e) {
-    // 复制失败时保留输入框完整链接，便于手动选择，不静默假装成功
-    notify('自动复制失败，请选中输入框中的链接手动复制')
-  }
-}
-
-const resetTvShareToken = async () => {
-  if (tvShareResetting.value) return
-  if (!window.confirm('重置后旧投屏链接立即失效，电视需要重新打开新链接。确认重置？')) return
-  tvShareResetting.value = true
-  try {
-    const data = await tvShareApi.resetLink()
-    tvShareUrl.value = data?.shareUrl || ''
-    notify('投屏码已重置，请复制新链接')
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    tvShareResetting.value = false
-  }
-}
-
 const applyPointsRules = (rules) => {
   pointsRules.checkin = rules?.checkin ?? 5
   pointsRules.homework = rules?.homework ?? 3
@@ -2239,7 +2188,7 @@ onMounted(async () => {
     reloadUnit('action-perms', { force: true })
   ])
   await loadPoints()
-  await Promise.all([loadRedemptions(), loadTvShareLink(), load()])
+  await Promise.all([loadRedemptions(), load()])
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }
@@ -3052,11 +3001,7 @@ onBeforeUnmount(() => {
 .rule-item { background: #FBF8EF; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; }
 .rule-item b { font-family: var(--num); font-size: 21px; color: var(--pine-deep); }
 .rule-item span { font-size: 11.5px; color: var(--ink-3); }
-.link-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
-.link-card { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: var(--r-sm); padding: 12px 13px; display: flex; flex-direction: column; gap: 4px; }
-.link-card:hover { border-color: var(--pine); }
-.link-card b { font-size: 13px; color: var(--pine-deep); }
-.link-card span { font-size: 11.5px; color: var(--ink-3); }
+.inline-link { padding: 0; border: 0; background: transparent; color: var(--pine-deep); font-size: inherit; text-decoration: underline; cursor: pointer; }
 .asr-result { margin-top: 10px; background: var(--jade-soft); border-radius: var(--r-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .asr-result b { color: var(--pine-deep); line-height: 1.5; }
 .asr-result.bad { background: var(--cinnabar-soft); }
@@ -3085,7 +3030,6 @@ onBeforeUnmount(() => {
   .settings-sections::-webkit-scrollbar { display: none; }
   .settings-sections button { flex: none; min-height: 34px; }
   .rule-preview { grid-template-columns: 1fr; }
-  .link-grid { grid-template-columns: 1fr; }
   .role-grid, .perm-switches { grid-template-columns: 1fr; }
   .perm-menus { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pay-grid { grid-template-columns: 1fr; }
