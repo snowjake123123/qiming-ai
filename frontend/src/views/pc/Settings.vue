@@ -41,25 +41,12 @@
         <div id="set-appearance" class="card">
           <div class="card-title">外观</div>
           <div class="small muted" style="margin-top: 4px">
-            选择界面主题，点击后在当前浏览器立即生效并保存在本机（localStorage），刷新和跨页面保持；只影响你自己的界面，不改变机构配置、业务数据与权限。
+            主题切换已统一到电脑版顶栏右上角的快捷按钮，避免两个入口；选择会即时生效并保存在本机（localStorage），刷新和跨页面保持。
           </div>
-          <div class="theme-grid">
-            <button v-for="item in THEMES" :key="item.id" class="theme-card"
-                    :class="{ on: theme === item.id }" :data-theme-preview="item.id"
-                    :aria-pressed="theme === item.id" @click="chooseTheme(item.id)">
-              <span class="theme-swatch" aria-hidden="true">
-                <i class="sw-side"></i>
-                <span class="sw-body"><i></i></span>
-              </span>
-              <span>
-                <b>{{ item.name }}</b>
-                <span>{{ item.desc }}</span>
-                <span v-if="theme === item.id" class="theme-check">✓ 已选</span>
-              </span>
-            </button>
-          </div>
-          <div class="small muted" style="margin-top: 10px">
-            当前主题：{{ themeName }}。经典松绿为主题的可选项，后续新增页面同样复用语义 token。
+          <div class="theme-readonly">
+            <span class="theme-readonly-label">当前主题</span>
+            <b>{{ themeName }}</b>
+            <span class="small muted">如需切换，请使用顶栏右上角「Calm / 经典松绿」按钮。</span>
           </div>
         </div>
 
@@ -1265,7 +1252,7 @@ import { pointsApi } from '../../api/points'
 import { paymentAdminApi } from '../../api/paymentAdmin'
 import { contractApi } from '../../api/contract'
 import { giftBackfillApi } from '../../api/giftBackfill'
-import { THEMES, applyTheme } from '../../theme'
+import { THEMES } from '../../theme'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
@@ -1889,9 +1876,8 @@ watch(activeSection, (section) => {
   if (section === 'v3') v3Collapsed.value = false
   if (section === 'contract') contractCollapsed.value = false
 }, { immediate: true })
-const chooseTheme = (id) => {
-  theme.value = applyTheme(id)
-  notify(theme.value === 'legacy' ? '已切换到经典松绿' : '已切换到 Calm 蓝')
+const onThemeChange = (event) => {
+  theme.value = event.detail === 'legacy' ? 'legacy' : 'calm'
 }
 
 const loadV3Config = async () => {
@@ -3261,10 +3247,12 @@ const handleKeydown = (event) => {
 onMounted(() => {
   window.addEventListener('beforeunload', handleBeforeUnload)
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('qm-theme-change', onThemeChange)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload)
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('qm-theme-change', onThemeChange)
 })
 
 </script>
@@ -3362,6 +3350,11 @@ onBeforeUnmount(() => {
 .placeholder-list code { padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px; background: #FBF8EF; color: var(--pine-deep); font-size: 11.5px; }
 .contract-editor { min-height: 280px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
 .stock-warn { margin-top: 2px; color: var(--cinnabar); font-size: 11.5px; }
+/* 外观只读说明：与顶栏快捷按钮保持单一入口，不再渲染可点击主题卡 */
+.theme-readonly { margin-top: 14px; padding: 12px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--c-fill, #FBF8EF); }
+.theme-readonly-label { font-size: 12px; color: var(--ink-3); }
+.theme-readonly b { font-size: 13px; color: var(--pine-deep); }
+.theme-readonly .small { flex: 1 1 260px; min-width: 0; }
 
 @media (max-width: 860px) {
   .settings-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch;
@@ -3373,7 +3366,7 @@ onBeforeUnmount(() => {
   .settings-sections::-webkit-scrollbar { display: none; }
   .settings-sections button { flex: none; min-height: 44px; scroll-snap-align: start; padding: 0 14px; }
   /* 触控命中区：视觉不放大，靠内边距与整行高度到 44px */
-  .save-bar .btn, .save-chip, .seg button, .seg-toggle, .theme-card { min-height: 44px; }
+  .save-bar .btn, .save-chip, .seg button, .seg-toggle { min-height: 44px; }
   .save-chip { padding: 0 14px; }
   .save-chip .chip-hint { display: none; }
   .input, .select, textarea.input { min-height: 44px; }
