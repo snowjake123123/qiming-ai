@@ -1508,11 +1508,13 @@ onBeforeUnmount(() => {
    不再用 100vh - 190/215 的固定扣减，窗口高度或页头换行时输入框仍可见 */
 @media (min-width: 561px) {
   .wecom-page {
-    height: calc(100vh - var(--pc-top-h, 70px));
-    height: calc(100dvh - var(--pc-top-h, 70px));
+    /* 内容高于视口时允许页面正常滚动，避免为了塞进固定高度把消息区压到 550 以下 */
+    height: auto;
+    min-height: calc(100vh - var(--pc-top-h, 70px));
+    min-height: calc(100dvh - var(--pc-top-h, 70px));
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: visible;
     /* 全局 .page 的 48px 底部留白带 !important，这里显式收回，把高度让给消息区 */
     padding-top: 8px !important;
     padding-bottom: 2px !important;
@@ -1521,10 +1523,11 @@ onBeforeUnmount(() => {
   /* 桌面端把副标题让给消息区：标题与状态标签已足够说明模块 */
   .wecom-page .page-sub { display: none; }
   .wecom-page .page-head, .wecom-page .module-tabs { flex: none; }
-  .wecom-page .chat-shell { flex: 1; min-height: 0; height: auto; }
+  /* 550 消息区 + 会话头/记忆卡/输入区，低于这个高度就让页面滚动而不是压缩消息区 */
+  .wecom-page .chat-shell { flex: 1 0 auto; min-height: 754px; height: auto; }
   .wecom-page .conv-panel, .wecom-page .chat-panel { height: auto; min-height: 0; }
   .wecom-page .chat-head { padding: 6px 14px; }
-  .wecom-page .messages { min-height: 360px; }
+  .wecom-page .messages { min-height: 550px; }
   .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
   .wecom-page .composer { padding: 4px 12px; }
   .wecom-page .setup { flex: 1; min-height: 0; overflow-y: auto; }
