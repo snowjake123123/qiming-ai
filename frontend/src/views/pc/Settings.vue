@@ -467,17 +467,36 @@
 
         </div>
         <div v-show="activeTab === 'pay'" class="tab-panel" role="tabpanel" aria-label="收款与支付" data-tab-panel="pay">
+    <div class="card" style="margin-top: 16px" id="set-pay-overview">
+      <div class="card-title">两套收款配置，别改错地方</div>
+      <div class="pay-compare">
+        <div class="info-tile">
+          <b>家长端在线支付</b>
+          <p>家长在 H5、报名商城自助付款；机构级一套，微信 v2 与支付宝各自启停。</p>
+          <p class="small muted">常见缺口：启用后未填 AppID、商户号、API 密钥，或支付宝公钥缺失导致无法验签。</p>
+        </div>
+        <div class="info-tile">
+          <b>前台扫码收款</b>
+          <p>前台老师在 PC 收款、线下扫码与日结对账；按校区各一套，总部与校区互不影响。</p>
+          <p class="small muted">常见缺口：AppID、商户号、证书序列号、商户私钥、APIv3 密钥、平台证书或回调地址。</p>
+        </div>
+      </div>
+      <div class="small muted" style="margin-top: 10px">
+        两套配置互不覆盖：家长端改的是机构级商户凭证，前台扫码改的是当前选中校区；保存与自检也分别进行。
+      </div>
+    </div>
+
     <div class="card" style="margin-top: 16px" id="set-pay">
       <div class="row">
         <div>
           <div class="card-title">
-            在线支付
+            家长端在线支付
             <span v-if="unitDirtyCount('payment-v2')" class="dirty-badge">已修改 {{ unitDirtyCount('payment-v2') }} 项</span>
-            <span class="scope-tag">保存单元：家长端微信 / 支付宝</span>
+            <span class="scope-tag">家长端 H5 / 报名商城 · 机构级</span>
           </div>
           <div class="small muted" style="margin-top: 4px">
-            配置微信 Native / H5、支付宝当面付 / 手机网站支付。AppID / 商户号 / 回调地址留空保存即清除（启用渠道时必填）；
-            密钥留空表示不修改，勾选「清除」才会删除已保存的密钥。
+            谁在用：家长在 H5 与报名商城自助下单付款（微信 v2 / 支付宝）；机构所有校区共用这一套凭证。
+            AppID / 商户号 / 回调地址留空保存即清除（启用渠道时必填）；密钥留空表示不修改，勾选「清除」才会删除。
           </div>
         </div>
         <span class="spacer"></span>
@@ -485,6 +504,9 @@
         <button class="btn btn-sm" :disabled="paymentLoading" @click="reloadUnit('payment-v2')">
           {{ paymentLoading ? '读取中…' : '重新读取' }}
         </button>
+      </div>
+      <div class="info-line" style="margin-top: 10px">
+        {{ paymentMissingText }}
       </div>
 
       <div v-if="unitStatus['payment-v2'] === 'error'" class="unit-error">
@@ -628,12 +650,13 @@
       <div class="row">
         <div>
           <div class="card-title">
-            微信支付 APIv3（校区级多商户 · JSAPI / H5 / Native / 退款 / 对账）
+            前台扫码收款（微信支付 APIv3）
             <span v-if="unitDirtyCount('pay-v3')" class="dirty-badge">已修改 {{ unitDirtyCount('pay-v3') }} 项</span>
-            <span class="scope-tag">保存单元：当前校区 14 项</span>
+            <span class="scope-tag">前台收款 / 线下扫码 · 按校区</span>
           </div>
           <div class="small muted" style="margin-top: 4px">
-            每个校区独立一套商户号，共 14 项配置。私钥与 APIv3 密钥只写不读，页面仅回显掩码。
+            谁在用：前台老师在 PC 收款、线下扫码与 T+1 对账；按校区独立一套商户号，共 14 项配置，总部与各校区互不影响。
+            私钥与 APIv3 密钥只写不读，页面仅回显掩码。
           </div>
         </div>
         <span class="spacer"></span>
@@ -657,6 +680,10 @@
                 @click="v3Collapsed = !v3Collapsed">
           {{ v3Collapsed ? '展开配置（14 项）' : '收起配置' }}
         </button>
+      </div>
+
+      <div class="info-line" style="margin-top: 10px">
+        {{ v3MissingText }}
       </div>
 
       <div v-if="v3Collapsed" class="small muted" style="margin-top: 8px">
@@ -1479,6 +1506,45 @@ const paymentStatusText = computed(() => {
 const paymentStatusTone = computed(() => {
   if (paymentIncomplete.value) return 'tag-amber'
   return readyChannelCount.value ? 'tag-jade' : 'tag-plain'
+})
+// “谁在用、缺什么”：家长端只列当前启用渠道缺的必填凭证，不用用户自己猜
+const paymentMissingText = computed(() => {
+  if (!paymentLoaded.value) return '配置未读取，暂不能判断缺口'
+  const missing = []
+  if (paymentForm.wechat.enabled) {
+    const items = []
+    if (!paymentForm.wechat.appId) items.push('AppID')
+    if (!paymentForm.wechat.mchId) items.push('商户号')
+    if (!(paymentForm.wechat.apiKey || paymentForm.wechat.apiKeyFilled)) items.push('API 密钥')
+    if (items.length) missing.push(`微信缺 ${items.join('、')}`)
+  }
+  if (paymentForm.alipay.enabled) {
+    const items = []
+    if (!paymentForm.alipay.appId) items.push('AppID')
+    if (!(paymentForm.alipay.privateKey || paymentForm.alipay.privateKeyFilled)) items.push('应用私钥')
+    if (!alipayPublicKeyReady.value) items.push('支付宝公钥（回调验签）')
+    if (items.length) missing.push(`支付宝缺 ${items.join('、')}`)
+  }
+  if (!paymentForm.wechat.enabled && !paymentForm.alipay.enabled) {
+    return '当前未启用任何家长端渠道；启用后会校验必填凭证，缺项将无法下单。'
+  }
+  if (!missing.length) return '已启用渠道的必填凭证完整；建议用一笔小额订单验证下单与回调。'
+  return `启用中但暂不可用：${missing.join('；')}。补全并保存后才会开放下单。`
+})
+// 前台扫码按校区判断缺口，密钥类字段只认已保存标记
+const v3MissingText = computed(() => {
+  if (!v3Loaded.value) return '配置未读取，暂不能判断缺口'
+  if (!v3Form.enabled) return '当前校区未启用前台扫码收款；启用前需先补齐商户参数。'
+  const items = []
+  if (!v3Form.appId) items.push('AppID')
+  if (!v3Form.mchId) items.push('商户号')
+  if (!v3Form.serialNo) items.push('证书序列号')
+  if (!(v3Form.hasPrivateKey || v3Form.privateKey)) items.push('商户私钥')
+  if (!(v3Form.hasApiV3Key || v3Form.apiV3Key)) items.push('APIv3 密钥')
+  if (!(v3Form.platformCert || v3Form.platformCertFromEnv)) items.push('平台证书/公钥（已保存的不回显，如已配置可忽略）')
+  if (!v3Form.notifyUrl) items.push('支付回调地址')
+  if (!items.length) return '当前校区必填参数完整；保存时会联网自检，失败会强制关闭入口。'
+  return `当前校区缺：${items.join('、')}。补全并保存后才会通过自检并可收款。`
 })
 
 const callbackUrl = (channel) => {
@@ -3122,6 +3188,11 @@ onBeforeUnmount(() => {
 .asr-result.bad { background: var(--cinnabar-soft); }
 .asr-result.bad b { color: #8B3A26; }
 .role-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pay-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.info-tile { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--paper, #FAFAF7); }
+.info-tile b { display: block; margin-bottom: 6px; color: var(--pine-deep); font-size: 13px; }
+.info-tile p { margin: 0 0 6px; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
+.info-tile p:last-child { margin-bottom: 0; }
 .perm-block { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .perm-block-title { margin-bottom: 2px; color: var(--pine-deep); font-size: 13.5px; font-weight: 600; }
 .seg-toggle { padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font-size: 12px; cursor: pointer; }
@@ -3152,6 +3223,7 @@ onBeforeUnmount(() => {
   .settings-sections { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .settings-sections::-webkit-scrollbar { display: none; }
   .settings-sections button { flex: none; min-height: 34px; }
+  .pay-compare { grid-template-columns: 1fr; }
   .rule-preview { grid-template-columns: 1fr; }
   .role-grid, .perm-switches { grid-template-columns: 1fr; }
   .perm-menus { grid-template-columns: repeat(2, minmax(0, 1fr)); }
