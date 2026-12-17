@@ -1,0 +1,4 @@
+admin audit item: {'orgId': 2, 'orgName': '验证企业A', 'userName': '平台管理员', 'role': 'PLATFORM_ADMIN', 'path': '/api/credits/recharge', 'status': 0, 'detail': '目标企业：验证企业A（#2）；赠送 10 分，赠送余额 1100 → 1110，可用余额 51100 → 51110；操作人：平台管理员（#4）'}
+PASS | 审计日志结构化归属目标企业 orgId=2，操作人=平台管理员，详情含目标企业/前后值
+boss A sees target audit: True | boss B sees target audit: False
+PASS | 目标企业 A 的校长能看到该条审计，企业 B 看不到（租户隔离）

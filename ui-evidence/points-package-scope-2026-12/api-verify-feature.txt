@@ -1,0 +1,5 @@
+A courseware= False B courseware= True status= 200
+PASS | 功能开关按企业隔离：A.courseware=False，B.courseware=True
+rule audit: 目标企业：验证企业A（#2）；扣分规则「lesson_plan」扣分 10、启用 → 扣分 99、启用；操作人：平台管理员（#4）
+flag audit: 目标企业：验证企业A（#2）；功能「课件库与在线授课」启用 → 关闭；操作人：平台管理员（#4）
+PASS | 规则/功能开关审计均记录目标企业、操作人和前后值
