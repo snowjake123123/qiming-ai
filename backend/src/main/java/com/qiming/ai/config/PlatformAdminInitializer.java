@@ -26,7 +26,7 @@ import java.time.LocalDateTime;
  */
 @Slf4j
 @Component
-@Order(2)
+@Order(100)
 @RequiredArgsConstructor
 public class PlatformAdminInitializer implements ApplicationRunner {
 

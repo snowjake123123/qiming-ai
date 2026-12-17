@@ -123,10 +123,10 @@ const hideTopBar = computed(() => isParent.value && route.path === '/m/child/me'
 
 const badgeCount = (tab) => {
   if (!tab.badgeKey) return 0
-  // 「教务」入口关心的是今天要处理的三件事：待点评 + 待批改作业 + 待审请假
+  // 课表角标只统计课表自身的待处理项（待点名 / 待点评课次）；
+  // 待审请假、待批改作业属于审批与作业流程，统一归「待办」，避免同一件事在两处重复计数
   if (tab.badgeKey === 'bossTodo') {
     return Number(badges.value.checkinPending || 0)
-        + Number(badges.value.homeworkTodo || 0) + Number(badges.value.leavesTodo || 0)
   }
   return Number(badges.value[tab.badgeKey] || 0)
 }

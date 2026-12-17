@@ -142,6 +142,21 @@ npm run build                      # 产物 frontend/dist
 - `GET /api/workbench/summary`：5 秒内存缓存（单实例），完成待办 / 新建待办 / 标记已读 / 审批会主动失效；多实例部署时各实例各自缓存，最多滞后 5 秒。
 - `GET /api/workbench/rules`：阶段 3 只读规则协议（无配置 UI）。
 
+### 5.5 `/pc/approvals` 的 nginx 302 规则
+
+IA 合并后审批中心并入 `/pc/todos?tab=approval`，前端路由已做重定向；收藏夹、群公告里的旧链接若仍指向 `/pc/approvals`，建议在网关层再做一次 302，避免老用户落到空页或 404：
+
+```nginx
+# 旧审批中心地址 → 待办页「审批」Tab（保留原有 query，如 ?type=REFUND）
+location = /pc/approvals {
+    return 302 /pc/todos?tab=approval;
+}
+```
+
+- 带 query 的旧链接（`/pc/approvals?type=refund`）如需保留参数，改用：
+  `return 302 /pc/todos?tab=approval&$args;`（`$args` 为空时不会多出 `&`）。
+- 该规则只影响 PC 端路由，`/api/approvals` 接口路径不变，无需改写。
+
 ---
 
 ## 6. 回滚方式

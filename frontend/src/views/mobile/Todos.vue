@@ -228,6 +228,7 @@ onMounted(() => {
 .todo-content { margin-top: 4px; color: var(--ink-2); line-height: 1.65; white-space: pre-wrap; }
 .assign-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-2); }
 /* 续费入口卡：从底部 tab 移出后仍留在待办顶部，一眼能看到 */
-.renew-entry { margin-bottom: 10px; }
+/* router-link 默认是行内元素，必须显式 block，否则卡片高度塌陷会压到下方状态筛选 */
+.renew-entry { display: block; margin-bottom: 10px; }
 .renew-entry b { font-size: 14px; }
 </style>
