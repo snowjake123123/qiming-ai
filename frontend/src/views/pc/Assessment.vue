@@ -6,7 +6,7 @@
         <div class="page-sub">六维打分，生成可直接给家长看的测评报告</div>
       </div>
       <div class="page-actions">
-        <select v-model="studentId" class="select" style="width: 180px">
+        <select v-model="studentId" class="select" style="width: 180px" @change="loadHistory">
           <option v-for="s in students" :key="s.id" :value="s.id">{{ s.name }} · {{ s.className }}</option>
         </select>
         <button class="btn btn-primary btn-sm" :disabled="loading || !studentId" @click="create">
@@ -133,7 +133,7 @@ const notify = (text) => {
 
 const loadHistory = async () => {
   try {
-    history.value = await api.assessments({ studentId: studentId.value || undefined })
+    history.value = await api.potentialAssessments({ studentId: studentId.value || undefined })
   } catch (e) {
     notify(e.message)
   }
@@ -142,7 +142,7 @@ const loadHistory = async () => {
 const create = async () => {
   loading.value = true
   try {
-    report.value = await api.createAssessment({ studentId: studentId.value, scores: { ...scores } })
+    report.value = await api.createPotentialAssessment({ studentId: studentId.value, scores: { ...scores } })
     notify('测评报告已生成')
     loadHistory()
   } catch (e) {

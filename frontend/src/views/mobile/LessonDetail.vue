@@ -186,6 +186,10 @@ const markAll = (value) => {
 
 const load = async () => {
   try {
+    if (!/^\d+$/.test(String(route.params.id || ''))) {
+      notify('该课次不存在，请从课表重新进入')
+      return
+    }
     const data = await api.lesson(route.params.id)
     lesson.value = data
     students.value = data.students || []

@@ -287,12 +287,16 @@ public class ShopService {
         Map<Long, Course> courseMap = courses.stream()
                 .collect(Collectors.toMap(Course::getId, course -> course, (a, b) -> a));
 
-        List<EduClass> classes = classMapper.selectList(new LambdaQueryWrapper<EduClass>()
-                        .eq(EduClass::getOrgId, orgId)
-                        .orderByAsc(EduClass::getId))
-                .stream().filter(this::publicVisibleClass).toList();
-        Map<Long, EduClass> classMap = classes.stream()
+        List<EduClass> allClasses = classMapper.selectList(new LambdaQueryWrapper<EduClass>()
+                .eq(EduClass::getOrgId, orgId)
+                .orderByAsc(EduClass::getId));
+        Map<Long, EduClass> classMap = allClasses.stream()
                 .collect(Collectors.toMap(EduClass::getId, clazz -> clazz, (a, b) -> a));
+        // 名称带「测试 / 演示」的班级默认不面向家长展示；但管理员在商城白名单里明确勾选，
+        // 或已经为该班级配置了在售班期的，必须展示，否则选座/班期配置在分享页会静默消失
+        List<EduClass> classes = allClasses.stream()
+                .filter(clazz -> publicVisibleClass(clazz) || seatStats.containsKey(clazz.getId()))
+                .toList();
         Map<Long, Long> enrolledMap = activeEnrolled(orgId);
         Map<Long, SysUser> teachers = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, orgId))

@@ -1796,14 +1796,18 @@ public class AcademicController {
             }
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", makeup.get("id"));
+            item.put("makeupId", makeup.get("makeupId"));
             item.put("className", makeup.get("className"));
             item.put("courseName", makeup.get("courseName"));
             item.put("unitName", "");
+            item.put("lessonDate", date.toString());
             item.put("startTime", makeup.get("startTime"));
             item.put("endTime", makeup.get("endTime"));
             item.put("status", makeup.get("status"));
             item.put("isMakeup", true);
             item.put("teacherName", makeup.get("teacherName"));
+            item.put("studentName", makeup.get("studentName"));
+            item.put("remark", makeup.get("remark"));
             byDate.computeIfAbsent(date, key -> new ArrayList<>()).add(item);
         }
         // 老师课表也要看到自己这天要带的试听：试听不进课次，但时间被占住了，不显示就会白跑一趟

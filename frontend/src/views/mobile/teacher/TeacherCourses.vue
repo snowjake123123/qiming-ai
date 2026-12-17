@@ -529,7 +529,7 @@ onMounted(loadCourses)
 <style scoped>
 .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; background: var(--c-surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
 .seg button { border: none; background: transparent; border-radius: var(--r-sm); padding: 8px 0; font-size: 13px; color: var(--ink-2); transition: color .16s, background .16s; }
-.seg button.on { background: linear-gradient(180deg, var(--pine-strong), var(--pine)); color: var(--seg-active-text); font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95); }
+.seg button.on { background: var(--seg-active-bg); color: var(--seg-active-text); font-weight: 600; box-shadow: var(--shadow-1); }
 .t-item { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 10px; margin-top: 8px; background: var(--card); }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .unit-chip { cursor: pointer; border: 1px solid var(--line); }

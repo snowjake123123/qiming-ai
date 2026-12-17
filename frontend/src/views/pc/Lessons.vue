@@ -379,8 +379,8 @@ onMounted(async () => {
 .chip:hover { border-color: var(--pine); color: var(--pine); }
 .segment { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); background: var(--c-surface-2); border-radius: 12px; height: 40px; }
 .segment button { flex: 1; background: transparent; font-size: 12.5px; color: var(--ink-2); border: none; border-radius: var(--r-sm); transition: color .16s, background .16s, box-shadow .16s; }
-.segment button:hover { color: var(--pine); background: rgba(255, 253, 247, .82); }
-.segment button.on { background: linear-gradient(180deg, var(--pine-strong), var(--pine)); color: var(--seg-active-text); font-weight: 600; box-shadow: 0 8px 16px -12px rgba(15, 59, 53, .95), inset 0 1px 0 rgba(255, 255, 255, .14); }
+.segment button:hover { color: var(--pine); background: var(--card); }
+.segment button.on { background: var(--seg-active-bg); color: var(--seg-active-text); font-weight: 600; box-shadow: var(--shadow-1), inset 0 1px 0 rgba(255, 255, 255, .14); }
 .context-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .course-desc { margin-top: 8px; font-size: 11.5px; color: var(--ink-3); }
 .plan-head { display: flex; align-items: flex-start; gap: 10px; padding-bottom: 10px; border-bottom: 1px dashed var(--line); }

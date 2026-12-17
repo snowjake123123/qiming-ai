@@ -36,7 +36,9 @@
         <div class="meta">
           <b>{{ l.className }}<span v-if="l.isTrial" class="tag tag-cinnabar" style="margin-left: 5px">试听</span><span v-if="l.isOneOnOne" class="tag tag-jade" style="margin-left: 5px">1对1</span></b>
           <span>{{ l.unitName || l.courseName || '未填写内容' }} · {{ l.teacherName || '待分配老师' }}</span>
-          <span class="small muted">{{ l.isTrial ? '试听不计课时，到店后可转学员' : (l.roomName || '教室待定') }}</span>
+          <span class="small muted">{{ l.isTrial ? '试听不计课时，到店后可转学员'
+            : l.isMakeup ? (l.studentName ? '学员 ' + l.studentName + ' · 补课' : '补课')
+              : (l.roomName || '教室待定') }}</span>
         </div>
         <div class="right">
           <span class="tag" :class="statusTone(l)">{{ statusLabel(l) }}</span>
@@ -48,6 +50,45 @@
         可以切换到其他日期，或到电脑版排课
       </div>
     </div>
+
+    <Teleport to="body">
+      <div v-if="activeMakeup" class="sheet-mask" @click.self="activeMakeup = null">
+        <div class="sheet">
+          <div class="sheet-grip"></div>
+          <div class="row">
+            <b style="font-size: 16px">补课安排</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ghost" @click="activeMakeup = null">关闭</button>
+          </div>
+          <div class="stack" style="margin-top: 12px; gap: 8px">
+            <div class="row">
+              <span class="small muted" style="width: 56px; flex: none">学员</span>
+              <b>{{ activeMakeup.studentName || '—' }}</b>
+            </div>
+            <div class="row">
+              <span class="small muted" style="width: 56px; flex: none">班级</span>
+              <b>{{ activeMakeup.className || '—' }}</b>
+            </div>
+            <div class="row">
+              <span class="small muted" style="width: 56px; flex: none">时间</span>
+              <b>{{ activeMakeup.lessonDate }} {{ activeMakeup.startTime }}-{{ activeMakeup.endTime }}</b>
+            </div>
+            <div class="row">
+              <span class="small muted" style="width: 56px; flex: none">内容</span>
+              <b>{{ activeMakeup.courseName || '补课' }}</b>
+            </div>
+            <div class="row">
+              <span class="small muted" style="width: 56px; flex: none">状态</span>
+              <span class="tag" :class="activeMakeup.status === 'DONE' ? 'tag-jade' : 'tag-amber'">
+                {{ statusLabel(activeMakeup) }}
+              </span>
+            </div>
+            <div v-if="activeMakeup.remark" class="small muted">备注：{{ activeMakeup.remark }}</div>
+            <div class="small muted">补课点名与核销请在电脑端「补课管理」操作。</div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <Toast :text="toast" />
   </div>
@@ -68,6 +109,7 @@ const lessons = ref([])
 const summary = ref(null)
 const loading = ref(false)
 const toast = ref('')
+const activeMakeup = ref(null)
 const selected = ref(todayText())
 
 const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
@@ -193,8 +235,23 @@ const refresh = async () => {
 }
 
 watch(selected, load)
-// 试听没有课次详情，直接跳到试听跟进页处理到店与转化
-const open = (lesson) => router.push(lesson.isTrial ? '/m/trials' : `/m/lesson/${lesson.id}`)
+// 试听没有课次详情，直接跳到试听跟进页处理到店与转化；
+// 补课 id 是 "makeup-xxx"，不能当课次 id 去查点名详情，改成在课表页弹出补课安排
+const open = (lesson) => {
+  if (lesson.isMakeup) {
+    activeMakeup.value = lesson
+    return
+  }
+  if (lesson.isTrial) {
+    router.push('/m/trials')
+    return
+  }
+  if (!/^\d+$/.test(String(lesson.id || ''))) {
+    notify('课次信息异常，请刷新课表后再试')
+    return
+  }
+  router.push(`/m/lesson/${lesson.id}`)
+}
 
 onMounted(load)
 </script>

@@ -4,6 +4,10 @@
       <div class="small muted">今天的课后任务</div>
       <b class="hero-title">{{ child?.name || '孩子' }} · 打卡</b>
       <p class="small muted">跟着课程和教材完成今天的打卡，AI 只给出点评草稿，老师确认后可见。</p>
+      <div v-if="inWechat" class="small"
+           style="margin-top: 8px; padding: 8px 10px; border-radius: 9px; background: var(--c-warning-soft); color: var(--c-warning); line-height: 1.6">
+        当前在微信内打开，网页录音可能无法使用；请点右上角「…」选择「在浏览器打开」后再录音打卡。
+      </div>
       <div class="mode-grid">
         <button v-for="item in modes" :key="item.key" class="mode-item" :class="{ on: mode === item.key }"
                 @click="switchMode(item.key)">
@@ -125,7 +129,7 @@
               <Icon name="play" :size="15" /> 听题目
             </button>
             <div class="qa-area">
-              <button class="mic-btn" :class="{ live: qaRecording, busy: qaBusy }" @click="toggleQaRecord">
+              <button class="mic-btn" :class="{ live: qaRecording, busy: qaBusy || qaStarting }" @click="toggleQaRecord">
                 <Icon :name="qaRecording ? 'stop' : 'mic'" :size="26" />
               </button>
               <div class="q-sub">{{ qaStatusText }}</div>
@@ -243,10 +247,15 @@
               <i v-for="n in 16" :key="n" :style="{ animationDelay: (n * 0.06) + 's' }"></i>
             </div>
             <div class="record-status">
-              {{ recording ? '正在录音… ' + secondsText : audioUrl ? '录音完成，可试听后提交' : '准备好后点击开始' }}
+              {{ recording ? '正在录音… ' + secondsText
+                : audioUrl ? '录音完成，可试听后提交'
+                  : recordStarting ? '正在请求麦克风权限…' : '准备好后点击开始' }}
             </div>
+            <div v-if="recordError" class="qa-error">{{ recordError }}</div>
             <div class="row" style="justify-content: center; margin-top: 10px">
-              <button v-if="!recording && !audioUrl" class="btn btn-sm btn-primary" @click="startRecord">开始录音</button>
+              <button v-if="!recording && !audioUrl" class="btn btn-sm btn-primary" :disabled="recordStarting" @click="startRecord">
+                {{ recordStarting ? '正在请求麦克风…' : '开始录音' }}
+              </button>
               <button v-if="recording" class="btn btn-sm btn-primary" @click="stopRecord">结束录音</button>
               <button v-if="!recording && audioUrl" class="btn btn-sm" @click="resetTake">重新录制</button>
             </div>
@@ -282,7 +291,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../../../api'
-import { canRecord, startRecorder, toWav } from '../../../utils/audio'
+import { isWechatBrowser, startRecorder, toWav } from '../../../utils/audio'
 import { playTts, stopTts } from '../../../utils/tts'
 import Icon from '../../../components/Icon.vue'
 import Toast from '../../../components/Toast.vue'
@@ -314,21 +323,23 @@ const quizStep = ref(0)
 const quizResult = ref(null)
 const qaRecording = ref(false)
 const qaBusy = ref(false)
+const qaStarting = ref(false)
 const qaSeconds = ref(0)
 const qaError = ref('')
 
 const recordOpen = ref(false)
 const recording = ref(false)
+const recordStarting = ref(false)
+const recordError = ref('')
 const submitting = ref(false)
 const seconds = ref(0)
 const audioUrl = ref('')
 const audioBlob = ref(null)
 const result = ref(null)
+const inWechat = isWechatBrowser()
 
-let recorder = null
-let chunks = []
+let recordSession = null
 let tick = null
-let stream = null
 let qaSession = null
 let qaTimer = null
 
@@ -363,6 +374,7 @@ const allAnswered = computed(() => {
 })
 const qaStatusText = computed(() => {
   if (qaBusy.value) return 'AI 正在识别并判断答得对不对…'
+  if (qaStarting.value) return '正在请求麦克风权限…'
   if (qaRecording.value) return `正在录音 ${qaSeconds.value} 秒，说完点一下停止`
   if (quizFeedback.value[quizStep.value]) return '还想说得更好？点麦克风重新回答'
   return '点麦克风开口回答，说完再点一下停止'
@@ -503,6 +515,7 @@ const stopQaRecord = (cancel = false) => {
   const session = qaSession
   qaSession = null
   qaRecording.value = false
+  qaStarting.value = false
   if (qaTimer) {
     clearInterval(qaTimer)
     qaTimer = null
@@ -518,20 +531,20 @@ const stopQaRecord = (cancel = false) => {
       return
     }
     scoreVoiceAnswer(blob)
+  }).catch(() => {
+    qaError.value = '录音处理失败，请重新录一次'
+    notify(qaError.value)
   })
 }
 
 const toggleQaRecord = async () => {
-  if (qaBusy.value) return
+  if (qaBusy.value || qaStarting.value) return
   qaError.value = ''
   if (qaRecording.value) {
     stopQaRecord()
     return
   }
-  if (!canRecord()) {
-    notify('当前浏览器不支持录音，请用系统浏览器打开')
-    return
-  }
+  qaStarting.value = true
   try {
     qaSession = await startRecorder()
     qaRecording.value = true
@@ -542,7 +555,10 @@ const toggleQaRecord = async () => {
     }, 1000)
   } catch (e) {
     qaRecording.value = false
-    notify('无法访问麦克风，请允许麦克风权限后重试')
+    qaError.value = e?.message || '无法访问麦克风，请允许麦克风权限后重试'
+    notify(qaError.value)
+  } finally {
+    qaStarting.value = false
   }
 }
 
@@ -574,65 +590,73 @@ const releaseStream = () => {
     clearInterval(tick)
     tick = null
   }
-  if (stream) {
-    stream.getTracks().forEach((track) => track.stop())
-    stream = null
+  if (recordSession) {
+    recordSession.cancel()
+    recordSession = null
   }
   recording.value = false
+  recordStarting.value = false
 }
 
 const startRecord = async () => {
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-    notify('当前浏览器不支持录音，请用系统浏览器打开')
-    return
-  }
+  if (recording.value || recordStarting.value) return
+  recordError.value = ''
+  recordStarting.value = true
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    recordSession = await startRecorder()
+    recording.value = true
+    seconds.value = 0
+    tick = setInterval(() => (seconds.value += 1), 1000)
   } catch (e) {
-    notify('无法访问麦克风，请允许麦克风权限后重试')
-    return
+    recording.value = false
+    recordError.value = e?.message || '无法访问麦克风，请允许麦克风权限后重试'
+    notify(recordError.value)
+  } finally {
+    recordStarting.value = false
   }
-  const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
-    .find((type) => MediaRecorder.isTypeSupported(type)) || ''
-  recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-  chunks = []
-  recorder.ondataavailable = (event) => {
-    if (event.data && event.data.size) chunks.push(event.data)
-  }
-  recorder.start()
-  recording.value = true
-  seconds.value = 0
-  tick = setInterval(() => (seconds.value += 1), 1000)
 }
 
 const stopRecord = () => {
-  if (!recorder || recorder.state === 'inactive') {
-    releaseStream()
-    return
+  if (tick) {
+    clearInterval(tick)
+    tick = null
   }
-  const mimeType = recorder.mimeType || 'audio/webm'
-  recorder.onstop = () => {
-    const blob = new Blob(chunks, { type: mimeType })
-    releaseStream()
-    recorder = null
+  const session = recordSession
+  recordSession = null
+  recording.value = false
+  if (!session) return
+  session.stop().then((blob) => {
     if (!blob.size) {
-      notify('没有录到声音，请重试')
+      recordError.value = '没有录到声音，请靠近麦克风再说一次'
+      notify(recordError.value)
       return
     }
     if (seconds.value < 1) seconds.value = 1
     audioBlob.value = blob
     if (audioUrl.value) URL.revokeObjectURL(audioUrl.value)
     audioUrl.value = URL.createObjectURL(blob)
-  }
-  recorder.stop()
+  }).catch(() => {
+    recordError.value = '录音保存失败，请重新录制'
+    notify(recordError.value)
+  })
 }
 
 const resetTake = () => {
-  if (recording.value) stopRecord()
+  if (recordSession) {
+    if (tick) {
+      clearInterval(tick)
+      tick = null
+    }
+    recordSession.cancel()
+    recordSession = null
+    recording.value = false
+  }
   if (audioUrl.value && audioUrl.value.startsWith('blob:')) URL.revokeObjectURL(audioUrl.value)
   audioUrl.value = ''
   audioBlob.value = null
   seconds.value = 0
+  recordError.value = ''
+  recordStarting.value = false
 }
 
 const closeRecord = () => {

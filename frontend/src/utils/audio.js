@@ -3,41 +3,128 @@
  * 统一在本地解码后重采样成 16k 单声道 16bit WAV，再上传。
  */
 export const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder)
+export const isWechatBrowser = () => /MicroMessenger/i.test(navigator.userAgent || '')
+
+// 部分内置浏览器（微信 / QQ / 被禁权限的 WebView）既不弹授权也不 reject，getUserMedia 会一直挂起；
+// 用超时兜底并把常见错误翻成可操作的中文提示，避免用户点录音按钮毫无反应。
+const MIC_TIMEOUT_MS = 8000
+
+const micErrorText = (error) => {
+  const name = error?.name || ''
+  if (isWechatBrowser()) {
+    return '微信内置浏览器无法使用网页录音，请点右上角「…」选择「在浏览器打开」后再试'
+  }
+  if (name === 'TimeoutError') {
+    return error?.message || '麦克风授权超时，请允许麦克风权限后重试，或用系统浏览器打开'
+  }
+  if (name === 'NotAllowedError' || name === 'SecurityError' || /permission|denied/i.test(error?.message || '')) {
+    return '麦克风权限被拒绝：请在浏览器地址栏把麦克风设为允许后重试，或用系统浏览器打开'
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return '没有检测到麦克风，请检查设备后重试'
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return '麦克风被其他应用占用，请关闭后重试'
+  }
+  if (name === 'NotSupportedError') {
+    return '当前浏览器不支持录音，请用系统浏览器打开'
+  }
+  return error?.message ? error.message : '无法访问麦克风，请允许麦克风权限后重试'
+}
+
+async function openMicrophone() {
+  if (!canRecord()) {
+    if (isWechatBrowser()) {
+      throw new Error('微信内置浏览器不支持网页录音，请点右上角「…」选择「在浏览器打开」后再试')
+    }
+    if (!window.isSecureContext) {
+      throw new Error('当前页面未使用 HTTPS，浏览器禁止访问麦克风，请用系统浏览器打开')
+    }
+    throw new Error('当前浏览器不支持录音，请用系统浏览器打开')
+  }
+  let timer = null
+  let settled = false
+  const request = async (constraints) => {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints)
+    if (settled) {
+      stream.getTracks().forEach((track) => track.stop())
+      const error = new Error('麦克风授权超时')
+      error.name = 'TimeoutError'
+      throw error
+    }
+    return stream
+  }
+  const attempt = (async () => {
+    try {
+      return await request({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+    } catch (error) {
+      if (settled) throw error
+      // 部分安卓浏览器不支持高级音频约束，退回最简约束再试一次
+      if (['OverconstrainedError', 'NotSupportedError', 'TypeError'].includes(error?.name)) {
+        return await request({ audio: true })
+      }
+      throw error
+    }
+  })()
+  // 超时后 attempt 仍可能迟到 resolve / reject，这里兜底避免未捕获异常
+  attempt.catch(() => {})
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      settled = true
+      const error = new Error('麦克风授权超时，请允许麦克风权限后重试，或用系统浏览器打开')
+      error.name = 'TimeoutError'
+      reject(error)
+    }, MIC_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([attempt, timeout])
+  } catch (error) {
+    settled = true
+    throw new Error(micErrorText(error))
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
 
 export async function startRecorder() {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
-  })
-  const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
-    .find((type) => window.MediaRecorder.isTypeSupported(type)) || ''
-  const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
-  const chunks = []
-  recorder.ondataavailable = (event) => {
-    if (event.data && event.data.size) chunks.push(event.data)
-  }
-  recorder.start(200)
+  const stream = await openMicrophone()
   const release = () => stream.getTracks().forEach((track) => track.stop())
-  return {
-    stop() {
-      return new Promise((resolve) => {
-        const done = () => {
-          release()
-          resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }))
-        }
-        if (recorder.state === 'inactive') {
-          done()
-          return
-        }
-        recorder.onstop = done
-        recorder.stop()
-      })
-    },
-    cancel() {
-      try {
-        if (recorder.state !== 'inactive') recorder.stop()
-      } catch (e) { /* ignore */ }
-      release()
+  try {
+    const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
+      .find((type) => window.MediaRecorder.isTypeSupported(type)) || ''
+    const recorder = mimeType ? new window.MediaRecorder(stream, { mimeType }) : new window.MediaRecorder(stream)
+    const chunks = []
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) chunks.push(event.data)
     }
+    recorder.start(200)
+    return {
+      stop() {
+        return new Promise((resolve) => {
+          const done = () => {
+            release()
+            resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }))
+          }
+          if (recorder.state === 'inactive') {
+            done()
+            return
+          }
+          recorder.onstop = done
+          recorder.stop()
+        })
+      },
+      cancel() {
+        try {
+          if (recorder.state !== 'inactive') recorder.stop()
+        } catch (e) { /* ignore */ }
+        release()
+      }
+    }
+  } catch (error) {
+    release()
+    const text = micErrorText(error)
+    throw new Error(isWechatBrowser() || error?.name === 'NotSupportedError'
+      ? text : '录音启动失败，请重试或用系统浏览器打开')
   }
 }
 

@@ -259,9 +259,9 @@ export const api = {
   saveLessonPlan: (payload) => http.post('/lesson-plans', payload),
   updateLessonPlan: (id, payload) => http.put(`/lesson-plans/${id}`, payload),
 
-  assessments: (params) => http.get('/assessments', { params }),
-  assessment: (id) => http.get(`/assessments/${id}`),
-  createAssessment: (payload) => http.post('/assessments', payload),
+  potentialAssessments: (params) => http.get('/potential-assessments', { params }),
+  potentialAssessment: (id) => http.get(`/potential-assessments/${id}`),
+  createPotentialAssessment: (payload) => http.post('/potential-assessments', payload),
   aiAssessmentReview: (payload) => http.post('/ai/assessment-review', payload),
 
   contents: (params) => http.get('/marketing/contents', { params }),

@@ -20,6 +20,18 @@
   border-right: 1px solid var(--c-border) !important;
 }
 [data-theme="calm"] .brand{ border-bottom: 1px solid var(--c-border) !important; }
+/* 移动端抽屉复用 .nav-panel，calm 主题下与桌面侧栏保持同一套浅色表面，避免深底深字看不清 */
+[data-theme="calm"] .nav-panel{
+  background: var(--c-surface) !important;
+  color: var(--c-text-2) !important;
+  border-right: 1px solid var(--c-border) !important;
+}
+[data-theme="calm"] .nav-panel .nav-head{ border-bottom-color: var(--c-border) !important; }
+[data-theme="calm"] .nav-panel .nav-close{
+  color: var(--c-text-2) !important;
+  border-color: var(--c-border) !important;
+  background: transparent !important;
+}
 [data-theme="calm"] .seal{
   border: 1px solid var(--c-border-strong) !important;
   color: var(--c-text) !important;
