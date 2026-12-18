@@ -42,6 +42,7 @@ public class StudentController {
     private final ReferralService referralService;
     private final StudentPlacementService placementService;
     private final PermissionService permissionService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
 
     @GetMapping("/students")
     public Result<List<Map<String, Object>>> list(@RequestParam(required = false) String keyword,
@@ -284,6 +285,9 @@ public class StudentController {
         refreshClassCount(student.getClassId());
         parentAccountService.ensure(student);
         referralService.ensureReferralCode(student);
+        // 建档即挂负责人：已绑定企微家长时补交接基线，历史消息不算新负责人的未读
+        readService.onOwnerChanged(UserContext.orgId(), student.getWecomExternalUserId(), student.getOwnerId(),
+                "STUDENT_CREATE", java.time.LocalDateTime.now());
         return Result.ok(Map.of("id", student.getId()));
     }
 

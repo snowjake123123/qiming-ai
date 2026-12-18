@@ -58,6 +58,7 @@ public class HandoverService {
     private final LeadClaimLogMapper claimLogMapper;
     private final SysHandoverMapper handoverMapper;
     private final TodoService todoService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
     private final ObjectMapper objectMapper;
 
     public Map<String, Object> preview(Long orgId, Long fromId) {
@@ -115,13 +116,15 @@ public class HandoverService {
         for (String scope : ALL_SCOPES) {
             counts.put(scope, 0L);
         }
+        // 交接涉及的微信客户：线索与学员可能指向同一个人，最后按 externalUserId 去重批量写一次已读基线
+        List<String> handoverExternalUserIds = new ArrayList<>();
         if (scopes.contains(SCOPE_LEAD)) {
-            counts.put(SCOPE_LEAD, transferLeads(orgId, from, to, now));
+            counts.put(SCOPE_LEAD, transferLeads(orgId, from, to, now, handoverExternalUserIds));
             // 沉睡唤醒待办跟着线索走，不能留在停用账号上无人处理
             transferDormantTodos(orgId, fromId, toId);
         }
         if (scopes.contains(SCOPE_STUDENT)) {
-            counts.put(SCOPE_STUDENT, transferStudents(orgId, fromId, toId));
+            counts.put(SCOPE_STUDENT, transferStudents(orgId, fromId, toId, handoverExternalUserIds));
         }
         if (scopes.contains(SCOPE_CLASS)) {
             counts.put(SCOPE_CLASS, transferClasses(orgId, fromId, toId));
@@ -131,6 +134,10 @@ public class HandoverService {
         }
         if (scopes.contains(SCOPE_TODO)) {
             counts.put(SCOPE_TODO, transferTodos(orgId, fromId, toId));
+        }
+        // 归属变更已经落库，再写新负责人的已读水位：交接前的历史不算未读，失败也不回滚归属
+        if (!handoverExternalUserIds.isEmpty()) {
+            readService.onOwnerChangedBatch(orgId, handoverExternalUserIds, toId, "HANDOVER", now);
         }
 
         from.setStatus("DISABLED");
@@ -237,7 +244,8 @@ public class HandoverService {
 
     // ---------------------------------------------------------------- 转移
 
-    private long transferLeads(Long orgId, SysUser from, SysUser to, LocalDateTime now) {
+    private long transferLeads(Long orgId, SysUser from, SysUser to, LocalDateTime now,
+                               List<String> externalUserIds) {
         List<Lead> leads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
                 .eq(Lead::getDeleted, 0)
@@ -252,6 +260,9 @@ public class HandoverService {
                 .set(Lead::getOwnerId, to.getId())
                 .set(Lead::getUpdatedAt, now));
         for (Lead lead : leads) {
+            if (lead.getExternalUserId() != null && !lead.getExternalUserId().isBlank()) {
+                externalUserIds.add(lead.getExternalUserId());
+            }
             LeadClaimLog log = new LeadClaimLog();
             log.setOrgId(orgId);
             log.setLeadId(lead.getId());
@@ -264,18 +275,23 @@ public class HandoverService {
         return leads.size();
     }
 
-    private long transferStudents(Long orgId, Long fromId, Long toId) {
-        long before = count(studentMapper.selectCount(new LambdaQueryWrapper<Student>()
+    private long transferStudents(Long orgId, Long fromId, Long toId, List<String> externalUserIds) {
+        List<Student> students = studentMapper.selectList(new LambdaQueryWrapper<Student>()
                 .eq(Student::getOrgId, orgId)
-                .eq(Student::getOwnerId, fromId)));
-        if (before == 0) {
+                .eq(Student::getOwnerId, fromId));
+        if (students.isEmpty()) {
             return 0;
+        }
+        for (Student student : students) {
+            if (student.getWecomExternalUserId() != null && !student.getWecomExternalUserId().isBlank()) {
+                externalUserIds.add(student.getWecomExternalUserId());
+            }
         }
         studentMapper.update(null, new LambdaUpdateWrapper<Student>()
                 .eq(Student::getOrgId, orgId)
                 .eq(Student::getOwnerId, fromId)
                 .set(Student::getOwnerId, toId));
-        return before;
+        return students.size();
     }
 
     private long transferClasses(Long orgId, Long fromId, Long toId) {

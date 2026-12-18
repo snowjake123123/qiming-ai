@@ -28,10 +28,15 @@
           <div v-show="isGroupOpen(group)" :id="'side-nav-group-' + gi" class="nav-items">
             <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
                          :class="{ on: route.path === item.path }"
-                         :aria-label="item.label + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')">
+                         :aria-label="item.label
+                           + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
+                           + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
               <Icon :name="item.icon" :size="17" />
               <span>{{ item.label }}</span>
               <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
+              <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
+                {{ wecomUnread > 99 ? '99+' : wecomUnread }}
+              </i>
             </router-link>
           </div>
         </template>
@@ -102,8 +107,10 @@
           <router-link v-if="wecomManage" to="/pc/wecom" class="status-pill" :class="wecomTone">
             <i></i>{{ wecomText }}
           </router-link>
-          <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on">
+          <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on"
+                       :aria-label="wecomUnread > 0 ? `处理家长企微消息，${wecomUnread} 条未读` : '处理家长企微消息'">
             <i></i>处理家长企微消息
+            <em v-if="wecomUnread > 0" class="pill-badge">{{ wecomUnread > 99 ? '99+' : wecomUnread }}</em>
           </router-link>
           <button type="button" class="top-action theme-toggle"
                   :title="`当前主题：${themeName}，点击切换为${nextThemeName}`"
@@ -145,10 +152,15 @@
               <div v-show="isGroupOpen(group)" :id="'drawer-nav-group-' + gi" class="nav-items">
                 <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
                              :class="{ on: route.path === item.path }" @click="menuOpen = false"
-                             :aria-label="item.label + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')">
+                             :aria-label="item.label
+                               + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
+                               + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
                   <Icon :name="item.icon" :size="17" />
                   <span>{{ item.label }}</span>
                   <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
+                  <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
+                    {{ wecomUnread > 99 ? '99+' : wecomUnread }}
+                  </i>
                 </router-link>
               </div>
             </template>
@@ -217,6 +229,9 @@ const quota = ref({})
 const features = ref({})
 const pending = ref(0)
 const wecom = ref({})
+// 企微个人未读：与会话列表、移动端同一口径（/api/wecom/unread-summary）
+const wecomUnread = ref(0)
+let wecomTimer = null
 // 角色权限矩阵里配置的可见菜单：空数组表示不限制（校长 / 平台管理员始终不限制）
 const permissionMenus = ref([])
 // 待办 / 消息从「中心」收成两个一级入口：顶栏入口统一按路由 roles + 权限矩阵判断
@@ -494,6 +509,28 @@ const loadPermissionMenus = async () => {
   } catch (e) { /* 接口异常时按角色默认菜单展示，避免整块导航消失 */ }
 }
 
+// 企微未读：侧栏入口与招生顾问顶栏共用 /api/wecom/unread-summary，
+// 20 秒轮询 + 聚焦刷新；同标签页内由企微页事件即时同步，跨标签页由企微页 BroadcastChannel 广播
+const loadWecomUnread = async () => {
+  if (!['BOSS', 'SALES', 'PLATFORM_ADMIN'].includes(auth.user?.role)) {
+    wecomUnread.value = 0
+    return
+  }
+  try {
+    const data = await api.wecomUnreadSummary()
+    wecomUnread.value = Number(data?.total || 0)
+  } catch (e) {
+    /* 企微未接入时忽略 */
+  }
+}
+const onWecomUnread = (event) => {
+  const total = Number(event.detail)
+  if (!Number.isNaN(total)) wecomUnread.value = total
+}
+const onWecomFocus = () => {
+  if (document.visibilityState === 'visible') loadWecomUnread()
+}
+
 onMounted(async () => {
   window.addEventListener('qm-notify', onGlobalNotify)
   window.addEventListener('qm-announce', onAnnounce)
@@ -535,6 +572,11 @@ onMounted(async () => {
   } catch (e) {
     /* 企微未配置时忽略 */
   }
+  await loadWecomUnread()
+  window.addEventListener('qm-wecom-unread', onWecomUnread)
+  window.addEventListener('focus', onWecomFocus)
+  document.addEventListener('visibilitychange', onWecomFocus)
+  wecomTimer = setInterval(loadWecomUnread, 20000)
 })
 
 // 从待办 / 审批 / 消息页回到其它页时刷新顶栏角标，避免数字停在旧值
@@ -555,6 +597,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('qm-notify', onGlobalNotify)
   window.removeEventListener('qm-announce', onAnnounce)
   window.removeEventListener('qm-theme-change', onThemeChange)
+  window.removeEventListener('qm-wecom-unread', onWecomUnread)
+  window.removeEventListener('focus', onWecomFocus)
+  document.removeEventListener('visibilitychange', onWecomFocus)
+  if (wecomTimer) clearInterval(wecomTimer)
   clearTimeout(toastTimer)
 })
 </script>
@@ -582,6 +628,8 @@ onBeforeUnmount(() => {
 .nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .nav-item.on { background: var(--pine-hover); color: #fff; font-weight: 600; }
 .nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
+/* 招生顾问顶栏的企微未读数：跟在文案后面，不改变 pill 高度 */
+.pill-badge { font-style: normal; background: var(--cinnabar); color: #fff; font-size: 10px; line-height: 15px; border-radius: 999px; padding: 0 5px; }
 .side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
 .quota { background: rgba(255,255,255,.05); border-radius: var(--r-sm); padding: 10px 12px; margin-bottom: 12px; }
 /* 深松绿底上提高积分说明文字对比度（var(--sidebar-muted) 对比度 ≥ 4.5:1），字号同步提到 12.5px */

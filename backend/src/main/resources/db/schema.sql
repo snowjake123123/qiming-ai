@@ -533,10 +533,23 @@ CREATE TABLE IF NOT EXISTS wecom_conversation (
   nickname VARCHAR(64),
   last_message VARCHAR(500),
   last_message_time DATETIME,
-  unread INT NOT NULL DEFAULT 0,
+  unread INT NOT NULL DEFAULT 0 COMMENT '旧版机构级未读，已废弃；未读按人从 wecom_conversation_read 实时计算',
+  reply_status VARCHAR(16) COMMENT 'PENDING 待回复 / AI_REPLIED AI 已回 / REPLIED 已回复；老会话为 NULL',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_conv_user (org_id, external_user_id),
   KEY idx_conv_time (org_id, last_message_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS wecom_conversation_read (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  org_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  external_user_id VARCHAR(64) NOT NULL,
+  last_read_message_id BIGINT NOT NULL DEFAULT 0,
+  last_read_at DATETIME,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME,
+  UNIQUE KEY uk_conv_read (org_id, user_id, external_user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS wecom_message (

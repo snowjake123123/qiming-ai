@@ -306,6 +306,12 @@ const refreshBadges = async () => {
 // 子页（企微已读、消息已读等）改完未读后派发事件，底栏立即刷新，不必等切 tab
 const onBadgesRefresh = () => refreshBadges()
 
+// 切回前台 / 其他设备已读：补一次角标刷新，最长与 20 秒轮询同一节奏
+const onBadgesFocus = () => {
+  if (document.visibilityState === 'visible') refreshBadges()
+}
+let badgesTimer = null
+
 onMounted(() => {
   // 移动布局标记挂在 body 上：Toast 走 Teleport 到 body，只有这样才能在桌面宽度打开 /m 页面时
   // 也把提示放到顶部，不压住底部 tabbar 与吸底操作条（媒体查询只按宽度判断会漏掉这种情况）
@@ -313,6 +319,9 @@ onMounted(() => {
   window.addEventListener('qm-notify', onGlobalNotify)
   window.addEventListener('qm-announce', onAnnounce)
   window.addEventListener('qm-badges-refresh', onBadgesRefresh)
+  window.addEventListener('focus', onBadgesFocus)
+  document.addEventListener('visibilitychange', onBadgesFocus)
+  badgesTimer = setInterval(refreshBadges, 20000)
   refreshBadges()
 })
 onBeforeUnmount(() => {
@@ -320,6 +329,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('qm-notify', onGlobalNotify)
   window.removeEventListener('qm-announce', onAnnounce)
   window.removeEventListener('qm-badges-refresh', onBadgesRefresh)
+  window.removeEventListener('focus', onBadgesFocus)
+  document.removeEventListener('visibilitychange', onBadgesFocus)
+  if (badgesTimer) clearInterval(badgesTimer)
   clearTimeout(liveTimer)
 })
 watch(() => route.path, () => {

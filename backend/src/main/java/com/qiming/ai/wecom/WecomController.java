@@ -14,9 +14,11 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/wecom")
@@ -25,6 +27,8 @@ public class WecomController {
 
     private final WecomService service;
     private final AiService aiService;
+    private final WecomReadService readService;
+    private final com.qiming.ai.common.ScopeService scopeService;
     private final com.qiming.ai.service.LeadCommunicationService communicationService;
     private final com.qiming.ai.service.StudentWecomService studentWecomService;
 
@@ -186,8 +190,9 @@ public class WecomController {
 
     @GetMapping("/messages")
     public Result<List<WecomMessage>> messages(@RequestParam String externalUserId,
-                                               @RequestParam(required = false) String openKfId) {
-        return Result.ok(service.messages(UserContext.orgId(), externalUserId, openKfId));
+                                               @RequestParam(required = false) String openKfId,
+                                               @RequestParam(required = false) Long beforeId) {
+        return Result.ok(service.messages(UserContext.orgId(), externalUserId, openKfId, beforeId));
     }
 
     /**
@@ -262,11 +267,57 @@ public class WecomController {
     }
 
     @PostMapping("/read")
-    public Result<Void> read(@RequestBody Map<String, Object> body) {
-        service.markRead(UserContext.orgId(),
-                Objects.toString(body.get("externalUserId"), ""),
-                Objects.toString(body.get("openKfId"), null));
-        return Result.ok();
+    public Result<Map<String, Object>> read(@RequestBody Map<String, Object> body) {
+        Long orgId = UserContext.orgId();
+        Long userId = UserContext.userId();
+        String externalUserId = Objects.toString(body.get("externalUserId"), "");
+        int unread = readService.markRead(orgId, userId, externalUserId, parseId(body.get("lastReadMessageId")));
+        long total = readService.totalUnread(orgId, userId, scopeService.visibleWecomExternalUserIds());
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("unread", unread);
+        result.put("total", total);
+        return Result.ok(result);
+    }
+
+    /**
+     * 企微未读总数：PC 侧栏 / 招生顾问顶栏 / 移动端企微入口统一取这一份
+     */
+    @GetMapping("/unread-summary")
+    public Result<Map<String, Object>> unreadSummary() {
+        long total = readService.totalUnread(UserContext.orgId(), UserContext.userId(),
+                scopeService.visibleWecomExternalUserIds());
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("unread", total);
+        result.put("total", total);
+        return Result.ok(result);
+    }
+
+    /**
+     * 当前用户全部已读：只推进本人的水位，不影响其他角色
+     */
+    @PostMapping("/read-all")
+    public Result<Map<String, Object>> readAll() {
+        Long orgId = UserContext.orgId();
+        Long userId = UserContext.userId();
+        Set<String> visible = scopeService.visibleWecomExternalUserIds();
+        int cleared = readService.readAll(orgId, userId, visible);
+        long total = readService.totalUnread(orgId, userId, visible);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("unread", total);
+        result.put("total", total);
+        result.put("cleared", cleared);
+        return Result.ok(result);
+    }
+
+    private Long parseId(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Long.valueOf(String.valueOf(value));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @PostMapping("/send")

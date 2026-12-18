@@ -6,6 +6,10 @@
       <div class="list-head">
         <div class="search-row">
           <input v-model="keyword" class="input" placeholder="搜索家长昵称" />
+          <button class="icon-btn" :disabled="!totalUnread" aria-label="全部标记为已读" title="全部已读"
+                  @click="markAllRead">
+            <Icon name="check" :size="18" />
+          </button>
           <button class="icon-btn" :disabled="listLoading" aria-label="刷新会话" @click="loadConversations()">
             <Icon name="renew" :size="18" />
           </button>
@@ -52,6 +56,9 @@
                 <time class="conv-time">{{ shortTime(c.lastMessageTime) }}</time>
               </div>
               <span class="ellipsis">{{ c.lastMessage || '暂无消息' }}</span>
+              <em v-if="c.replyStatus === 'PENDING'" class="tag conv-tag tag-amber">待回复</em>
+              <em v-else-if="c.replyStatus === 'AI_REPLIED'" class="tag conv-tag tag-plain">AI 已回</em>
+              <em v-else-if="c.replyStatus === 'REPLIED'" class="tag conv-tag tag-jade">已回复</em>
               <em class="tag conv-tag" :class="c.leadId ? 'tag-jade' : 'tag-plain'">
                 {{ c.leadId ? '线索 · ' + c.leadName : '未关联线索' }}
               </em>
@@ -113,7 +120,7 @@
         <span>刷新失败：{{ messagesError }}</span>
         <button class="link-btn" @click="loadMessages(active, true)">重试</button>
       </div>
-      <div ref="scrollBox" class="msg-scroll" aria-live="polite">
+      <div ref="scrollBox" class="msg-scroll" aria-live="polite" @scroll="onMessagesScroll">
         <template v-if="messagesLoading">
           <div v-for="n in 3" :key="'sk' + n" class="sk-bubble" :class="{ out: n === 2 }">
             <span class="sk-line w70"></span>
@@ -249,6 +256,9 @@ const candidateLoading = ref(false)
 let timer = null
 let savedListScroll = 0
 let lastConversation = null
+let readChannel = null
+// 本轮已推进过的个人水位，避免轮询重复请求；服务端水位才是唯一事实来源
+const readMarks = new Map()
 
 const goLead = (id) => router.push({ path: '/m/leads', query: { open: id } })
 
@@ -364,25 +374,81 @@ const openConversation = async (conversation) => {
     window.history.pushState({ ...(window.history.state || {}), wecomChat: true }, '')
   }
   await loadMessages(conversation, true, true)
-  if (conversation.unread) {
-    try {
-      await api.readWecom(conversation.externalUserId, conversation.openKfId)
-      conversation.unread = 0
-      // 已读后立刻让底栏企微角标与列表汇总同源归零，不必切 tab
-      window.dispatchEvent(new Event('qm-badges-refresh'))
-    } catch (e) { /* 忽略已读失败 */ }
+  await maybeMarkRead()
+}
+
+// 同一客户多条客服会话已在后端合并成一条，这里按 externalUserId 更新未读
+const applyUnread = (externalUserId, unread, total) => {
+  conversations.value.forEach((c) => {
+    if (c.externalUserId === externalUserId) c.unread = unread
+  })
+  if (active.value && active.value.externalUserId === externalUserId) active.value.unread = unread
+  window.dispatchEvent(new Event('qm-badges-refresh'))
+  if (typeof total === 'number') {
+    window.dispatchEvent(new CustomEvent('qm-wecom-unread', { detail: total }))
   }
 }
 
-// scroll=true 时才滚到底：轮询刷新不能把正在翻历史的用户拽回底部
+const latestMessageId = () => messages.value.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0)
+
+// 只有滚动条在底部才算看到最新消息，上翻历史不推进水位
+const isAtBottom = () => {
+  const el = scrollBox.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 12
+}
+
+const canAutoRead = () => document.visibilityState === 'visible' && document.hasFocus()
+
+const maybeMarkRead = async () => {
+  if (!active.value) return
+  if (!canAutoRead() || !isAtBottom()) return
+  const externalUserId = active.value.externalUserId
+  const newest = latestMessageId()
+  if (!newest) return
+  if ((readMarks.get(externalUserId) || 0) >= newest) return
+  try {
+    const result = await api.readWecom(externalUserId, newest)
+    readMarks.set(externalUserId, newest)
+    applyUnread(externalUserId, result?.unread ?? 0, result?.total)
+    readChannel?.postMessage({
+      type: 'read',
+      externalUserId,
+      unread: result?.unread ?? 0,
+      total: result?.total
+    })
+  } catch (e) { /* 已读失败不打断聊天 */ }
+}
+
+const markAllRead = async () => {
+  try {
+    const result = await api.wecomReadAll()
+    conversations.value.forEach((c) => { c.unread = 0 })
+    if (active.value) active.value.unread = 0
+    window.dispatchEvent(new Event('qm-badges-refresh'))
+    window.dispatchEvent(new CustomEvent('qm-wecom-unread', { detail: result?.total ?? 0 }))
+    readChannel?.postMessage({ type: 'read-all', total: result?.total ?? 0 })
+    notify('已全部标记为已读')
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const onMessagesScroll = () => {
+  if (isAtBottom()) maybeMarkRead()
+}
+
+// scroll=true 时才滚到底：轮询刷新不能把正在翻历史的用户拽回底部；
+// 原本就在底部时保持贴底，避免新消息进来后还要手动滑
 const loadMessages = async (conversation, scroll = false, showLoading = false) => {
   const initial = showLoading && !messages.value.length
   if (initial) messagesLoading.value = true
   // 已有消息时刷新失败只显示顶部错误条，不能把旧消息替换成错误卡片
   messagesError.value = ''
+  const stick = scroll || isAtBottom()
   try {
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
-    if (scroll) await scrollBottom()
+    if (stick) await scrollBottom()
   } catch (e) {
     messagesError.value = e.message || '网络异常，请稍后重试'
   } finally {
@@ -453,6 +519,7 @@ const send = async () => {
     draft.value = ''
     resetComposer()
     await scrollBottom()
+    await maybeMarkRead()
   } catch (e) {
     notify(e.message)
   } finally {
@@ -475,6 +542,7 @@ const sendFile = async (event) => {
     const message = await api.sendWecomMedia(file, active.value.externalUserId, active.value.openKfId)
     messages.value.push(message)
     await scrollBottom()
+    await maybeMarkRead()
     notify('已发送')
   } catch (e) {
     notify(e.message)
@@ -521,15 +589,47 @@ onMounted(async () => {
     try {
       if (active.value) {
         await loadMessages(active.value)
+        await maybeMarkRead()
       } else {
         await loadConversations(true)
       }
     } catch (e) { /* 静默 */ }
   }, 20000)
+  // 跨标签页 / 跨窗口同步已读
+  if (typeof BroadcastChannel !== 'undefined') {
+    readChannel = new BroadcastChannel('qm-wecom-read')
+    readChannel.onmessage = (event) => {
+      const data = event.data || {}
+      if (data.type === 'read') {
+        applyUnread(data.externalUserId, data.unread, data.total)
+      } else if (data.type === 'read-all') {
+        conversations.value.forEach((c) => { c.unread = 0 })
+        if (active.value) active.value.unread = 0
+        window.dispatchEvent(new Event('qm-badges-refresh'))
+      }
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityRefresh)
+  window.addEventListener('focus', onVisibilityRefresh)
 })
+
+// 聚焦 / 切回前台：拉一次最新数据并补一次自动已读
+const onVisibilityRefresh = async () => {
+  if (document.visibilityState !== 'visible') return
+  try {
+    await loadConversations(true)
+    if (active.value) {
+      await loadMessages(active.value)
+      await maybeMarkRead()
+    }
+  } catch (e) { /* 静默 */ }
+}
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  if (readChannel) readChannel.close()
+  document.removeEventListener('visibilitychange', onVisibilityRefresh)
+  window.removeEventListener('focus', onVisibilityRefresh)
   window.removeEventListener('popstate', onPopState)
 })
 </script>

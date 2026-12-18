@@ -18,7 +18,8 @@ public class WecomConversation {
     private String nickname;
     private String lastMessage;
     private LocalDateTime lastMessageTime;
-    private Integer unread;
+    /** 会话状态：PENDING 待回复 / AI_REPLIED AI 已回 / REPLIED 已回复 */
+    private String replyStatus;
     /** AI 客户记忆：沟通要点摘要 */
     private String aiSummary;
     /** AI 客户记忆：意向标签，逗号分隔 */

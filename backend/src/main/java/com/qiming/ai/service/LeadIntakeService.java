@@ -61,6 +61,7 @@ public class LeadIntakeService {
     private final LeadIntentLogMapper intentLogMapper;
     private final SysUserMapper userMapper;
     private final CampusService campusService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
     private final ObjectMapper objectMapper;
 
     // ---------------- 配置管理 ----------------
@@ -398,6 +399,11 @@ public class LeadIntakeService {
             lead.setClaimedAt(LocalDateTime.now());
         }
         leadMapper.insert(lead);
+        // 渠道直接进私海：负责人首次挂上，客户已有企微会话时补交接基线
+        if (lead.getOwnerId() != null) {
+            readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                    "INTAKE", lead.getCreatedAt());
+        }
 
         LeadIntentLog intentLog = new LeadIntentLog();
         intentLog.setOrgId(config.getOrgId());

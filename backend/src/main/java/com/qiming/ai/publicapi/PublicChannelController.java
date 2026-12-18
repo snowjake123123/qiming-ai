@@ -51,6 +51,7 @@ public class PublicChannelController {
     private final SysUserMapper userMapper;
     private final LeadMapper leadMapper;
     private final QrCodeService qrCodeService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
 
     @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
@@ -131,8 +132,10 @@ public class PublicChannelController {
             if (existing.getChannelCode() == null || existing.getChannelCode().isBlank()) {
                 existing.setChannelCode(channel.getCode());
             }
+            boolean ownerChanged = false;
             if (existing.getOwnerId() == null && channel.getOwnerId() != null) {
                 existing.setOwnerId(channel.getOwnerId());
+                ownerChanged = true;
             }
             if (existing.getCampusId() == null && channel.getCampusId() != null) {
                 existing.setCampusId(channel.getCampusId());
@@ -142,6 +145,11 @@ public class PublicChannelController {
                     ? touch : existing.getRemark() + "；" + touch);
             existing.setUpdatedAt(LocalDateTime.now());
             leadMapper.updateById(existing);
+            // 负责人从「无」变成渠道顾问：补交接基线，历史聊天不算新负责人的未读
+            if (ownerChanged) {
+                readService.onOwnerChanged(existing.getOrgId(), existing.getExternalUserId(),
+                        existing.getOwnerId(), "CHANNEL", LocalDateTime.now());
+            }
             markConverted(channel, request.scanId(), existing.getId());
             log.info("channel touch recorded channel={}, leadId={}", channel.getCode(), existing.getId());
             return Result.ok(Map.of("duplicate", true, "leadId", existing.getId(),
@@ -173,6 +181,9 @@ public class PublicChannelController {
         lead.setCreatedAt(LocalDateTime.now());
         lead.setUpdatedAt(LocalDateTime.now());
         leadMapper.insert(lead);
+        // 渠道活码首次挂负责人：客户已有企微会话时补交接基线
+        readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                "CHANNEL", LocalDateTime.now());
 
         channel.setLeadCount((channel.getLeadCount() == null ? 0 : channel.getLeadCount()) + 1);
         channelMapper.updateById(channel);

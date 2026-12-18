@@ -31,12 +31,14 @@ public class WecomAccessInterceptor implements HandlerInterceptor {
             boolean read = "GET".equalsIgnoreCase(method)
                     && ("/api/wecom/conversations".equals(path)
                     || "/api/wecom/messages".equals(path)
+                    || "/api/wecom/unread-summary".equals(path)
                     || "/api/wecom/kf-accounts".equals(path)
                     // 聊天里的语音 / 图片 / 文件回看
                     || path.startsWith("/api/wecom/messages/"));
             boolean reply = "POST".equalsIgnoreCase(method)
                     && ("/api/wecom/send".equals(path)
                     || "/api/wecom/read".equals(path)
+                    || "/api/wecom/read-all".equals(path)
                     || "/api/wecom/analyze".equals(path));
             // 招生顾问可以查看 AI 质检结果，并对自己负责的客户单独 / 批量质检、生成跟进待办；
             // 风险词属于机构统一配置，仍只有校长 / 平台管理员能改
