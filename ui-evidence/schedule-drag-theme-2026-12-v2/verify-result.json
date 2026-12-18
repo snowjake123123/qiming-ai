@@ -1,0 +1,132 @@
+{
+  "dashboardRisk": {
+    "bodyHasP0Error": false,
+    "riskEmpty": false
+  },
+  "schedule": {
+    "drag": {
+      "drawer": true,
+      "title": "调课确认",
+      "date": "2026-12-16",
+      "start": "10:00"
+    },
+    "payload": "{\"lessonDate\":\"2026-12-16\",\"startTime\":\"10:00\",\"endTime\":\"11:00\"}",
+    "saved": {
+      "drawerClosed": true,
+      "toast": "已调到 12-16 10:00-11:00"
+    },
+    "conflict": {
+      "drawerOpen": true,
+      "toasts": [
+        "林老师在该时间段已有课，请换时间"
+      ]
+    }
+  },
+  "oneOnOne": {
+    "source": "王小明 · 牛津树 1对1 精读 | 10:00-10:30 · 课次",
+    "target": "空闲 · 点击排课 | 11:00-11:30",
+    "draggableRows": 1,
+    "totalRows": 2,
+    "drag": {
+      "panel": true,
+      "title": "调整 1对1 课次",
+      "date": "2026-12-18",
+      "times": [
+        "11:00",
+        "11:30"
+      ]
+    },
+    "payload": "{\"studentId\":501,\"teacherId\":2,\"campusId\":null,\"courseName\":\"牛津树 1对1 精读\",\"lessonDate\":\"2026-12-18\",\"startTime\":\"11:00\",\"endTime\":\"11:30\",\"roomId\":1}",
+    "saved": {
+      "panelClosed": true,
+      "toast": "1对1 课次已调整"
+    },
+    "tableDrag": {
+      "panel": true,
+      "times": [
+        "09:00",
+        "09:30"
+      ]
+    }
+  },
+  "theme": {
+    "before": {
+      "theme": "calm",
+      "stored": "calm",
+      "toggle": "Calm",
+      "cards": 0,
+      "readonly": "当前主题 | Calm 蓝 | 如需切换，请使用顶栏右上角「Calm / 经典松绿」按钮。"
+    },
+    "after": {
+      "theme": "legacy",
+      "stored": "legacy",
+      "toggle": "经典松绿",
+      "cards": 0,
+      "readonly": "当前主题 | 经典松绿 | 如需切换，请使用顶栏右上角「Calm / 经典松绿」按钮。",
+      "toast": "已切换到经典松绿"
+    }
+  },
+  "makeups": {
+    "wide": {
+      "ths": [
+        {
+          "text": "学员",
+          "width": 106
+        },
+        {
+          "text": "来源",
+          "width": 130
+        },
+        {
+          "text": "原课次",
+          "width": 313
+        },
+        {
+          "text": "补课安排",
+          "width": 214
+        },
+        {
+          "text": "扣课时",
+          "width": 91
+        },
+        {
+          "text": "状态",
+          "width": 94
+        },
+        {
+          "text": "操作",
+          "width": 188
+        }
+      ],
+      "actionAlign": "right",
+      "actionPosition": "sticky",
+      "rowHeight": 61
+    },
+    "empty": {
+      "empty": true,
+      "text": "暂无补课单 | 请假审批通过后会自动生成；匹配不到课次的请假会在待办里生成「待排补课」"
+    },
+    "narrow": {
+      "viewport": {
+        "w": 390,
+        "h": 844
+      },
+      "scrollWidth": 860,
+      "clientWidth": 366,
+      "actionHeader": {
+        "x": 249,
+        "right": 378,
+        "visible": true
+      },
+      "actionCellVisible": true,
+      "rowHeight": 61
+    }
+  },
+  "theme390": {
+    "exists": true,
+    "textDisplay": "none",
+    "visible": true,
+    "title": "当前主题：经典松绿，点击切换为Calm 蓝"
+  },
+  "errors": []
+}
