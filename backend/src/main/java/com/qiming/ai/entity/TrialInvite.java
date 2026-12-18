@@ -29,6 +29,14 @@ public class TrialInvite {
     /** 1 启用 / 0 停用 */
     private Integer enabled;
     private Integer usedCount;
+    /** 来源标记：AI_KF 表示由企微 AI 自动生成并发送；为空是人工邀约 */
+    private String source;
+    /** 使用次数上限：为空表示不限制（人工邀约沿用旧行为） */
+    private Integer usedLimit;
+    /** AI 链接对应的企微客户，预约后写回试听单与线索 */
+    private String wecomExternalUserId;
+    /** AI 链接的归属顾问，预约后作为线索负责人 */
+    private Long ownerId;
     private Long createdBy;
     private LocalDateTime createdAt;
 }

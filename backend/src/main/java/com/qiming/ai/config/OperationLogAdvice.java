@@ -177,6 +177,7 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         dict.put("POST /api/wecom/quality/precheck", "风险词预检");
         dict.put("POST /api/wecom/quality/batch-check", "批量质检");
         dict.put("PUT /api/permissions", "保存角色权限");
+        dict.put("PUT /api/wecom/kf-accounts/ai", "AI 报名链接配置");
         String key = method + " " + path;
         if (dict.containsKey(key)) {
             return dict.get(key);

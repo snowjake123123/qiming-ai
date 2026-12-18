@@ -95,8 +95,22 @@ public class WecomController {
     }
 
     @PutMapping("/kf-accounts/ai")
-    public Result<Map<String, Object>> saveKfAi(@RequestBody Map<String, Object> body) {
-        return Result.ok(service.saveKfAi(UserContext.orgId(), body));
+    public Result<Map<String, Object>> saveKfAi(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        // 知识源与报名链接开关会直接影响对外话术与价格口径，仅校长 / 平台管理员可改
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new com.qiming.ai.common.BizException(403, "只有校长或平台管理员可以修改 AI 接待配置");
+        }
+        Map<String, Object> saved = service.saveKfAi(UserContext.orgId(), body);
+        Object rawConfig = body.get("aiConfig");
+        if (rawConfig instanceof Map<?, ?> config) {
+            String link = Boolean.parseBoolean(String.valueOf(config.get("aiLinkEnabled"))) ? "开启" : "关闭";
+            String shop = Boolean.parseBoolean(String.valueOf(config.get("includeShop"))) ? "开启" : "关闭";
+            request.setAttribute(com.qiming.ai.config.OperationLogInterceptor.AUDIT_DETAIL_ATTR,
+                    "AI 报名链接配置：链接" + link + "，商城知识源" + shop
+                            + "，类型 " + Objects.toString(config.get("aiLinkType"), "TRIAL")
+                            + "，有效期 " + Objects.toString(config.get("aiLinkExpireDays"), "7") + " 天");
+        }
+        return Result.ok(saved);
     }
 
     @DeleteMapping("/kf-accounts/{openKfId}")

@@ -31,5 +31,9 @@ public class Trial {
     private String status;
     private String feedback;
     private Long studentId;
+    /** 来源标记：AI_KF 表示家长通过 AI 发送的链接自助预约 */
+    private String source;
+    /** 企微客户 external_user_id：用于回连会话与线索 */
+    private String wecomExternalUserId;
     private LocalDateTime createdAt;
 }

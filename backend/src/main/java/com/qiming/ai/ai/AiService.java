@@ -1062,10 +1062,11 @@ public class AiService {
     }
 
     /**
-     * 企微 AI 接待：按客服策略生成 1-3 段可直接发送的回复
+     * 企微 AI 接待：按客服策略生成 1-3 段可直接发送的回复，同时给出意向信号。
+     * 意向与回复共用一次模型调用，服务端再用关键词规则兜底，不额外增加模型成本。
      */
-    public List<String> wecomReplyMessages(String customerName, List<String> lines, String knowledge,
-                                           Map<String, Object> policy) {
+    public WecomReply wecomReplyMessages(String customerName, List<String> lines, String knowledge,
+                                         Map<String, Object> policy) {
         String transcript = String.join("\n", lines);
         if (transcript.length() > 3600) {
             transcript = transcript.substring(transcript.length() - 3600);
@@ -1109,16 +1110,22 @@ public class AiService {
                 + "9) 涉及退费、投诉、孩子具体学习情况时，先安抚，再说「" + handoff + "」，不争论、不承诺；"
                 + (blocked.isBlank() ? "" : "10) 以下内容不要回答：" + blocked + "，遇到时礼貌转人工；")
                 + (signature.isBlank() ? "" : "11) 需要署名时用：" + signature + "；")
-                + "12) 只输出 JSON：{\"messages\":[\"第一段\",\"第二段\"]}，不要代码块、不要解释。"
+                + "12) 不要输出任何网址或链接，链接由系统统一发送；"
+                + "13) 只输出 JSON：{\"messages\":[\"第一段\",\"第二段\"],\"intent\":\"TRIAL|PRICE|SCHEDULE|OTHER\","
+                + "\"intentScore\":0}，intentScore 为 0-100 的整数，表示家长报名/试听意向强度，不要代码块、不要解释。"
                 + (knowledge == null || knowledge.isBlank() ? "" : "\n【可参考资料】\n" + knowledge);
 
         Map<String, Object> fallbackJson = new LinkedHashMap<>();
         fallbackJson.put("messages", List.of(fallback));
+        fallbackJson.put("intent", "OTHER");
+        fallbackJson.put("intentScore", 0);
         AiGateway.AiText ai = gateway.chat("wecom_auto_reply", rules,
                 "【家长称呼】" + safe(customerName, "家长") + "\n【最近对话】\n" + transcript
                         + "\n【家长最后一句话】" + safe(lastParent, "（无）"),
                 objectMapper.valueToTree(fallbackJson).toString());
         List<String> messages = new ArrayList<>();
+        String intent = "OTHER";
+        int intentScore = 0;
         try {
             Map<String, Object> parsed = parseJsonObject(ai.content(), fallbackJson);
             Object raw = parsed.get("messages");
@@ -1135,6 +1142,8 @@ public class AiService {
                     messages.add(line);
                 }
             }
+            intent = safe(textOf(parsed.get("intent")), "OTHER").toUpperCase();
+            intentScore = clamp(intOf(parsed.get("intentScore"), 0), 0, 100);
         } catch (Exception e) {
             String line = ai.content().replace("\"", "").trim();
             if (!line.isBlank()) {
@@ -1144,7 +1153,11 @@ public class AiService {
         if (messages.isEmpty()) {
             messages.add(fallback);
         }
-        return messages.stream().limit(3).toList();
+        return new WecomReply(messages.stream().limit(3).toList(), intent, intentScore);
+    }
+
+    /** 企微 AI 回复结果：messages 可直接发送，intent/intentScore 用于服务端判定是否发报名链接 */
+    public record WecomReply(List<String> messages, String intent, int intentScore) {
     }
 
     private int clamp(int value, int min, int max) {

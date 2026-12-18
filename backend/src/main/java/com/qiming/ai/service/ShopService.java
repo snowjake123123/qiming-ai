@@ -95,6 +95,7 @@ public class ShopService {
     private final com.qiming.ai.mapper.EduShopSeatMapper seatMapper;
     private final com.qiming.ai.mapper.HourPackageMapper packageMapper;
     private final SysUserMapper userMapper;
+    private final com.qiming.ai.mapper.CampusMapper campusMapper;
     private final SettingService settingService;
     private final PromotionService promotionService;
     private final EnrollmentService enrollmentService;
@@ -301,6 +302,10 @@ public class ShopService {
         Map<Long, SysUser> teachers = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, orgId))
                 .stream().collect(Collectors.toMap(SysUser::getId, user -> user, (a, b) -> a));
+        Map<Long, String> campusNames = campusMapper.selectList(new LambdaQueryWrapper<com.qiming.ai.entity.Campus>()
+                        .eq(com.qiming.ai.entity.Campus::getOrgId, orgId))
+                .stream().collect(Collectors.toMap(com.qiming.ai.entity.Campus::getId,
+                        campus -> campus.getName() == null ? "" : campus.getName(), (a, b) -> a));
 
         List<Map<String, Object>> items = new ArrayList<>();
         if (whitelist) {
@@ -317,7 +322,7 @@ public class ShopService {
                 if (picked.isEmpty()) {
                     continue;
                 }
-                items.add(courseView(orgId, course, item, picked, enrolledMap, teachers, seatStats));
+                items.add(courseView(orgId, course, item, picked, enrolledMap, teachers, seatStats, campusNames));
             }
         } else {
             for (Course course : courses) {
@@ -328,7 +333,7 @@ public class ShopService {
                 if (picked.isEmpty()) {
                     continue;
                 }
-                items.add(courseView(orgId, course, null, picked, enrolledMap, teachers, seatStats));
+                items.add(courseView(orgId, course, null, picked, enrolledMap, teachers, seatStats, campusNames));
             }
         }
 
@@ -352,7 +357,8 @@ public class ShopService {
      */
     private Map<String, Object> courseView(Long orgId, Course course, CourseItem item,
                                           List<EduClass> classes, Map<Long, Long> enrolledMap,
-                                          Map<Long, SysUser> teachers, Map<Long, SeatStat> seatStats) {
+                                          Map<Long, SysUser> teachers, Map<Long, SeatStat> seatStats,
+                                          Map<Long, String> campusNames) {
         BigDecimal price = item == null ? null : item.price();
         Integer lessons = item != null && item.lessons() != null ? item.lessons() : course.getTotalLessons();
         String title = item == null || item.title() == null || item.title().isBlank()
@@ -363,7 +369,8 @@ public class ShopService {
         List<Map<String, Object>> classViews = new ArrayList<>();
         boolean hasFull = false;
         for (EduClass clazz : classes) {
-            Map<String, Object> classView = classView(clazz, enrolledMap, teachers, seatStats.get(clazz.getId()));
+            Map<String, Object> classView = classView(clazz, enrolledMap, teachers,
+                    seatStats.get(clazz.getId()), campusNames);
             hasFull = hasFull || Boolean.TRUE.equals(classView.get("full"));
             classViews.add(classView);
         }
@@ -374,6 +381,10 @@ public class ShopService {
         view.put("courseName", course.getName());
         view.put("description", intro == null ? "" : intro);
         view.put("lessons", lessons == null ? 0 : lessons);
+        // 适龄与级别供 AI 按年龄命中课程；只输出课程档案字段，不含任何学员数据
+        view.put("ageRange", course.getAgeRange() == null ? "" : course.getAgeRange());
+        view.put("level", course.getLevel() == null ? "" : course.getLevel());
+        view.put("category", course.getCategory() == null ? "" : course.getCategory());
         view.put("price", price);
         view.put("priceText", price == null || price.compareTo(BigDecimal.ZERO) <= 0
                 ? "价格以校区确认为准" : "￥" + money(price));
@@ -417,15 +428,20 @@ public class ShopService {
      * 没有班期的老班级仍按在读学员数统计，保证旧入口与旧展示不受影响。
      */
     private Map<String, Object> classView(EduClass clazz, Map<Long, Long> enrolledMap,
-                                          Map<Long, SysUser> teachers, SeatStat seatStat) {
+                                          Map<Long, SysUser> teachers, SeatStat seatStat,
+                                          Map<Long, String> campusNames) {
         long enrolled = seatStat == null ? enrolledMap.getOrDefault(clazz.getId(), 0L) : seatStat.sold();
         int capacity = capacity(clazz);
         SysUser teacher = clazz.getTeacherId() == null ? null : teachers.get(clazz.getTeacherId());
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("classId", clazz.getId());
         view.put("name", clazz.getName());
+        view.put("teacherId", clazz.getTeacherId());
         view.put("teacherName", teacher == null ? "老师待定" : teacher.getName());
         view.put("scheduleText", normalizeScheduleText(clazz.getScheduleText()));
+        // 校区名：AI 知识块要告诉家长在哪个校区上课，目录与报名页共用同一份数据
+        view.put("campusName", clazz.getCampusId() == null ? ""
+                : campusNames.getOrDefault(clazz.getCampusId(), ""));
         view.put("unitName", clazz.getUnitName() == null ? "" : clazz.getUnitName());
         view.put("capacity", capacity);
         view.put("enrolled", enrolled);
@@ -472,6 +488,282 @@ public class ShopService {
             return text.substring(0, matcher.end()) + "-" + end + text.substring(matcher.end());
         } catch (Exception e) {
             return text;
+        }
+    }
+
+    // ==================== AI 知识源 ====================
+
+    /** AI 可引用的商城知识：整块文本、课程名（用于与 COURSE 源去重）、课程数与可报班级数 */
+    public record AiShopKnowledge(String text, java.util.Set<String> courseNames, int courseCount, int classCount) {
+        public static AiShopKnowledge empty() {
+            return new AiShopKnowledge("", java.util.Set.of(), 0, 0);
+        }
+    }
+
+    /**
+     * 报名商城知识块：课程名、适龄、级别、课时、价格、可报班级、班期与报名须知。
+     * 价格是否输出由 quotePrice 控制；整块不超过 1200 字、最多 6 门课、每门 2 个班。
+     */
+    public AiShopKnowledge aiKnowledge(Long orgId, boolean quotePrice, int maxCourses) {
+        Org org = orgMapper.selectById(orgId);
+        if (org == null) {
+            return AiShopKnowledge.empty();
+        }
+        return aiKnowledgeFromCatalog(catalog(org), quotePrice, maxCourses);
+    }
+
+    /** 试听链接默认绑定：第一门有未满班级的课程与其老师，用于链接卡片文案 */
+    public record AiTrialTarget(Long courseId, String courseName, Long teacherId, String teacherName) {
+    }
+
+    /**
+     * 取一个可承接试听的课程 + 老师：只从公开目录里挑未满班级，全部满班 / 未上架时返回 null。
+     */
+    public AiTrialTarget aiTrialTarget(Long orgId) {
+        Org org = orgMapper.selectById(orgId);
+        if (org == null) {
+            return null;
+        }
+        Object rawCourses = catalog(org).get("courses");
+        if (!(rawCourses instanceof List<?> courses)) {
+            return null;
+        }
+        for (Object raw : courses) {
+            if (!(raw instanceof Map<?, ?> course)) {
+                continue;
+            }
+            Object rawClasses = course.get("classes");
+            if (!(rawClasses instanceof List<?> classes)) {
+                continue;
+            }
+            for (Object rawClass : classes) {
+                if (!(rawClass instanceof Map<?, ?> clazz)) {
+                    continue;
+                }
+                if (Boolean.TRUE.equals(clazz.get("full"))) {
+                    continue;
+                }
+                Long courseId = longOf(course.get("courseId"));
+                return new AiTrialTarget(courseId, textValue(course.get("name")),
+                        longOf(clazz.get("teacherId")), textValue(clazz.get("teacherName")));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 从公开目录视图提炼知识块：只取未满班级，座位号、订单、学员与支付配置一律不进入文本。
+     * 独立成静态方法便于单测，不依赖数据库。
+     */
+    static AiShopKnowledge aiKnowledgeFromCatalog(Map<String, Object> catalog, boolean quotePrice, int maxCourses) {
+        if (catalog == null) {
+            return AiShopKnowledge.empty();
+        }
+        int limit = maxCourses <= 0 ? 6 : Math.min(maxCourses, 12);
+        Object rawCourses = catalog.get("courses");
+        if (!(rawCourses instanceof List<?> courses) || courses.isEmpty()) {
+            return AiShopKnowledge.empty();
+        }
+        StringBuilder text = new StringBuilder("【报名商城在售课程】\n");
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        int courseCount = 0;
+        int classCount = 0;
+        for (Object raw : courses) {
+            if (courseCount >= limit || text.length() >= 1080) {
+                break;
+            }
+            if (!(raw instanceof Map<?, ?> course)) {
+                continue;
+            }
+            String name = textValue(course.get("name"));
+            if (name.isBlank()) {
+                continue;
+            }
+            List<?> classes = course.get("classes") instanceof List<?> list ? list : List.of();
+            List<Map<?, ?>> openClasses = classes.stream()
+                    .filter(item -> item instanceof Map<?, ?>)
+                    .<Map<?, ?>>map(item -> (Map<?, ?>) item)
+                    .filter(row -> !Boolean.TRUE.equals(row.get("full")))
+                    .limit(2)
+                    .toList();
+            // 全部满班的课程不推荐，避免家长点进空班
+            if (openClasses.isEmpty()) {
+                continue;
+            }
+            StringBuilder line = new StringBuilder("- ").append(name);
+            List<String> tags = new ArrayList<>();
+            String category = textValue(course.get("category"));
+            String level = textValue(course.get("level"));
+            if (!category.isBlank()) {
+                tags.add(category);
+            }
+            if (!level.isBlank() && !level.equals(category)) {
+                tags.add(level);
+            }
+            String ageRange = textValue(course.get("ageRange"));
+            if (!ageRange.isBlank()) {
+                tags.add("适合 " + ageRange);
+            }
+            int lessons = intOf(course.get("lessons"));
+            if (lessons > 0) {
+                tags.add(lessons + " 课时");
+            }
+            if (!tags.isEmpty()) {
+                line.append("（").append(String.join("，", tags)).append("）");
+            }
+            String intro = safeIntro(textValue(course.get("description")));
+            if (!intro.isBlank()) {
+                line.append("：").append(intro);
+            }
+            text.append(line).append("\n");
+            for (Map<?, ?> clazz : openClasses) {
+                text.append("  可报班：").append(classLine(clazz)).append("\n");
+                classCount++;
+                String session = sessionsLine(clazz);
+                if (!session.isBlank()) {
+                    text.append("  ").append(session).append("\n");
+                }
+            }
+            String price = priceLine(course, quotePrice);
+            if (!price.isBlank()) {
+                text.append("  价格：").append(price).append("\n");
+            }
+            names.add(name);
+            String courseName = textValue(course.get("courseName"));
+            if (!courseName.isBlank()) {
+                names.add(courseName);
+            }
+            courseCount++;
+        }
+        if (courseCount == 0) {
+            return AiShopKnowledge.empty();
+        }
+        String notice = safeIntro(textValue(catalog.get("notice")));
+        if (!notice.isBlank()) {
+            text.append("报名须知：").append(notice.length() > 120 ? notice.substring(0, 120) : notice).append("\n");
+        }
+        String block = text.length() > 1200 ? text.substring(0, 1200) : text.toString();
+        return new AiShopKnowledge(block, names, courseCount, classCount);
+    }
+
+    private static String classLine(Map<?, ?> clazz) {
+        List<String> parts = new ArrayList<>();
+        parts.add(textValue(clazz.get("name")));
+        parts.add(textValue(clazz.get("teacherName")));
+        parts.add(textValue(clazz.get("scheduleText")));
+        parts.add(textValue(clazz.get("campusName")));
+        parts.add("余 " + Math.max(0, intOf(clazz.get("remaining"))) + " 位");
+        return parts.stream().filter(part -> !part.isBlank()).collect(Collectors.joining(" · "));
+    }
+
+    private static String sessionsLine(Map<?, ?> clazz) {
+        Object raw = clazz.get("sessions");
+        if (!(raw instanceof List<?> sessions) || sessions.isEmpty()) {
+            return "";
+        }
+        List<String> parts = new ArrayList<>();
+        for (Object item : sessions) {
+            if (parts.size() >= 2) {
+                break;
+            }
+            if (!(item instanceof Map<?, ?> session)) {
+                continue;
+            }
+            String name = textValue(session.get("name"));
+            if (name.isBlank()) {
+                continue;
+            }
+            String start = textValue(session.get("startDate"));
+            String end = textValue(session.get("endDate"));
+            String range = start.isBlank() ? "" : (end.isBlank() ? start : start + "~" + end);
+            int remaining = Math.max(0, intOf(session.get("remaining")));
+            parts.add(name + (range.isBlank() ? "" : "（" + range + "）") + " · 余 " + remaining + " 位");
+        }
+        return parts.isEmpty() ? "" : "班期：" + String.join("；", parts);
+    }
+
+    private static String priceLine(Map<?, ?> course, boolean quotePrice) {
+        if (!quotePrice) {
+            // 价格口径未开放：只说费用与课时、班型有关，不给任何金额
+            return "费用与课时、班型有关，试听后给方案";
+        }
+        BigDecimal price = decimalOf(course.get("price"));
+        String base = price == null || price.compareTo(BigDecimal.ZERO) <= 0
+                ? "价格以校区确认为准" : textValue(course.get("priceText"));
+        List<String> promos = new ArrayList<>();
+        if (course.get("promotions") instanceof List<?> list) {
+            for (Object item : list) {
+                if (promos.size() >= 2) {
+                    break;
+                }
+                if (item instanceof Map<?, ?> promo) {
+                    String name = textValue(promo.get("name"));
+                    if (name.isBlank()) {
+                        continue;
+                    }
+                    String rule = textValue(promo.get("ruleText"));
+                    promos.add(rule.isBlank() ? name : name + "（" + rule + "）");
+                }
+            }
+        }
+        return base + (promos.isEmpty() ? "" : "（" + String.join("；", promos) + "）");
+    }
+
+    private static String safeIntro(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String text = raw.replaceAll("\\s+", " ").trim();
+        for (String risk : List.of("承诺", "保证", "包过", "提分", "最便宜", "第一")) {
+            if (text.contains(risk)) {
+                return "";
+            }
+        }
+        return text.length() > 60 ? text.substring(0, 60) : text;
+    }
+
+    private static String textValue(Object raw) {
+        return raw == null ? "" : String.valueOf(raw).trim();
+    }
+
+    private static int intOf(Object raw) {
+        if (raw instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(raw).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static BigDecimal decimalOf(Object raw) {
+        if (raw instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return new BigDecimal(String.valueOf(raw).trim());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Long longOf(Object raw) {
+        if (raw instanceof Number number) {
+            long value = number.longValue();
+            return value > 0 ? value : null;
+        }
+        if (raw == null) {
+            return null;
+        }
+        try {
+            long value = Long.parseLong(String.valueOf(raw).trim());
+            return value > 0 ? value : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -1153,6 +1445,10 @@ public class ShopService {
         Map<Long, SysUser> teachers = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, orgId))
                 .stream().collect(Collectors.toMap(SysUser::getId, user -> user, (a, b) -> a));
+        Map<Long, String> campusNames = campusMapper.selectList(new LambdaQueryWrapper<com.qiming.ai.entity.Campus>()
+                        .eq(com.qiming.ai.entity.Campus::getOrgId, orgId))
+                .stream().collect(Collectors.toMap(com.qiming.ai.entity.Campus::getId,
+                        campus -> campus.getName() == null ? "" : campus.getName(), (a, b) -> a));
         List<EduClass> classes = classMapper.selectList(new LambdaQueryWrapper<EduClass>()
                 .eq(EduClass::getOrgId, orgId).orderByAsc(EduClass::getId));
         for (Course course : courseMapper.selectList(new LambdaQueryWrapper<Course>()
@@ -1162,7 +1458,7 @@ public class ShopService {
                 if (!Objects.equals(clazz.getCourseId(), course.getId())) {
                     continue;
                 }
-                classViews.add(classView(clazz, enrolledMap, teachers, null));
+                classViews.add(classView(clazz, enrolledMap, teachers, null, campusNames));
             }
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("courseId", course.getId());

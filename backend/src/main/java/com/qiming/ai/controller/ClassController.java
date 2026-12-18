@@ -105,6 +105,10 @@ public class ClassController {
      */
     @GetMapping("/members")
     public Result<List<Map<String, Object>>> members() {
+        // 校区名称一并返回：前端选归属顾问时要能区分同名成员
+        Map<Long, String> campusNames = campusService.list(UserContext.orgId()).stream()
+                .collect(Collectors.toMap(campus -> campus.getId(),
+                        campus -> campus.getName() == null ? "" : campus.getName(), (a, b) -> a));
         return Result.ok(userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, UserContext.orgId())
                         .ne(SysUser::getRole, "PARENT")
@@ -115,6 +119,9 @@ public class ClassController {
                     view.put("name", u.getName());
                     view.put("role", u.getRole());
                     view.put("title", u.getTitle());
+                    view.put("status", u.getStatus());
+                    view.put("campusId", u.getCampusId());
+                    view.put("campusName", u.getCampusId() == null ? "" : campusNames.getOrDefault(u.getCampusId(), ""));
                     return view;
                 }).toList());
     }
