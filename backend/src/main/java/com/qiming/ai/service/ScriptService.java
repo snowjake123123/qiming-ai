@@ -39,6 +39,11 @@ public class ScriptService {
         CATEGORIES.put("FOLLOW", "跟进回访");
     }
 
+    /** 企微 AI 引用话术块：条数、单条长度与整块长度都要收住，避免挤占模型上下文 */
+    private static final int AI_BLOCK_MAX_ITEMS = 6;
+    private static final int AI_BLOCK_ITEM_CHARS = 120;
+    private static final int AI_BLOCK_MAX_CHARS = 700;
+
     private final SysScriptMapper scriptMapper;
     private final AiGateway gateway;
     private final ObjectMapper objectMapper;
@@ -183,6 +188,57 @@ public class ScriptService {
                 .thenComparing(script -> key.isEmpty() ? 0 : (contains(script, key) ? 0 : 1))
                 .thenComparing(script -> -(script.getUseCount() == null ? 0 : script.getUseCount())));
         return matched.stream().limit(size).map(this::view).toList();
+    }
+
+    /**
+     * 企微 AI 自动回复可引用的销售话术块：只取本机构启用话术，按使用热度排序。
+     * <p>
+     * 只输出场景、标题与话术正文，曝光次数 / 创建人等内部字段不进模型上下文；条数与长度都限额。
+     */
+    public String aiReplyBlock(Long orgId) {
+        List<SysScript> scripts = aiReplyScripts(orgId);
+        if (scripts.isEmpty()) {
+            return "";
+        }
+        String header = "【销售话术参考】\n";
+        StringBuilder sb = new StringBuilder(header);
+        for (SysScript script : scripts) {
+            String content = script.getContent() == null ? "" : script.getContent().trim();
+            if (content.isEmpty()) {
+                continue;
+            }
+            if (content.length() > AI_BLOCK_ITEM_CHARS) {
+                content = content.substring(0, AI_BLOCK_ITEM_CHARS) + "…";
+            }
+            String title = script.getTitle() == null ? "" : script.getTitle().trim();
+            if (title.length() > 40) {
+                title = title.substring(0, 40);
+            }
+            String category = CATEGORIES.getOrDefault(script.getCategory(), "通用异议");
+            String line = "- " + category + "｜" + title + "：" + content + "\n";
+            if (sb.length() + line.length() > AI_BLOCK_MAX_CHARS) {
+                break;
+            }
+            sb.append(line);
+        }
+        return sb.length() > header.length() ? sb.toString() : "";
+    }
+
+    /** 当前机构可用于 AI 引用的话术条数（启用状态），给配置页展示 */
+    public long aiReplyCount(Long orgId) {
+        Long count = scriptMapper.selectCount(new LambdaQueryWrapper<SysScript>()
+                .eq(SysScript::getOrgId, orgId)
+                .eq(SysScript::getEnabled, 1));
+        return count == null ? 0 : count;
+    }
+
+    private List<SysScript> aiReplyScripts(Long orgId) {
+        return scriptMapper.selectList(new LambdaQueryWrapper<SysScript>()
+                .eq(SysScript::getOrgId, orgId)
+                .eq(SysScript::getEnabled, 1)
+                .orderByDesc(SysScript::getUseCount)
+                .orderByDesc(SysScript::getId)
+                .last("limit " + AI_BLOCK_MAX_ITEMS));
     }
 
     public Map<String, Object> aiGenerate(String category, String topic) {

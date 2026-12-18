@@ -205,6 +205,69 @@ public class PromotionService {
         return view;
     }
 
+    // ---------------- 企微 AI 知识源 ----------------
+
+    /** AI 引用优惠块：条数与长度限额，只保留家长能看懂的字段 */
+    private static final int AI_BLOCK_MAX_ITEMS = 5;
+    private static final int AI_BLOCK_MAX_CHARS = 700;
+
+    /**
+     * 企微 AI 自动回复可引用的优惠方案块：只取本机构审批通过且在有效期内的方案。
+     * <p>
+     * 输出名称、适用课程、优惠内容与有效期；审批人、使用次数、创建人等内部字段不下发模型。
+     */
+    public String aiReplyBlock(Long orgId) {
+        List<EduPromotion> promotions = aiReplyPromotions(orgId);
+        if (promotions.isEmpty()) {
+            return "";
+        }
+        String header = "【当前优惠方案】\n";
+        StringBuilder sb = new StringBuilder(header);
+        for (EduPromotion promotion : promotions) {
+            String name = promotion.getName() == null ? "" : promotion.getName().trim();
+            if (name.isEmpty()) {
+                continue;
+            }
+            String line = "- " + name + "｜适用课程：全部课程｜优惠内容：" + ruleText(promotion)
+                    + "｜有效期：" + aiPeriodText(promotion) + "\n";
+            if (sb.length() + line.length() > AI_BLOCK_MAX_CHARS) {
+                break;
+            }
+            sb.append(line);
+        }
+        return sb.length() > header.length() ? sb.toString() : "";
+    }
+
+    /** 当前机构可用于 AI 引用的优惠方案条数（审批通过且在有效期内），给配置页展示 */
+    public long aiReplyCount(Long orgId) {
+        return candidates(orgId, LocalDate.now(), true).size();
+    }
+
+    private List<EduPromotion> aiReplyPromotions(Long orgId) {
+        return candidates(orgId, LocalDate.now(), true).stream()
+                .sorted(Comparator.comparing((EduPromotion p) -> p.getEndAt() == null
+                        ? LocalDateTime.MAX : p.getEndAt())
+                        .thenComparing(EduPromotion::getId))
+                .limit(AI_BLOCK_MAX_ITEMS)
+                .toList();
+    }
+
+    /** 有效期文案：家长能直接读懂，长期有效时不编造日期 */
+    private String aiPeriodText(EduPromotion promotion) {
+        LocalDateTime start = promotion.getStartAt();
+        LocalDateTime end = promotion.getEndAt();
+        if (start == null && end == null) {
+            return "长期有效";
+        }
+        if (start == null) {
+            return "至 " + end.toLocalDate();
+        }
+        if (end == null) {
+            return start.toLocalDate() + " 起";
+        }
+        return start.toLocalDate() + " 至 " + end.toLocalDate();
+    }
+
     // ---------------- 维护 ----------------
 
     /**

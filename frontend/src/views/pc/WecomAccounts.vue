@@ -289,6 +289,35 @@
         </div>
 
         <div class="ai-section">
+          <div class="ai-title">扩展知识源（可选）</div>
+          <div class="small muted" style="margin-bottom: 8px">
+            两个开关独立生效、默认关闭；开启后只取本机构已启用/有效的数据，保存后生效。
+          </div>
+          <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.includeScripts }"
+                  role="switch" :aria-checked="aiForm.aiConfig.includeScripts"
+                  @click="aiForm.aiConfig.includeScripts = !aiForm.aiConfig.includeScripts">
+            <span class="switch-text">
+              <b class="small">销售话术库</b>
+              <em class="small muted">
+                {{ sources.SCRIPT?.desc || '本机构启用的销售话术，按场景与使用热度引用' }}{{ sourceCountText('SCRIPT') }}
+              </em>
+            </span>
+            <span class="switch" :class="{ on: aiForm.aiConfig.includeScripts }" aria-hidden="true"><i></i></span>
+          </button>
+          <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.includePromotions }"
+                  role="switch" :aria-checked="aiForm.aiConfig.includePromotions"
+                  @click="aiForm.aiConfig.includePromotions = !aiForm.aiConfig.includePromotions">
+            <span class="switch-text">
+              <b class="small">优惠方案</b>
+              <em class="small muted">
+                {{ sources.PROMOTION?.desc || '审批通过且在有效期内的优惠：名称、优惠内容与有效期' }}{{ sourceCountText('PROMOTION') }}
+              </em>
+            </span>
+            <span class="switch" :class="{ on: aiForm.aiConfig.includePromotions }" aria-hidden="true"><i></i></span>
+          </button>
+        </div>
+
+        <div class="ai-section">
           <div class="ai-title">转人工与回答边界</div>
           <div class="field">
             <label>转人工关键词（逗号分隔）</label>
@@ -515,6 +544,8 @@ const defaultAiConfig = () => ({
   handoffKeywords: ['人工', '转老师', '投诉', '退费', '退钱'],
   blockedTopics: ['承诺提分', '保证效果'],
   trialInfo: '',
+  includeScripts: false,
+  includePromotions: false,
   quickQuestions: [...defaultQuickQuestions]
 })
 const aiForm = reactive({
@@ -529,6 +560,10 @@ const previewQuestions = computed(() => {
   return Array.isArray(list) && list.length ? list : defaultQuickQuestions
 })
 const sourceLabel = (key) => scopeItems.find((item) => item.key === key)?.label || key
+const sourceCountText = (key) => {
+  const count = sources.value[key]?.count ?? 0
+  return count > 0 ? `，当前可用 ${count} 条` : '，当前暂无可用内容'
+}
 
 const kfAi = (kf) => {
   const conf = kfConfigs.value[kf.openKfId] || {}
@@ -629,6 +664,9 @@ const sendPreview = async () => {
       question: text,
       history
     })
+    if (result.warnings?.length) {
+      notify(result.warnings[0])
+    }
     await sleep(600)
     const messages = result.messages || []
     previewTyping.value = false

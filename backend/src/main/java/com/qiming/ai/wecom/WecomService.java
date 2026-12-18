@@ -90,6 +90,8 @@ public class WecomService {
     private final com.qiming.ai.ai.KnowledgeService knowledgeService;
     private final com.qiming.ai.service.TodoService todoService;
     private final com.qiming.ai.service.QualityService qualityService;
+    private final com.qiming.ai.service.ScriptService scriptService;
+    private final com.qiming.ai.service.PromotionService promotionService;
     private final ScopeService scopeService;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -1242,6 +1244,21 @@ public class WecomService {
         if (notBlank(faq)) {
             appendSource(sb, sources, "FAQ", "知识库问答", new StringBuilder(faq), countFaq(orgId));
         }
+        // 扩展知识源：按客服配置的两个独立开关决定是否引用，默认关闭
+        if (flag(policy.get("includeScripts"))) {
+            String scripts = scriptService.aiReplyBlock(orgId);
+            if (notBlank(scripts)) {
+                appendSource(sb, sources, "SCRIPT", "销售话术库", new StringBuilder(scripts),
+                        (int) scriptService.aiReplyCount(orgId));
+            }
+        }
+        if (flag(policy.get("includePromotions"))) {
+            String promotions = promotionService.aiReplyBlock(orgId);
+            if (notBlank(promotions)) {
+                appendSource(sb, sources, "PROMOTION", "优惠方案", new StringBuilder(promotions),
+                        (int) promotionService.aiReplyCount(orgId));
+            }
+        }
         {
             Student student = notBlank(externalUserId) ? studentMapper.selectOne(
                     new LambdaQueryWrapper<Student>()
@@ -1342,6 +1359,9 @@ public class WecomService {
         policy.put("blockedTopics", List.of("承诺提分", "保证效果", "透露其他学员信息"));
         policy.put("signature", "");
         policy.put("trialInfo", "");
+        // 扩展知识源：销售话术库 / 优惠方案，默认关闭，不改变既有回复行为
+        policy.put("includeScripts", false);
+        policy.put("includePromotions", false);
         if (kf != null && notBlank(kf.getAiConfigJson())) {
             try {
                 Map<String, Object> saved = objectMapper.readValue(kf.getAiConfigJson(), Map.class);
@@ -1472,6 +1492,15 @@ public class WecomService {
         result.put("tone", policy.get("tone"));
         result.put("segments", policy.get("segments"));
         result.put("maxChars", policy.get("maxChars"));
+        // 开关已开但机构没有可用资料时给出明确提示，避免配置页误以为已经生效
+        List<String> warnings = new ArrayList<>();
+        if (flag(policy.get("includeScripts")) && scriptService.aiReplyCount(orgId) == 0) {
+            warnings.add("已开启销售话术库，但当前机构没有启用的销售话术");
+        }
+        if (flag(policy.get("includePromotions")) && promotionService.aiReplyCount(orgId) == 0) {
+            warnings.add("已开启优惠方案，但当前机构没有审批通过且在有效期内的优惠方案");
+        }
+        result.put("warnings", warnings);
         return result;
     }
 
@@ -1497,6 +1526,10 @@ public class WecomService {
         stats.put("GIFT", sourceStat("礼品与体验课", gifts, "可送礼品、体验课与领取说明"));
         int faq = countFaq(orgId);
         stats.put("FAQ", sourceStat("知识库问答", faq, "机构知识库里启用的标准问答"));
+        long scripts = scriptService.aiReplyCount(orgId);
+        stats.put("SCRIPT", sourceStat("销售话术库", scripts, "本机构启用的销售话术，按场景与使用热度引用"));
+        long promotions = promotionService.aiReplyCount(orgId);
+        stats.put("PROMOTION", sourceStat("优惠方案", promotions, "审批通过且在有效期内的优惠：名称、优惠内容与有效期"));
         long students = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                 .eq(Student::getOrgId, orgId)
                 .isNotNull(Student::getWecomExternalUserId)
@@ -2591,6 +2624,18 @@ public class WecomService {
 
     private boolean notBlank(String value) {
         return value != null && !value.isBlank();
+    }
+
+    /** 策略里的开关值：兼容 JSON 布尔、字符串与数字，缺省按关闭处理 */
+    private boolean flag(Object value) {
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        if (value == null) {
+            return false;
+        }
+        String text = String.valueOf(value).trim();
+        return "true".equalsIgnoreCase(text) || "1".equals(text);
     }
 
     private String safe(String value) {
