@@ -17,7 +17,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -99,6 +98,11 @@ public class WecomReadService {
         CachedUnread cached = totalCache.get(key);
         if (cached != null && cached.expireAt() > now) {
             return cached.value();
+        }
+        // 新账号 / 升级后才出现的客户没有历史水位：先按「最后一条我方 OUT」补一次基线，
+        // 否则角标会把全部历史消息算成未读。已有水位、校长 / 平台管理员都不受影响
+        if (visible != null) {
+            ensureBaseline(orgId, userId, visible);
         }
         StringBuilder sql = new StringBuilder("SELECT m.external_user_id, COUNT(*) FROM wecom_message m "
                 + "LEFT JOIN wecom_conversation_read r ON r.org_id = m.org_id AND r.user_id = ? "
@@ -239,7 +243,15 @@ public class WecomReadService {
             Map<String, Long> current = existingWatermarks(orgId, newOwnerId, baselines.keySet());
             int written = 0;
             for (Map.Entry<String, Long> entry : baselines.entrySet()) {
-                if (entry.getValue() <= current.getOrDefault(entry.getKey(), 0L)) {
+                Long existing = current.get(entry.getKey());
+                if (existing == null) {
+                    // 新账号 / 新客户没有水位：直接插入，省掉一次回读（并发重复插入由唯一索引兜底）
+                    if (insertWatermark(orgId, newOwnerId, entry.getKey(), entry.getValue())) {
+                        written++;
+                    }
+                    continue;
+                }
+                if (entry.getValue() <= existing) {
                     continue;
                 }
                 if (advance(orgId, newOwnerId, entry.getKey(), entry.getValue())) {
@@ -260,8 +272,9 @@ public class WecomReadService {
     }
 
     /**
-     * 列表兜底：负责人变更时基线没写成功（或没走到触发点），首次打开会话列表时按当前最后一条我方 OUT 补一次。
-     * 只补当前登录人真正负责的客户；已有水位的客户一律不动；校长 / 平台管理员不补。
+     * 列表 / 角标兜底：负责人变更时基线没写成功，或账号是升级之后才建的（升级播种只覆盖当时已存在的账号），
+     * 首次访问时按当前最后一条我方 OUT 补一次，避免新账号看到全量历史未读。
+     * 已有水位的客户一律不动；校长 / 平台管理员不补。
      */
     public void ensureBaseline(Long orgId, Long userId, Collection<String> externalUserIds) {
         if (orgId == null || userId == null || externalUserIds == null || externalUserIds.isEmpty()) {
@@ -275,17 +288,13 @@ public class WecomReadService {
             if (ids.isEmpty()) {
                 return;
             }
-            // 绝大多数请求都已有水位：先查水位，只有确实缺的客户才去核对归属，避免每次打开列表都多打几次库
+            // 绝大多数请求都已有水位：先查水位，只有确实缺的客户才去算基线，避免每次打开列表都多打几次库
             Set<String> existing = existingWatermarks(orgId, userId, ids).keySet();
             List<String> missing = ids.stream().filter(id -> !existing.contains(id)).toList();
             if (missing.isEmpty() || privileged(userId)) {
                 return;
             }
-            Set<String> owned = ownedExternalUserIds(orgId, userId, missing);
-            if (owned.isEmpty()) {
-                return;
-            }
-            onOwnerChangedBatch(orgId, owned, userId, "LIST_FALLBACK", LocalDateTime.now());
+            onOwnerChangedBatch(orgId, missing, userId, "LIST_FALLBACK", LocalDateTime.now());
         } catch (Exception e) {
             log.warn("wecom handover baseline fallback failed org={} user={}: {}", orgId, userId, e.getMessage());
         }
@@ -338,29 +347,6 @@ public class WecomReadService {
     }
 
     /**
-     * 这批客户里当前用户真正负责的：名下线索或分管学员，全机构未绑定的客户不在此列
-     */
-    private Set<String> ownedExternalUserIds(Long orgId, Long userId, Collection<String> externalUserIds) {
-        List<String> ids = new ArrayList<>(externalUserIds);
-        if (ids.isEmpty()) {
-            return Set.of();
-        }
-        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-        Set<String> owned = new HashSet<>();
-        List<Object> args = new ArrayList<>();
-        args.add(orgId);
-        args.add(userId);
-        args.addAll(ids);
-        RowCallbackHandler leadHandler = rs -> owned.add(rs.getString(1));
-        jdbcTemplate.query("SELECT external_user_id FROM crm_lead WHERE org_id = ? AND owner_id = ? AND deleted = 0 "
-                + "AND external_user_id IN (" + placeholders + ")", leadHandler, args.toArray());
-        RowCallbackHandler studentHandler = rs -> owned.add(rs.getString(1));
-        jdbcTemplate.query("SELECT wecom_external_user_id FROM edu_student WHERE org_id = ? AND owner_id = ? "
-                + "AND wecom_external_user_id IN (" + placeholders + ")", studentHandler, args.toArray());
-        return owned;
-    }
-
-    /**
      * 校长 / 平台管理员不参与会话交接：不重置、不新增、不清零
      */
     private boolean privileged(Long userId) {
@@ -379,6 +365,27 @@ public class WecomReadService {
         }
         String prefix = orgId + ":" + userId + ":";
         totalCache.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
+    /**
+     * 写入一条新水位；并发下已被别的请求插入时退回「只增不减」的更新
+     */
+    private boolean insertWatermark(Long orgId, Long userId, String externalUserId, long messageId) {
+        LocalDateTime now = LocalDateTime.now();
+        WecomConversationRead row = new WecomConversationRead();
+        row.setOrgId(orgId);
+        row.setUserId(userId);
+        row.setExternalUserId(externalUserId);
+        row.setLastReadMessageId(messageId);
+        row.setLastReadAt(now);
+        row.setCreatedAt(now);
+        row.setUpdatedAt(now);
+        try {
+            readMapper.insert(row);
+            return true;
+        } catch (DuplicateKeyException e) {
+            return advance(orgId, userId, externalUserId, messageId);
+        }
     }
 
     /**
