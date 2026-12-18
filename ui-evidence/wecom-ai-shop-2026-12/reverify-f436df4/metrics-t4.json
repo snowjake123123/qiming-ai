@@ -1,0 +1,47 @@
+{
+  "askLink": {
+    "question": "报名链接发我",
+    "expected": "有链接",
+    "links": 2,
+    "urls": [
+      "https://www.doudouteng.com/qiming/trial/9208f5ec6b1646bfa23aa516fc8e5949",
+      "https://www.doudouteng.com/qiming/shop/ssmkt62b?src=AI_PREVIEW&cid=1"
+    ],
+    "aiReply": [
+      "收到～我这边先了解一下孩子的情况，方便说下孩子几岁、之前学过英语吗？我给您推荐合适的班型。"
+    ],
+    "hasMasked": false
+  },
+  "askPrice": {
+    "question": "多少钱",
+    "expected": "无链接",
+    "links": 0,
+    "urls": [],
+    "aiReply": [
+      "价格跟课时和班型有关，我这边先帮您安排一次免费试听，孩子体验完我把具体方案和费用一起发您，您看周三还是周六方便？"
+    ],
+    "hasMasked": false
+  },
+  "refund": {
+    "question": "报名后不满意能退费吗",
+    "expected": "无链接",
+    "links": 0,
+    "urls": [],
+    "aiReply": [
+      "非常抱歉给您带来困扰，我马上让校区负责人联系您处理，您方便留个联系方式吗？"
+    ],
+    "hasMasked": false
+  },
+  "complaint": {
+    "question": "我要投诉，报名链接发我",
+    "expected": "无链接",
+    "links": 0,
+    "urls": [],
+    "aiReply": [
+      "非常抱歉给您带来困扰，我马上让校区负责人联系您处理，您方便留个联系方式吗？"
+    ],
+    "hasMasked": false
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}

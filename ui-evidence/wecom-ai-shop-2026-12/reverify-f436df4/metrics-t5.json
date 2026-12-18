@@ -1,0 +1,40 @@
+{
+  "before": {
+    "link": "false",
+    "shop": "false"
+  },
+  "afterSave": {
+    "drawerVisible": false,
+    "toast": "AI 接待配置已保存"
+  },
+  "reopened": {
+    "link": "true",
+    "type": "BOTH",
+    "shop": "true",
+    "persona": "城东资深课程顾问"
+  },
+  "linksAfterReopen": [
+    {
+      "title": "豆豆藤少儿英语 · 城东校区 · 城东校区 免费试听课预约",
+      "url": "https://www.doudouteng.com/qiming/trial/26c5fcec9571493f9e9361f047e53013",
+      "desc": "牛津树 Oxford Tree｜李悦｜选个方便的时间，老师电话确认",
+      "href": "https://www.doudouteng.com/qiming/trial/26c5fcec9571493f9e9361f047e53013",
+      "target": "_blank",
+      "rel": "noopener"
+    },
+    {
+      "title": "豆豆藤少儿英语 · 城东校区 · 城东校区 课程报名",
+      "url": "https://www.doudouteng.com/qiming/shop/ssmkt62b?src=AI_PREVIEW&cid=1",
+      "desc": "查看课程与班次，在线提交报名",
+      "href": "https://www.doudouteng.com/qiming/shop/ssmkt62b?src=AI_PREVIEW&cid=1",
+      "target": "_blank",
+      "rel": "noopener"
+    }
+  ],
+  "drawerWidth": {
+    "scrollWidth": 559,
+    "clientWidth": 559
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}

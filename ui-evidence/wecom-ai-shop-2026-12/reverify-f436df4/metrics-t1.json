@@ -1,0 +1,61 @@
+{
+  "savedBefore": {
+    "link": "false"
+  },
+  "linksBefore": 0,
+  "typeOnOpen": "TRIAL",
+  "unsavedState": {
+    "link": "true",
+    "type": "BOTH",
+    "shop": "true",
+    "courseSelected": false
+  },
+  "urlBeforeAsk": "http://127.0.0.1:5173/pc/wecom-accounts",
+  "links": [
+    {
+      "title": "豆豆藤少儿英语 · 城东校区 · 城东校区 免费试听课预约",
+      "url": "https://www.doudouteng.com/qiming/trial/053af53fa7fe41548bc44aafaecb302a",
+      "desc": "牛津树 Oxford Tree｜李悦｜选个方便的时间，老师电话确认",
+      "href": "https://www.doudouteng.com/qiming/trial/053af53fa7fe41548bc44aafaecb302a",
+      "target": "_blank",
+      "rel": "noopener"
+    },
+    {
+      "title": "豆豆藤少儿英语 · 城东校区 · 城东校区 课程报名",
+      "url": "https://www.doudouteng.com/qiming/shop/ssmkt62b?src=AI_PREVIEW&cid=1",
+      "desc": "查看课程与班次，在线提交报名",
+      "href": "https://www.doudouteng.com/qiming/shop/ssmkt62b?src=AI_PREVIEW&cid=1",
+      "target": "_blank",
+      "rel": "noopener"
+    }
+  ],
+  "linkCardCount": 2,
+  "bubbles": [
+    "在线报名链接是啥",
+    "收到～我这边先了解一下孩子的情况，方便说下孩子几岁、之前学过英语吗？我给您推荐合适的班型。",
+    "报名链接（试聊预览 · 2 小时内有效，仅可使用 1 次）豆豆藤少儿英语 · 城东校区 · 城东校区 免费试听课预约https://www.doudouteng.com/qiming/trial/053af53fa7fe41548bc44aafaecb302a牛津树 Oxford Tree｜李悦｜选个方便的时间，老师电话确认豆豆藤少儿英语 · 城东校区 · 城东校区 课程报名https://www.doudouteng.com/qiming/shop/ssmkt62b?src=AI_PREVIEW&cid=1查看课程与班次，在线提交报名"
+  ],
+  "maskedPreviewText": false,
+  "parentQuestion": "在线报名链接是啥",
+  "sourcesInReply": [
+    "机构与校区",
+    "报名商城",
+    "试听政策",
+    "知识库问答"
+  ],
+  "drawerWidth": {
+    "scrollWidth": 559,
+    "clientWidth": 559
+  },
+  "chatBodyWidth": {
+    "scrollWidth": 483,
+    "clientWidth": 483
+  },
+  "afterReopen": {
+    "link": "false",
+    "shop": "false",
+    "courseSelected": true
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}

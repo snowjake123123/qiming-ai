@@ -1,0 +1,21 @@
+{
+  "on": {
+    "checked": "true",
+    "links": 2
+  },
+  "off": {
+    "checked": "false",
+    "links": 0,
+    "masked": false,
+    "bubbles": [
+      "在线报名链接是啥",
+      "收到～我这边先了解一下孩子的情况，方便说下孩子几岁、之前学过英语吗？我给您推荐合适的班型。"
+    ]
+  },
+  "onAgain": {
+    "checked": "true",
+    "links": 2
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}
