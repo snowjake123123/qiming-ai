@@ -1,0 +1,31 @@
+LOGIN admin.org= 1 A.org= 2 B.org= 3
+PASS | 初始 A 套餐月额度=5000 | A.total=5000
+PASS | 初始 B 套餐月额度=5000 | B.total=5000
+PASS | 平台管理员给 A 赠送 1000 分成功 | status=200, result={'id': 1, 'balance': 6000, 'bonus': 1000, 'remaining': 6000}
+PASS | 平台管理员把 A 切换到旗舰版成功 | status=200, package=FLAGSHIP
+PASS | A 调整后 total=50000 / bonus=1000 / remaining=51000 | A={'total': 50000, 'bonus': 1000, 'remaining': 51000, 'packageCode': 'FLAGSHIP'}
+PASS | B 未被 A 的调整影响：total=5000 / bonus=0 / remaining=5000 | B={'total': 5000, 'bonus': 0, 'remaining': 5000, 'packageCode': 'BASIC'}
+PASS | A 的扣分规则改为 99 分 | A.lesson_plan=99
+PASS | B 的扣分规则仍为默认 10 分 | B.lesson_plan=10
+PASS | A 的 business_ask 已关闭 | A.business_ask=False
+FAIL | B 的 business_ask 仍开启 | B.business_ask=False
+PASS | BOSS A 可只读本机构积分 | status=200, orgId=2
+PASS | BOSS 调充值接口 -> 403 + 明确文案 | status=403, message=仅平台管理员可调整积分与套餐，校长仅可查看本机构数据
+PASS | BOSS 调扣分规则接口 -> 403 | status=403, message=仅平台管理员可调整积分与套餐，校长仅可查看本机构数据
+PASS | BOSS 调切换套餐接口 -> 403 | status=403, message=仅平台管理员可调整积分与套餐，校长仅可查看本机构数据
+PASS | BOSS 调功能开关接口 -> 403 | status=403, message=仅平台管理员可调整积分与套餐，校长仅可查看本机构数据
+PASS | BOSS A 读取 B 的积分 -> 403 | status=403, message=无权查看其他企业的积分与套餐
+PASS | BOSS A 读取 B 的套餐 -> 403 | status=403, message=无权查看其他企业的积分与套餐
+PASS | BOSS A 向 B 充值 -> 403 | status=403, message=仅平台管理员可调整积分与套餐，校长仅可查看本机构数据
+PASS | 平台管理员未带 orgId 提交充值 -> 4001 请先选择企业 | status=400, code=4001, message=请先选择企业，再调整该企业的积分与套餐
+PASS | 平台管理员未带 orgId 切换套餐 -> 4001 | status=400, message=请先选择企业，再调整该企业的积分与套餐
+PASS | 平台管理员未带 orgId 改规则 -> 4001 | status=400, message=请先选择企业，再调整该企业的积分与套餐
+PASS | 平台管理员指定不存在企业 -> 404 企业不存在 | status=404, message=企业不存在，请重新选择
+PASS | 读取不存在企业 -> 404 | status=404, message=企业不存在，请重新选择
+PASS | A 有 1 条充值/赠送记录且备注正确 | A=[{'id': 1, 'orgId': 2, 'type': 'GIFT', 'credits': 1000, 'amount': 0.0, 'note': '平台验收-A', 'balanceAfter': 6000, 'operatorId': 4, 'createdAt': '2026-12-17T17:22:27.313927'}]
+PASS | B 没有任何充值/赠送记录 | B=[]
+PASS | 审计日志记录充值操作人 + 目标企业 + 前后余额 | 目标企业：验证企业A（#2）；赠送 1000 分，赠送余额 0 → 1000，可用余额 5000 → 6000；操作人：平台管理员（#4）
+PASS | 审计日志记录套餐变更前后值 | 目标企业：验证企业A（#2）；套餐 基础版(BASIC) → 旗舰版(FLAGSHIP)，月额度 5000 → 50000；操作人：平台管理员（#4）
+
+SUMMARY PASS= 26 FAIL= 1
+FAILED: ['B 的 business_ask 仍开启']
