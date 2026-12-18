@@ -68,4 +68,27 @@ class AiLinkIntentTest {
         assertEquals(List.of("TRIAL"), AiLinkIntent.linkKinds("TRIAL"));
         assertEquals(List.of("TRIAL"), AiLinkIntent.linkKinds(null));
     }
+
+    @Test
+    void directLinkQuestionTriggersLink() {
+        // 家长直接问报名链接：强意向，首句也应命中
+        assertTrue(AiLinkIntent.byKeywords("在线报名链接是啥", 1));
+        assertTrue(AiLinkIntent.byKeywords(List.of("在线报名链接是啥")));
+        assertTrue(AiLinkIntent.byKeywords("试听链接发我一下", 1));
+        // 同时提到退费仍一票否决
+        assertFalse(AiLinkIntent.byKeywords("报名链接发我，另外退费怎么算", 2));
+    }
+
+    @Test
+    void previewAndFormalShareTriggerRule() {
+        // 模型意向达阈值
+        assertTrue(AiLinkIntent.triggered(List.of("你好"), "TRIAL", 80, 70));
+        // 模型意向未达阈值时仍可由关键词窗口兜底
+        assertTrue(AiLinkIntent.triggered(List.of("在线报名链接是啥"), "TRIAL", 40, 70));
+        assertFalse(AiLinkIntent.triggered(List.of("你好"), "TRIAL", 60, 70));
+        // 抑制词优先于模型高分
+        assertFalse(AiLinkIntent.triggered(List.of("退费怎么算"), "TRIAL", 95, 70));
+        // 空窗口不触发
+        assertFalse(AiLinkIntent.triggered(List.of(), "OTHER", 0, 70));
+    }
 }

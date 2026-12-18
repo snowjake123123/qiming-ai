@@ -67,6 +67,8 @@ public class TrialInviteController {
 
     /** AI 自动生成链接的来源标记 */
     private static final String AI_SOURCE = "AI_KF";
+    /** AI 回复配置里试聊预览生成的短期链接 */
+    private static final String AI_PREVIEW_SOURCE = "AI_PREVIEW";
 
     @GetMapping("/trial-invites")
     public Result<List<Map<String, Object>>> list() {
@@ -258,6 +260,7 @@ public class TrialInviteController {
         int usedLimit = invite.getUsedLimit() == null ? 0 : invite.getUsedLimit();
         int usedCount = invite.getUsedCount() == null ? 0 : invite.getUsedCount();
         boolean aiLink = AI_SOURCE.equalsIgnoreCase(invite.getSource());
+        boolean previewLink = AI_PREVIEW_SOURCE.equalsIgnoreCase(invite.getSource());
         String nickname = "";
         if (aiLink && !blank(invite.getWecomExternalUserId())) {
             com.qiming.ai.entity.WecomConversation conversation = conversationMapper.selectOne(
@@ -366,7 +369,7 @@ public class TrialInviteController {
             lead.setChildName(childName);
             lead.setParentName("家长");
             lead.setPhone(phone);
-            lead.setSource(aiLink ? "企微AI试听" : "试听邀约");
+            lead.setSource(aiLink ? "企微AI试听" : previewLink ? "企微AI试聊预览" : "试听邀约");
             lead.setStage("TRIAL");
             lead.setIntentLevel("B");
             lead.setIntentScore(aiLink ? 70 : 60);
@@ -383,6 +386,9 @@ public class TrialInviteController {
             if (aiLink) {
                 lead.setRemark("AI 接待识别试听意向并发送报名链接；家长自助预约 " + date + " " + start
                         + "；会话 " + nickname);
+            } else if (previewLink) {
+                // 试聊预览属于配置验证：来源单独标记，避免混入真实 AI 发送转化
+                lead.setRemark("AI 试聊预览链接自助预约 " + date + " " + start + "（预览来源，非正式外发）");
             } else {
                 lead.setRemark("通过试听邀约链接预约 " + date + " " + start
                         + (blank(invite.getChannelCode()) ? "" : "；渠道：" + invite.getChannelCode())
@@ -415,6 +421,8 @@ public class TrialInviteController {
             }
             String extra = aiLink
                     ? "AI 链接自助预约 " + date + " " + start + "；会话 " + nickname
+                    : previewLink
+                    ? "AI 试聊预览链接自助预约 " + date + " " + start + "（预览来源）"
                     : "再次通过邀约链接预约 " + date + " " + start
                     + (blank(invite.getChannelCode()) ? "" : "（渠道 " + invite.getChannelCode() + "）");
             lead.setRemark((lead.getRemark() == null || lead.getRemark().isBlank())
@@ -459,6 +467,9 @@ public class TrialInviteController {
                     + (remark.isEmpty() ? "" : "；留言：" + remark));
             trial.setSource(AI_SOURCE);
             trial.setWecomExternalUserId(invite.getWecomExternalUserId());
+        } else if (previewLink) {
+            trial.setFeedback("AI 试聊预览自助预约" + (remark.isEmpty() ? "" : "；留言：" + remark));
+            trial.setSource(AI_PREVIEW_SOURCE);
         } else {
             trial.setFeedback(remark.isEmpty() ? "邀约链接自助预约" : "邀约链接预约：" + remark);
         }

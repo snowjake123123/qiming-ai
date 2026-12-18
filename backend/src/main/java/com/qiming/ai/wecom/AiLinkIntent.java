@@ -77,6 +77,23 @@ public final class AiLinkIntent {
     }
 
     /**
+     * 正式发送与试聊预览共用的触发判定：抑制词一票否决；
+     * 模型意向达到阈值，或关键词窗口命中，任一成立即触发。
+     */
+    public static boolean triggered(List<String> recentParents, String intent, int intentScore, int threshold) {
+        if (recentParents != null) {
+            for (String text : recentParents) {
+                if (suppressed(text)) {
+                    return false;
+                }
+            }
+        }
+        boolean modelIntent = "TRIAL".equalsIgnoreCase(intent == null ? "" : intent.trim())
+                && intentScore >= threshold;
+        return modelIntent || byKeywords(recentParents);
+    }
+
+    /**
      * 链接类型拆解：BOTH 必须同时下发试听与商城两条链接，不能静默降级成单一类型。
      */
     public static List<String> linkKinds(String type) {
