@@ -538,8 +538,16 @@
               <div v-if="m.role === 'ai'" class="chat-avatar sm ai">启</div>
               <div v-if="m.role === 'link'" class="chat-avatar sm ai">链</div>
               <div class="chat-col">
-                <div class="chat-bubble" :class="m.role === 'link' ? 'ai' : m.role"
-                     :style="m.role === 'link' ? 'opacity:.75;border-style:dashed' : ''">{{ m.text }}</div>
+                <div v-if="m.role === 'link'" class="chat-bubble ai link-card">
+                  <div class="link-card-note">报名链接（试聊预览 · 2 小时内有效，仅可使用 1 次）</div>
+                  <a v-for="link in m.links" :key="link.kind + link.url" class="link-card-item"
+                     :href="link.url" target="_blank" rel="noopener">
+                    <b>{{ link.title }}</b>
+                    <span>{{ link.url }}</span>
+                    <em v-if="link.desc">{{ link.desc }}</em>
+                  </a>
+                </div>
+                <div v-else class="chat-bubble" :class="m.role">{{ m.text }}</div>
                 <div v-if="m.role === 'ai' && m.sources?.length" class="chat-src">
                   <button class="src-toggle" @click="m.open = !m.open">
                     参考 {{ m.sources.length }} 类资料 · {{ m.chars }} 字 · {{ m.ms }}ms {{ m.open ? '▴' : '▾' }}
@@ -1074,7 +1082,11 @@ const sendPreview = async () => {
   const text = previewInput.value.trim()
   if (!text || previewTyping.value) return
   previewInput.value = ''
-  const history = previewMessages.value.map((m) => ({ role: m.role, text: m.text }))
+  // 链接卡片按机构消息进入上下文，避免被后端当成家长发言再次参与意向判定
+  const history = previewMessages.value.map((m) => ({
+    role: m.role === 'link' ? 'ai' : m.role,
+    text: m.text
+  }))
   previewMessages.value.push({ role: 'parent', text })
   await scrollChat()
   previewTyping.value = true
@@ -1082,7 +1094,15 @@ const sendPreview = async () => {
     const result = await api.wecomAiPreview({
       openKfId: aiKf.value.openKfId,
       question: text,
-      history
+      history,
+      // 带上当前表单：未保存的知识源勾选、话术与链接开关也要实时生效
+      aiScope: aiForm.aiScope.join(','),
+      aiPrompt: aiForm.aiPrompt,
+      aiConfig: {
+        ...aiForm.aiConfig,
+        handoffKeywords: splitList(handoffText.value),
+        blockedTopics: splitList(blockedText.value)
+      }
     })
     previewWarnings.value = Array.isArray(result.warnings) ? result.warnings : []
     if (previewWarnings.value.some((w) => w.includes('公海'))) {
@@ -1107,9 +1127,13 @@ const sendPreview = async () => {
         previewTyping.value = false
       }
     }
-    // 触发链接时展示不可点击的预览条：试聊不真实发送，也不写发送台账
-    if (result.linkPreview) {
-      previewMessages.value.push({ role: 'link', text: result.linkPreview })
+    // 意向命中时后端返回真实可打开的链接（试聊专用短期 token），这里按链接卡片展示
+    if (Array.isArray(result.links) && result.links.length) {
+      previewMessages.value.push({
+        role: 'link',
+        text: '报名链接',
+        links: result.links
+      })
       await scrollChat()
     }
   } catch (e) {
@@ -1453,6 +1477,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 .chat-bubble.typing i { width: 6px; height: 6px; border-radius: 50%; background: #5C7A6D; animation: chatBlink 1.1s infinite; }
 .chat-bubble.typing i:nth-child(2) { animation-delay: .18s; }
 .chat-bubble.typing i:nth-child(3) { animation-delay: .36s; }
+.link-card { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-style: dashed; }
+.link-card-note { font-size: 10px; color: var(--ink-3); }
+.link-card-item { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--pine-soft); text-decoration: none; }
+.link-card-item b { font-size: 12px; color: var(--pine-deep); }
+.link-card-item span { font-size: 10px; color: var(--pine); word-break: break-all; }
+.link-card-item em { font-size: 10px; color: var(--ink-3); font-style: normal; }
 .chat-src { margin-top: 1px; }
 .src-toggle { border: none; background: none; padding: 0; font-size: 10px; color: var(--ink-3); text-decoration: underline dotted; }
 .src-panel { margin-top: 4px; border: 1px dashed var(--line-2); border-radius: 8px; padding: 6px 8px; background: var(--card); display: flex; flex-direction: column; gap: 5px; max-height: 160px; overflow-y: auto; }

@@ -1110,7 +1110,10 @@ public class AiService {
                 + "9) 涉及退费、投诉、孩子具体学习情况时，先安抚，再说「" + handoff + "」，不争论、不承诺；"
                 + (blocked.isBlank() ? "" : "10) 以下内容不要回答：" + blocked + "，遇到时礼貌转人工；")
                 + (signature.isBlank() ? "" : "11) 需要署名时用：" + signature + "；")
-                + "12) 不要输出任何网址或链接，链接由系统统一发送；"
+                + (boolOf(p.get("aiLinkEnabled"))
+                ? "12) 家长索要报名或试听链接时，直接告诉他马上把链接发过去，真实链接由系统随后自动发送；"
+                + "不要自己编造或粘贴任何网址；"
+                : "12) 不要输出任何网址或链接，链接由系统统一发送；")
                 + "13) 只输出 JSON：{\"messages\":[\"第一段\",\"第二段\"],\"intent\":\"TRIAL|PRICE|SCHEDULE|OTHER\","
                 + "\"intentScore\":0}，intentScore 为 0-100 的整数，表示家长报名/试听意向强度，不要代码块、不要解释。"
                 + (knowledge == null || knowledge.isBlank() ? "" : "\n【可参考资料】\n" + knowledge);

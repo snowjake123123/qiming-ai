@@ -1180,17 +1180,11 @@ public class WecomService {
         if (!flag(policy.get("aiLinkEnabled"))) {
             return;
         }
-        // 抑制词一票否决：窗口内出现过退费/投诉等话题就不发
-        for (String text : recentParents) {
-            if (AiLinkIntent.suppressed(text)) {
-                return;
-            }
-        }
+        // 意向判定与试聊预览共用：抑制词一票否决；模型意向达阈值或关键词窗口命中
         int threshold = clampInt(policy.get("aiLinkIntentScore"), 70, 50, 95);
-        boolean modelIntent = generated != null && "TRIAL".equalsIgnoreCase(generated.intent())
-                && generated.intentScore() >= threshold;
-        boolean keywordIntent = AiLinkIntent.byKeywords(recentParents);
-        if (!modelIntent && !keywordIntent) {
+        String intent = generated == null ? null : generated.intent();
+        int intentScore = generated == null ? 0 : generated.intentScore();
+        if (!AiLinkIntent.triggered(recentParents, intent, intentScore, threshold)) {
             return;
         }
         Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
@@ -1216,33 +1210,25 @@ public class WecomService {
         if (linkFrequencyBlocked(orgId, externalUserId, lastParent, policy)) {
             return;
         }
-        List<String> kinds = AiLinkIntent.linkKinds(safeText(policy.get("aiLinkType"), "TRIAL"));
-        // G8 有可发资源：试听要有未满班级，商城要有可报课程；BOTH 两类都要求，不静默降级
-        ShopService.AiTrialTarget target = kinds.contains(WecomAiLink.KIND_TRIAL)
-                ? shopService.aiTrialTarget(orgId) : null;
-        if (kinds.contains(WecomAiLink.KIND_TRIAL) && target == null) {
-            log.info("wecom ai link skipped, no open class org={}", orgId);
+        // 类型、可发资源、校区与归属：与试聊预览共用同一套计划
+        AiLinkPlan plan = resolveAiLinkPlan(orgId, kf, lead, policy);
+        if (plan == null) {
             return;
         }
-        if (kinds.contains(WecomAiLink.KIND_SHOP)
-                && shopService.aiKnowledge(orgId, false, 1).courseCount() == 0) {
-            log.info("wecom ai link skipped, no shop course org={}", orgId);
-            return;
-        }
-        Long campusId = resolveLinkCampus(orgId, lead, kf);
-        if (campusId == null) {
-            log.info("wecom ai link skipped, no campus org={}", orgId);
-            return;
-        }
-        Long ownerId = resolveLinkOwner(lead, campusId, policy);
-        int expireDays = clampInt(policy.get("aiLinkExpireDays"), 7, 1, 30);
-        int maxUses = clampInt(policy.get("aiLinkMaxUses"), 3, 1, 5);
-        String prefix = safeText(policy.get("aiLinkPrefix"), "我把试听预约链接发您，选个方便的时间就行～");
+        List<String> kinds = plan.kinds();
+        ShopService.AiTrialTarget target = plan.target();
+        Long campusId = plan.campusId();
+        Long ownerId = plan.ownerId();
+        int expireDays = plan.expireDays();
+        int maxUses = plan.maxUses();
+        String prefix = plan.prefix();
+        boolean modelIntent = "TRIAL".equalsIgnoreCase(intent == null ? "" : intent.trim())
+                && intentScore >= threshold;
         Long conversationId = conversation == null ? null : conversation.getId();
         String nickname = conversation == null || !notBlank(conversation.getNickname())
                 ? externalUserId : conversation.getNickname();
         String triggerReason = modelIntent
-                ? "模型 intent=TRIAL score=" + generated.intentScore()
+                ? "模型 intent=TRIAL score=" + intentScore
                 : "关键词命中最近 " + recentParents.size() + " 条家长消息";
 
         record LinkPayload(String kind, String token, String url, String title, String desc) {
@@ -1288,7 +1274,7 @@ public class WecomService {
                 link.setToken(payload.token());
                 link.setUrl(payload.url());
                 link.setTitle(payload.title());
-                link.setIntentScore(generated == null ? 0 : generated.intentScore());
+                link.setIntentScore(intentScore);
                 link.setTriggerReason(triggerReason);
                 link.setCreatedAt(LocalDateTime.now());
                 if (sent) {
@@ -1347,6 +1333,42 @@ public class WecomService {
         }
     }
 
+    /**
+     * 链接计划：类型拆解、可发资源、校区与归属决策，正式发送与试聊预览共用，
+     * 保证预览展示的链接与真实链路完全同源。
+     */
+    private record AiLinkPlan(List<String> kinds, ShopService.AiTrialTarget target, Long campusId,
+                              Long ownerId, int expireDays, int maxUses, String prefix) {
+    }
+
+    /**
+     * 解析可发链接计划：任一硬条件不满足返回 null，由调用方决定是提示还是跳过。
+     * 试听要求有未满班级，商城要求有可报课程；BOTH 两类都要求，不静默降级。
+     */
+    private AiLinkPlan resolveAiLinkPlan(Long orgId, WecomKf kf, Lead lead, Map<String, Object> policy) {
+        List<String> kinds = AiLinkIntent.linkKinds(safeText(policy.get("aiLinkType"), "TRIAL"));
+        ShopService.AiTrialTarget target = kinds.contains(WecomAiLink.KIND_TRIAL)
+                ? shopService.aiTrialTarget(orgId) : null;
+        if (kinds.contains(WecomAiLink.KIND_TRIAL) && target == null) {
+            log.info("wecom ai link skipped, no open class org={}", orgId);
+            return null;
+        }
+        if (kinds.contains(WecomAiLink.KIND_SHOP)
+                && shopService.aiKnowledge(orgId, false, 1).courseCount() == 0) {
+            log.info("wecom ai link skipped, no shop course org={}", orgId);
+            return null;
+        }
+        Long campusId = resolveLinkCampus(orgId, lead, kf);
+        if (campusId == null) {
+            log.info("wecom ai link skipped, no campus org={}", orgId);
+            return null;
+        }
+        return new AiLinkPlan(kinds, target, campusId, resolveLinkOwner(lead, campusId, policy),
+                clampInt(policy.get("aiLinkExpireDays"), 7, 1, 30),
+                clampInt(policy.get("aiLinkMaxUses"), 3, 1, 5),
+                safeText(policy.get("aiLinkPrefix"), "我把试听预约链接发您，选个方便的时间就行～"));
+    }
+
     /** 商城链接标题：与试听链接区分，避免家长以为是同一条 */
     private String shopLinkTitle(Long orgId, Long campusId) {
         Org org = orgMapper.selectById(orgId);
@@ -1358,9 +1380,14 @@ public class WecomService {
 
     /** 商城链接：带来源与归属参数，服务端不信任这些参数，仅用于归因展示 */
     private String shopLink(Long orgId, Long ownerId, Long campusId) {
+        return shopLink(orgId, ownerId, campusId, "AI_KF");
+    }
+
+    private String shopLink(Long orgId, Long ownerId, Long campusId, String source) {
         String url = shopService.shopUrl(orgId);
         StringBuilder sb = new StringBuilder(url);
-        sb.append(url.contains("?") ? "&" : "?").append("src=AI_KF");
+        sb.append(url.contains("?") ? "&" : "?").append("src=").append(
+                notBlank(source) ? source : "AI_KF");
         if (ownerId != null) {
             sb.append("&aid=").append(ownerId);
         }
@@ -1549,10 +1576,24 @@ public class WecomService {
      */
     private KnowledgeBuild replyKnowledge(WecomConfig config, WecomKf kf, Long orgId,
                                           String externalUserId, Map<String, Object> policy) {
-        String prompt = kf != null && notBlank(kf.getAiPrompt())
+        return replyKnowledge(config, kf, orgId, externalUserId, policy, null, null);
+    }
+
+    /**
+     * 拼装知识源。scopeOverride / promptOverride 非 null 时优先使用，
+     * 供试聊预览带上页面当前未保存的勾选与话术，保证所见即所得。
+     */
+    private KnowledgeBuild replyKnowledge(WecomConfig config, WecomKf kf, Long orgId,
+                                          String externalUserId, Map<String, Object> policy,
+                                          String scopeOverride, String promptOverride) {
+        String prompt = promptOverride != null
+                ? promptOverride
+                : kf != null && notBlank(kf.getAiPrompt())
                 ? kf.getAiPrompt() : config.getAutoReplyPrompt();
         Set<String> scope = new LinkedHashSet<>();
-        String scopeText = kf != null && notBlank(kf.getAiScope()) ? kf.getAiScope() : defaultScope();
+        String scopeText = scopeOverride != null
+                ? scopeOverride
+                : kf != null && notBlank(kf.getAiScope()) ? kf.getAiScope() : defaultScope();
         for (String item : scopeText.split(",")) {
             if (notBlank(item)) {
                 scope.add(item.trim().toUpperCase());
@@ -1852,6 +1893,11 @@ public class WecomService {
         if (sb.isEmpty()) {
             return new KnowledgeBuild(null, sources);
         }
+        // 报名链接由系统卡片下发：先告诉模型可以承诺发链接，避免它回答「没有链接」或自行编造网址
+        if (flag(policy.get("aiLinkEnabled"))) {
+            sb.append("家长索要报名或试听链接时，直接告诉他马上把报名链接发过去；")
+                    .append("真实链接由系统在回复后自动附上，不要编造网址，也不要说没有链接。");
+        }
         // 收尾改为条件式：开启价格口径时允许引用商城价格与优惠，否则一律不外发金额
         if (flag(policy.get("quotePrice"))) {
             sb.append("以上资料中的价格与优惠可直接引用，但不得承诺额外折扣；")
@@ -2108,7 +2154,19 @@ public class WecomService {
             throw new BizException("请先完成企微对接配置");
         }
         Map<String, Object> policy = aiPolicy(kf);
+        // 试聊按页面当前表单实时生效：未保存的开关、链接类型、话术都要参与本次预览
+        Object rawConfig = body.get("aiConfig");
+        if (rawConfig instanceof Map<?, ?> configMap && !configMap.isEmpty()) {
+            Map<String, Object> merged = new LinkedHashMap<>(policy);
+            configMap.forEach((key, value) -> merged.put(String.valueOf(key), value));
+            policy = previewPolicy(merged);
+        }
+        Object scopeRaw = body.get("aiScope");
+        String scopeOverride = scopeRaw == null ? null : Objects.toString(scopeRaw, "");
+        Object promptRaw = body.get("aiPrompt");
+        String promptOverride = promptRaw == null ? null : Objects.toString(promptRaw, "");
         List<String> lines = new ArrayList<>();
+        List<String> recentParents = new ArrayList<>();
         // 试聊窗口是多轮模拟：优先使用前端传来的对话上下文，保证连续追问也连贯
         Object historyRaw = body.get("history");
         if (historyRaw instanceof List<?> list && !list.isEmpty()) {
@@ -2125,18 +2183,28 @@ public class WecomService {
                     content = content.substring(0, 500);
                 }
                 String role = Objects.toString(row.get("role"), "parent");
-                lines.add(("ai".equals(role) || "org".equals(role) ? "机构：" : "家长：") + content);
+                boolean parent = !("ai".equals(role) || "org".equals(role) || "link".equals(role));
+                if (parent) {
+                    recentParents.add(content);
+                }
+                lines.add((parent ? "家长：" : "机构：") + content);
             }
         } else if (notBlank(externalUserId)) {
             List<WecomMessage> history = messages(orgId, externalUserId, openKfId);
             lines.addAll(history.stream().skip(Math.max(0, history.size() - 12))
                     .map(m -> ("IN".equals(m.getDirection()) ? "家长：" : "机构：") + m.getContent())
                     .toList());
+            recentParents.addAll(recentParentMessages(history));
         }
         lines.add("家长：" + question);
+        recentParents.add(question);
+        if (recentParents.size() > 6) {
+            recentParents = new ArrayList<>(recentParents.subList(recentParents.size() - 6, recentParents.size()));
+        }
 
         long start = System.currentTimeMillis();
-        KnowledgeBuild knowledge = replyKnowledge(config, kf, orgId, externalUserId, policy);
+        KnowledgeBuild knowledge = replyKnowledge(config, kf, orgId, externalUserId, policy,
+                scopeOverride, promptOverride);
         com.qiming.ai.ai.AiService.WecomReply generated = aiService.wecomReplyMessages(
                 notBlank(externalUserId) ? externalUserId : "家长", lines, knowledge.text(), policy);
         List<String> replies = generated == null ? List.of() : generated.messages();
@@ -2173,24 +2241,17 @@ public class WecomService {
                 warnings.add("已开启商城知识源，但价格口径未开放，家长问价时只会给区间说明");
             }
         }
+        List<Map<String, Object>> links = new ArrayList<>();
         if (flag(policy.get("aiLinkEnabled"))) {
-            long days = clampInt(policy.get("aiLinkExpireDays"), 7, 1, 30);
             List<String> linkKinds = AiLinkIntent.linkKinds(safeText(policy.get("aiLinkType"), "TRIAL"));
-            List<String> previews = new ArrayList<>();
-            if (linkKinds.contains(WecomAiLink.KIND_TRIAL)) {
-                previews.add("/trial/****** · 有效期 " + days + " 天");
-                if (shopService.aiTrialTarget(orgId) == null) {
-                    warnings.add("已开启报名链接，但本机构没有可试听班级（全部满班/未上架）");
-                }
+            if (linkKinds.contains(WecomAiLink.KIND_TRIAL) && shopService.aiTrialTarget(orgId) == null) {
+                warnings.add("已开启报名链接，但本机构没有可试听班级（全部满班/未上架）");
             }
-            if (linkKinds.contains(WecomAiLink.KIND_SHOP)) {
-                previews.add("/shop/******");
-                if (shopService.aiKnowledge(orgId, false,
-                        clampInt(policy.get("shopTopCourses"), 6, 1, 12)).courseCount() == 0) {
-                    warnings.add("已开启报名链接，但本机构没有可报课程（全部满班/未上架）");
-                }
+            if (linkKinds.contains(WecomAiLink.KIND_SHOP)
+                    && shopService.aiKnowledge(orgId, false,
+                    clampInt(policy.get("shopTopCourses"), 6, 1, 12)).courseCount() == 0) {
+                warnings.add("已开启报名链接，但本机构没有可报课程（全部满班/未上架）");
             }
-            result.put("linkPreview", "报名链接（预览）：" + String.join(" + ", previews));
             Object rawOwner = policy.get("aiLinkDefaultOwnerId");
             boolean hasOwner = rawOwner != null && notBlank(String.valueOf(rawOwner));
             boolean campusHasPrincipal = false;
@@ -2202,9 +2263,93 @@ public class WecomService {
             if (!hasOwner && !campusHasPrincipal) {
                 warnings.add("已开启报名链接，但未配置默认归属顾问，新家长将进入公海");
             }
+            // 与真实链路同一套触发判定：抑制词一票否决，模型意向达阈值或关键词窗口命中
+            int threshold = clampInt(policy.get("aiLinkIntentScore"), 70, 50, 95);
+            boolean triggered = AiLinkIntent.triggered(recentParents,
+                    generated == null ? null : generated.intent(),
+                    generated == null ? 0 : generated.intentScore(), threshold);
+            if (triggered) {
+                Lead lead = notBlank(externalUserId) ? leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                        .eq(Lead::getOrgId, orgId)
+                        .eq(Lead::getExternalUserId, externalUserId)
+                        .eq(Lead::getDeleted, 0)
+                        .orderByDesc(Lead::getId)
+                        .last("limit 1")) : null;
+                boolean linkable = lead == null
+                        || (!"SIGNED".equals(lead.getStage()) && !"LOST".equals(lead.getStage()));
+                if (linkable && lead != null && notBlank(lead.getPhone())) {
+                    long active = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
+                            .eq(Student::getOrgId, orgId)
+                            .eq(Student::getParentPhone, lead.getPhone())
+                            .eq(Student::getStatus, "ACTIVE"));
+                    linkable = active == 0;
+                }
+                if (linkable) {
+                    AiLinkPlan plan = resolveAiLinkPlan(orgId, kf, lead, policy);
+                    if (plan == null) {
+                        warnings.add("已开启报名链接，但当前没有可用校区或可发资源，试聊暂不生成链接");
+                    } else {
+                        try {
+                            links.addAll(buildPreviewLinks(orgId, plan));
+                        } catch (Exception e) {
+                            log.warn("wecom ai preview link failed org={}: {}", orgId, e.getMessage());
+                            warnings.add("试聊预览链接生成失败，请稍后重试");
+                        }
+                    }
+                }
+            }
         }
+        result.put("links", links);
         result.put("warnings", warnings);
         return result;
+    }
+
+    /**
+     * 试聊预览用表单配置覆盖已保存策略：数值按正式保存同一套规则夹紧，
+     * 非法归属顾问回退为公海，避免因为一个临时表单值让整次预览失败。
+     */
+    private Map<String, Object> previewPolicy(Map<String, Object> raw) {
+        Map<String, Object> copy = new LinkedHashMap<>(raw);
+        Object owner = copy.get("aiLinkDefaultOwnerId");
+        String ownerText = owner == null ? "" : String.valueOf(owner).trim();
+        if (!ownerText.isEmpty() && !"null".equalsIgnoreCase(ownerText) && longValue(ownerText) == null) {
+            copy.put("aiLinkDefaultOwnerId", null);
+        }
+        try {
+            return normalizeAiConfig(copy);
+        } catch (Exception e) {
+            return copy;
+        }
+    }
+
+    /**
+     * 试聊预览链接：真实可打开，但来源标记为 AI_PREVIEW，2 小时有效、仅 1 次；
+     * 不写 wecom_ai_link、不发消息、不建待办、不占频控，避免污染真实发送数据。
+     */
+    private List<Map<String, Object>> buildPreviewLinks(Long orgId, AiLinkPlan plan) {
+        List<Map<String, Object>> links = new ArrayList<>();
+        for (String kind : plan.kinds()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("kind", kind);
+            row.put("source", TrialInviteService.SOURCE_AI_PREVIEW);
+            row.put("note", "试聊预览链接：2 小时内有效、仅可使用 1 次，不占用真实发送频控");
+            if (WecomAiLink.KIND_SHOP.equals(kind)) {
+                row.put("url", shopLink(orgId, plan.ownerId(), plan.campusId(),
+                        TrialInviteService.SOURCE_AI_PREVIEW));
+                row.put("title", shopLinkTitle(orgId, plan.campusId()));
+                row.put("desc", "查看课程与班次，在线提交报名");
+            } else {
+                TrialInvite invite = trialInviteService.createPreviewInvite(orgId, plan.campusId(),
+                        plan.ownerId(), plan.target().courseId(), plan.target().teacherId());
+                row.put("token", invite.getToken());
+                row.put("url", trialUrl(invite.getToken()));
+                row.put("title", linkTitle(orgId, plan.campusId()));
+                row.put("desc", linkDescription(plan.target()));
+                row.put("expireAt", invite.getExpireAt());
+            }
+            links.add(row);
+        }
+        return links;
     }
 
     /**
