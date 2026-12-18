@@ -89,6 +89,7 @@ public class QualityService {
     private final AiGateway gateway;
     private final ObjectMapper objectMapper;
     private final ScopeService scopeService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
 
     // ---------------- 风险词 ----------------
 
@@ -513,13 +514,19 @@ public class QualityService {
         for (WecomQualityCheck row : rows) {
             latest.putIfAbsent(key(row.getExternalUserId(), row.getOpenKfId()), row);
         }
+        // 未读按当前登录人的已读水位实时算，与企微会话列表同一口径
+        Set<String> externalIds = latest.values().stream()
+                .map(WecomQualityCheck::getExternalUserId)
+                .filter(id -> id != null && !id.isBlank())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, Integer> unread = readService.unreadByCustomer(orgId, UserContext.userId(), externalIds);
         return latest.values().stream().map(row -> {
             Map<String, Object> view = view(row);
             WecomConversation conversation = conversations.get(row.getExternalUserId());
             view.put("nickname", conversation == null ? row.getCustomerName() : conversation.getNickname());
             view.put("lastMessage", conversation == null ? null : conversation.getLastMessage());
             view.put("lastMessageTime", conversation == null ? null : conversation.getLastMessageTime());
-            view.put("unread", conversation == null ? 0 : conversation.getUnread());
+            view.put("unread", unread.getOrDefault(row.getExternalUserId(), 0));
             return view;
         }).toList();
     }

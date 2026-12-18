@@ -41,6 +41,7 @@ public class StudentWecomService {
     private final NoticeMapper noticeMapper;
     private final WecomConversationMapper conversationMapper;
     private final WecomService wecomService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
     private final ScopeService scopeService;
 
     /**
@@ -61,7 +62,9 @@ public class StudentWecomService {
             view.put("openKfId", conversation == null ? "" : conversation.getOpenKfId());
             view.put("lastMessage", conversation == null ? "" : conversation.getLastMessage());
             view.put("lastMessageTime", conversation == null ? null : conversation.getLastMessageTime());
-            view.put("unread", conversation == null || conversation.getUnread() == null ? 0 : conversation.getUnread());
+            // 未读按当前登录人的已读水位算，不再读会话上的机构级计数
+            view.put("unread", readService.unreadForCustomer(UserContext.orgId(), UserContext.userId(),
+                    student.getWecomExternalUserId()));
         }
         return view;
     }
@@ -87,10 +90,14 @@ public class StudentWecomService {
         if (!occupied.isEmpty()) {
             query.notIn(WecomConversation::getExternalUserId, occupied);
         }
-        return conversationMapper.selectList(query).stream()
+        List<WecomConversation> list = conversationMapper.selectList(query).stream()
                 .filter(c -> key.isEmpty()
                         || (c.getNickname() != null && c.getNickname().contains(key))
                         || (c.getLastMessage() != null && c.getLastMessage().contains(key)))
+                .toList();
+        Map<String, Integer> unread = readService.unreadByCustomer(UserContext.orgId(), UserContext.userId(),
+                list.stream().map(WecomConversation::getExternalUserId).toList());
+        return list.stream()
                 .map(c -> {
                     Map<String, Object> row = new LinkedHashMap<>();
                     row.put("externalUserId", c.getExternalUserId());
@@ -98,7 +105,7 @@ public class StudentWecomService {
                     row.put("openKfId", c.getOpenKfId());
                     row.put("lastMessage", c.getLastMessage());
                     row.put("lastMessageTime", c.getLastMessageTime());
-                    row.put("unread", c.getUnread() == null ? 0 : c.getUnread());
+                    row.put("unread", unread.getOrDefault(c.getExternalUserId(), 0));
                     return row;
                 }).toList();
     }

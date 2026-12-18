@@ -492,7 +492,7 @@ export const api = {
   unbindWecomStudent: (studentId) => http.delete(`/wecom/students/${studentId}/binding`),
   wecomStudentCandidates: (externalUserId, keyword) => http.get(`/wecom/conversations/${externalUserId}/student-candidates`, { params: { keyword } }),
   pushStudentReminder: (studentId, payload) => http.post(`/wecom/students/${studentId}/push-reminder`, payload),
-  wecomMessages: (externalUserId, openKfId) => http.get('/wecom/messages', { params: { externalUserId, openKfId } }),
+  wecomMessages: (externalUserId, openKfId, beforeId) => http.get('/wecom/messages', { params: { externalUserId, openKfId, beforeId } }),
   sendWecom: (payload) => http.post('/wecom/send', payload),
   sendWecomMedia: (file, externalUserId, openKfId) => {
     const form = new FormData()
@@ -533,7 +533,9 @@ export const api = {
   recommendGift: (leadId) => http.post('/marketing/gifts/recommend', { leadId }),
   marketingOverview: () => http.get('/marketing/overview'),
   analyzeWecom: (externalUserId, openKfId) => http.post('/wecom/analyze', { externalUserId, openKfId }),
-  readWecom: (externalUserId, openKfId) => http.post('/wecom/read', { externalUserId, openKfId }),
+  readWecom: (externalUserId, lastReadMessageId) => http.post('/wecom/read', { externalUserId, lastReadMessageId }),
+  wecomUnreadSummary: () => http.get('/wecom/unread-summary'),
+  wecomReadAll: () => http.post('/wecom/read-all'),
 
   // ---------- 家校触达：课堂相册 / 满意度调查 / 家长会 / 微信模板消息 ----------
   albums: (params) => http.get('/albums', { params }),

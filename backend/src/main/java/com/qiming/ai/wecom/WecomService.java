@@ -1,6 +1,7 @@
 package com.qiming.ai.wecom;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -70,6 +71,11 @@ public class WecomService {
 
     private static final String API = "https://qyapi.weixin.qq.com/cgi-bin";
 
+    /** 会话状态：待回复 / AI 已回 / 已回复 */
+    public static final String REPLY_PENDING = "PENDING";
+    public static final String REPLY_AI = "AI_REPLIED";
+    public static final String REPLY_DONE = "REPLIED";
+
     private final WecomConfigMapper configMapper;
     private final WecomConversationMapper conversationMapper;
     private final WecomMessageMapper messageMapper;
@@ -93,6 +99,7 @@ public class WecomService {
     private final com.qiming.ai.service.ScriptService scriptService;
     private final com.qiming.ai.service.PromotionService promotionService;
     private final ScopeService scopeService;
+    private final WecomReadService readService;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
@@ -619,21 +626,17 @@ public class WecomService {
                         .orderByDesc(WecomConversation::getLastMessageTime).last("limit 100")).stream()
                 .filter(conversation -> visible == null || visible.contains(conversation.getExternalUserId()))
                 .toList();
-        // 同一客户可能因不同客服账号留下多条会话：按 externalUserId 合并成一条，未读数累加，
-        // 避免列表里同一家长出现两三次
+        // 同一客户可能因不同客服账号留下多条会话：按 externalUserId 合并成一条，取全部客服号里最新的那条消息，
+        // 避免列表里同一家长出现两三次；未读不再累加，改为按当前登录人的已读水位实时计算
         Map<String, List<WecomConversation>> grouped = list.stream()
                 .collect(Collectors.groupingBy(WecomConversation::getExternalUserId,
                         LinkedHashMap::new, Collectors.toList()));
-        list = grouped.values().stream().map(group -> {
-            WecomConversation latest = group.stream()
-                    .max(Comparator.comparing(c -> c.getLastMessageTime() == null
-                            ? LocalDateTime.MIN : c.getLastMessageTime()))
-                    .orElse(group.get(0));
-            int unread = group.stream().mapToInt(c -> c.getUnread() == null ? 0 : c.getUnread()).sum();
-            latest.setUnread(unread);
-            return latest;
-        }).sorted(Comparator.comparing((WecomConversation c) -> c.getLastMessageTime() == null
-                ? LocalDateTime.MIN : c.getLastMessageTime()).reversed()).toList();
+        list = grouped.values().stream().map(group -> group.stream()
+                        .max(Comparator.comparing(c -> c.getLastMessageTime() == null
+                                ? LocalDateTime.MIN : c.getLastMessageTime()))
+                        .orElse(group.get(0)))
+                .sorted(Comparator.comparing((WecomConversation c) -> c.getLastMessageTime() == null
+                        ? LocalDateTime.MIN : c.getLastMessageTime()).reversed()).toList();
         // 会话对应的线索客户，前端据此展示「已关联 / 未关联」并支持跳转
         Map<String, Lead> boundLeads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                         .eq(Lead::getOrgId, orgId)
@@ -650,6 +653,8 @@ public class WecomService {
                         .in(com.qiming.ai.entity.Student::getWecomExternalUserId, externalIds))
                 .stream().collect(Collectors.toMap(com.qiming.ai.entity.Student::getWecomExternalUserId,
                         s -> s, (a, b) -> a));
+        // 未读按当前登录人的已读水位实时算：同一客户多条客服会话共用一条个人水位
+        Map<String, Integer> unread = readService.unreadByCustomer(orgId, UserContext.userId(), externalIds);
         return list.stream().map(c -> {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("id", c.getId());
@@ -659,7 +664,8 @@ public class WecomService {
             view.put("nickname", notBlank(c.getNickname()) ? c.getNickname() : "微信客户 " + tail(c.getExternalUserId()));
             view.put("lastMessage", c.getLastMessage());
             view.put("lastMessageTime", c.getLastMessageTime());
-            view.put("unread", c.getUnread() == null ? 0 : c.getUnread());
+            view.put("unread", unread.getOrDefault(c.getExternalUserId(), 0));
+            view.put("replyStatus", c.getReplyStatus());
             view.put("aiStage", safe(c.getAiStage()));
             view.put("aiTags", safe(c.getAiTags()));
             view.put("aiSummary", safe(c.getAiSummary()));
@@ -676,6 +682,14 @@ public class WecomService {
     }
 
     public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId) {
+        return messages(orgId, externalUserId, openKfId, null);
+    }
+
+    /**
+     * 会话消息：默认返回最新的 200 条并按时间正序，长会话打开就能看到最新一条；
+     * 需要往前翻历史时把当前最早一条的 id 作为 beforeId 再取一页
+     */
+    public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId, Long beforeId) {
         LambdaQueryWrapper<WecomMessage> query = new LambdaQueryWrapper<WecomMessage>()
                 .eq(WecomMessage::getOrgId, orgId)
                 .eq(WecomMessage::getExternalUserId, externalUserId);
@@ -684,16 +698,13 @@ public class WecomService {
                     .or().isNull(WecomMessage::getOpenKfId)
                     .or().eq(WecomMessage::getOpenKfId, ""));
         }
-        return messageMapper.selectList(query.orderByAsc(WecomMessage::getId).last("limit 200"));
-    }
-
-    @Transactional
-    public void markRead(Long orgId, String externalUserId, String openKfId) {
-        WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
-        if (conversation != null && conversation.getUnread() != null && conversation.getUnread() > 0) {
-            conversation.setUnread(0);
-            conversationMapper.updateById(conversation);
+        if (beforeId != null && beforeId > 0) {
+            query.lt(WecomMessage::getId, beforeId);
         }
+        List<WecomMessage> list = messageMapper.selectList(
+                query.orderByDesc(WecomMessage::getId).last("limit 200"));
+        Collections.reverse(list);
+        return list;
     }
 
     public Map<String, Object> syncAll(Long orgId) {
@@ -958,7 +969,7 @@ public class WecomService {
         if (conversation == null) {
             return false;
         }
-        if (conversation.getUnread() != null && conversation.getUnread() <= 0) {
+        if (!REPLY_PENDING.equals(conversation.getReplyStatus())) {
             return false;
         }
         WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
@@ -1090,9 +1101,9 @@ public class WecomService {
                 Thread.currentThread().interrupt();
             }
         }
-        if (sent && conversation.getUnread() != null && conversation.getUnread() > 0) {
-            conversation.setUnread(0);
-            conversationMapper.updateById(conversation);
+        if (sent) {
+            // AI 自动回复只改会话状态：不动任何人的已读水位，人工未读该留的继续留
+            touchReplyStatus(conversation.getId(), REPLY_AI);
         }
         return sent;
     }
@@ -1684,10 +1695,6 @@ public class WecomService {
         message.setCreatedAt(LocalDateTime.now());
         messageMapper.insert(message);
         touchConversation(orgId, externalUserId, kfId, content, message.getSendTime(), false);
-        if (conversation != null && conversation.getUnread() != null && conversation.getUnread() > 0) {
-            conversation.setUnread(0);
-            conversationMapper.updateById(conversation);
-        }
         return message;
     }
 
@@ -1765,10 +1772,6 @@ public class WecomService {
         message.setCreatedAt(LocalDateTime.now());
         messageMapper.insert(message);
         touchConversation(orgId, externalUserId, kfId, message.getContent(), message.getSendTime(), false);
-        if (conversation != null && conversation.getUnread() != null && conversation.getUnread() > 0) {
-            conversation.setUnread(0);
-            conversationMapper.updateById(conversation);
-        }
         return message;
     }
 
@@ -2289,11 +2292,10 @@ public class WecomService {
             conversation.setOrgId(orgId);
             conversation.setExternalUserId(externalUserId);
             conversation.setOpenKfId(openKfId);
-            conversation.setUnread(0);
             conversation.setCreatedAt(LocalDateTime.now());
             conversation.setLastMessage(truncate(content));
             conversation.setLastMessageTime(time);
-            conversation.setUnread(incoming ? 1 : 0);
+            conversation.setReplyStatus(incoming ? REPLY_PENDING : REPLY_DONE);
             conversationMapper.insert(conversation);
             return;
         }
@@ -2302,10 +2304,21 @@ public class WecomService {
         if (notBlank(openKfId)) {
             conversation.setOpenKfId(openKfId);
         }
-        if (incoming) {
-            conversation.setUnread((conversation.getUnread() == null ? 0 : conversation.getUnread()) + 1);
-        }
+        // 会话状态只表达「谁该回」：家长发来即待回复，任何出站消息（人工或 AI）转为已回复
+        conversation.setReplyStatus(incoming ? REPLY_PENDING : REPLY_DONE);
         conversationMapper.updateById(conversation);
+    }
+
+    /**
+     * 只更新会话状态字段：用旧对象整体回写会把最后一条消息覆盖回旧值
+     */
+    private void touchReplyStatus(Long conversationId, String status) {
+        if (conversationId == null) {
+            return;
+        }
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversationId)
+                .set(WecomConversation::getReplyStatus, status));
     }
 
     private void fillNicknames(WecomConfig config, String token, Long orgId) {
@@ -2368,8 +2381,7 @@ public class WecomService {
             String kfId = keys[1];
             List<WecomMessage> list = entry.getValue();
             WecomMessage last = list.get(list.size() - 1);
-            long unread = list.stream()
-                    .filter(m -> "IN".equals(m.getDirection())).count();
+            String status = replyStatusOf(last);
             WecomConversation conversation = findConversation(orgId, externalUserId, kfId);
             if (conversation == null) {
                 conversation = new WecomConversation();
@@ -2379,16 +2391,30 @@ public class WecomService {
                 conversation.setNickname(deriveNickname(orgId, externalUserId));
                 conversation.setLastMessage(truncate(last.getContent()));
                 conversation.setLastMessageTime(last.getSendTime());
-                conversation.setUnread((int) Math.min(unread, 999));
+                conversation.setReplyStatus(status);
                 conversation.setCreatedAt(LocalDateTime.now());
                 conversationMapper.insert(conversation);
             } else if (last.getId() != null && (conversation.getLastMessageTime() == null
                     || last.getSendTime() != null && last.getSendTime().isAfter(conversation.getLastMessageTime()))) {
                 conversation.setLastMessage(truncate(last.getContent()));
                 conversation.setLastMessageTime(last.getSendTime());
+                conversation.setReplyStatus(status);
                 conversationMapper.updateById(conversation);
             }
         }
+    }
+
+    /**
+     * 按最后一条消息推断会话状态：入站=待回复，AI 自动发出的=AI 已回，其余出站=已回复
+     */
+    private String replyStatusOf(WecomMessage last) {
+        if (last == null) {
+            return null;
+        }
+        if ("IN".equals(last.getDirection())) {
+            return REPLY_PENDING;
+        }
+        return last.getAutoReply() != null && last.getAutoReply() == 1 ? REPLY_AI : REPLY_DONE;
     }
 
     private String deriveNickname(Long orgId, String externalUserId) {        WecomConversation any = conversationMapper.selectList(new LambdaQueryWrapper<WecomConversation>()

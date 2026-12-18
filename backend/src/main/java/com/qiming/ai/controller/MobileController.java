@@ -11,7 +11,6 @@ import com.qiming.ai.entity.LeaveRequest;
 import com.qiming.ai.entity.Notice;
 import com.qiming.ai.entity.SysTodo;
 import com.qiming.ai.entity.Trial;
-import com.qiming.ai.entity.WecomConversation;
 import com.qiming.ai.mapper.CheckinMapper;
 import com.qiming.ai.mapper.HomeworkMapper;
 import com.qiming.ai.mapper.LeadMapper;
@@ -19,10 +18,10 @@ import com.qiming.ai.mapper.LeaveRequestMapper;
 import com.qiming.ai.mapper.NoticeMapper;
 import com.qiming.ai.mapper.SysTodoMapper;
 import com.qiming.ai.mapper.TrialMapper;
-import com.qiming.ai.mapper.WecomConversationMapper;
 import com.qiming.ai.service.LeadFollowupService;
 import com.qiming.ai.service.NotificationService;
 import com.qiming.ai.service.TodoService;
+import com.qiming.ai.wecom.WecomReadService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -33,7 +32,6 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * 手机端底部菜单红点：按角色汇总未读、着急线索、待试听与待处理事项
@@ -44,7 +42,6 @@ import java.util.Set;
 public class MobileController {
 
     private final LeadMapper leadMapper;
-    private final WecomConversationMapper conversationMapper;
     private final TrialMapper trialMapper;
     private final HomeworkMapper homeworkMapper;
     private final LeaveRequestMapper leaveRequestMapper;
@@ -55,6 +52,7 @@ public class MobileController {
     private final TodoService todoService;
     private final NotificationService notificationService;
     private final LeadFollowupService followupService;
+    private final WecomReadService readService;
     private final com.qiming.ai.service.WorkbenchSummaryService summaryService;
 
     @GetMapping("/badges")
@@ -100,16 +98,9 @@ public class MobileController {
 
         long wecomUnread = 0;
         if (!teacher && !parent) {
-            // 与企微会话列表同一可见口径：招生顾问只看自己负责 / 未分配的客户，校长与平台管理员看全部
-            Set<String> visible = scopeService.visibleWecomExternalUserIds();
-            List<WecomConversation> conversations = conversationMapper.selectList(
-                    new LambdaQueryWrapper<WecomConversation>()
-                            .eq(WecomConversation::getOrgId, orgId)
-                            .isNotNull(WecomConversation::getExternalUserId)
-                            .ne(WecomConversation::getExternalUserId, ""));
-            wecomUnread = conversations.stream()
-                    .filter(c -> visible == null || visible.contains(c.getExternalUserId()))
-                    .mapToLong(c -> c.getUnread() == null ? 0 : c.getUnread()).sum();
+            // 与企微会话列表同一口径：按当前登录人的已读水位实时算，
+            // 招生顾问只看自己负责 / 未分配的客户，校长与平台管理员看全部
+            wecomUnread = readService.totalUnread(orgId, me, scopeService.visibleWecomExternalUserIds());
         }
         result.put("wecomUnread", wecomUnread);
 
