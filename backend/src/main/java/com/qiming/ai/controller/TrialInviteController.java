@@ -13,6 +13,8 @@ import com.qiming.ai.entity.Org;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.entity.Trial;
 import com.qiming.ai.entity.TrialInvite;
+import com.qiming.ai.entity.WecomAiLink;
+import com.qiming.ai.entity.WecomConversation;
 import com.qiming.ai.mapper.CampusMapper;
 import com.qiming.ai.mapper.CourseMapper;
 import com.qiming.ai.mapper.LeadMapper;
@@ -20,8 +22,11 @@ import com.qiming.ai.mapper.OrgMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.TrialInviteMapper;
 import com.qiming.ai.mapper.TrialMapper;
+import com.qiming.ai.mapper.WecomAiLinkMapper;
+import com.qiming.ai.mapper.WecomConversationMapper;
 import com.qiming.ai.service.CampusService;
 import com.qiming.ai.service.LessonConflictService;
+import com.qiming.ai.service.TodoService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -56,6 +61,12 @@ public class TrialInviteController {
     private final CampusService campusService;
     private final LessonConflictService lessonConflictService;
     private final com.qiming.ai.wecom.WecomReadService readService;
+    private final WecomAiLinkMapper aiLinkMapper;
+    private final WecomConversationMapper conversationMapper;
+    private final TodoService todoService;
+
+    /** AI 自动生成链接的来源标记 */
+    private static final String AI_SOURCE = "AI_KF";
 
     @GetMapping("/trial-invites")
     public Result<List<Map<String, Object>>> list() {
@@ -94,6 +105,8 @@ public class TrialInviteController {
             view.put("expireAt", invite.getExpireAt());
             view.put("enabled", invite.getEnabled());
             view.put("usedCount", invite.getUsedCount() == null ? 0 : invite.getUsedCount());
+            view.put("usedLimit", invite.getUsedLimit());
+            view.put("source", invite.getSource());
             view.put("createdAt", invite.getCreatedAt());
             view.put("expired", invite.getExpireAt() != null && invite.getExpireAt().isBefore(now));
             return view;
@@ -183,7 +196,21 @@ public class TrialInviteController {
         view.put("channelCode", invite.getChannelCode());
         view.put("expireAt", invite.getExpireAt());
         view.put("enabled", invite.getEnabled());
+        view.put("usedLimit", invite.getUsedLimit());
+        view.put("usedCount", invite.getUsedCount() == null ? 0 : invite.getUsedCount());
         view.put("expired", invite.getExpireAt() != null && invite.getExpireAt().isBefore(LocalDateTime.now()));
+        // AI 链接：页面打开即上报点击，仅当来源为 AI_KF，避免人工邀约产生噪音
+        if (AI_SOURCE.equalsIgnoreCase(invite.getSource())) {
+            aiLinkMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<
+                    WecomAiLink>()
+                    .eq(WecomAiLink::getOrgId, invite.getOrgId())
+                    .eq(WecomAiLink::getToken, invite.getToken())
+                    .eq(WecomAiLink::getKind, WecomAiLink.KIND_TRIAL)
+                    .eq(WecomAiLink::getStatus, WecomAiLink.STATUS_SENT)
+                    .isNull(WecomAiLink::getClickedAt)
+                    .set(WecomAiLink::getClickedAt, LocalDateTime.now())
+                    .set(WecomAiLink::getStatus, WecomAiLink.STATUS_CLICKED));
+        }
         return Result.ok(view);
     }
 
@@ -226,25 +253,192 @@ public class TrialInviteController {
         }
         Course course = invite.getCourseId() == null ? null : courseMapper.selectById(invite.getCourseId());
         String end = plusHour(start);
-        // 家长自助预约也要占老师的时段：落库前按老师走一次冲突校验（课次 / 已排补课 / 其它试听），
-        // 否则家长约上的时间会和老师已排的课撞车。公开接口没有登录上下文，这里按邀约所属机构临时
-        // 建立上下文供校验取数，校验完立即清理；邀约没指定老师时没有可校验的维度，直接跳过。
-        if (invite.getTeacherId() != null) {
-            try {
-                UserContext.set(new LoginUser(invite.getCreatedBy(), invite.getOrgId(), "家长自助预约", "INVITE"));
-                lessonConflictService.checkTrialConflict(null, invite.getTeacherId(), null, date, start, end, null);
-            } catch (BizException e) {
-                // 公开页面不回显其它孩子的姓名，冲突统一提示换个时间
-                throw new BizException("该时段老师已有其它安排，请换个时间预约或直接联系老师");
-            } finally {
-                UserContext.clear();
+
+        LocalDateTime now = LocalDateTime.now();
+        int usedLimit = invite.getUsedLimit() == null ? 0 : invite.getUsedLimit();
+        int usedCount = invite.getUsedCount() == null ? 0 : invite.getUsedCount();
+        boolean aiLink = AI_SOURCE.equalsIgnoreCase(invite.getSource());
+        String nickname = "";
+        if (aiLink && !blank(invite.getWecomExternalUserId())) {
+            com.qiming.ai.entity.WecomConversation conversation = conversationMapper.selectOne(
+                    new LambdaQueryWrapper<com.qiming.ai.entity.WecomConversation>()
+                            .eq(com.qiming.ai.entity.WecomConversation::getOrgId, invite.getOrgId())
+                            .eq(com.qiming.ai.entity.WecomConversation::getExternalUserId,
+                                    invite.getWecomExternalUserId())
+                            .last("limit 1"));
+            nickname = conversation == null || blank(conversation.getNickname())
+                    ? "微信家长" : conversation.getNickname();
+        }
+        String remark = request.remark() == null ? "" : request.remark().trim();
+
+        // 同链接改期：同一孩子用同一链接再约，只更新日期时间，不新建试听与线索，归属不变
+        if (aiLink) {
+            com.qiming.ai.entity.WecomAiLink link = aiLinkMapper.selectOne(
+                    new LambdaQueryWrapper<com.qiming.ai.entity.WecomAiLink>()
+                            .eq(com.qiming.ai.entity.WecomAiLink::getOrgId, invite.getOrgId())
+                            .eq(com.qiming.ai.entity.WecomAiLink::getToken, invite.getToken())
+                            .eq(com.qiming.ai.entity.WecomAiLink::getKind,
+                                    com.qiming.ai.entity.WecomAiLink.KIND_TRIAL)
+                            .orderByDesc(com.qiming.ai.entity.WecomAiLink::getId).last("limit 1"));
+            if (link != null && link.getTrialId() != null) {
+                Trial existing = trialMapper.selectById(link.getTrialId());
+                if (existing != null && "BOOKED".equals(existing.getStatus())
+                        && Objects.equals(existing.getChildName(), childName)) {
+                    // 改期也要避开老师冲突，排除当前这条试听本身
+                    checkTrialConflict(invite, existing.getId(), date, start, end);
+                    existing.setTrialDate(date);
+                    existing.setStartTime(start);
+                    existing.setEndTime(end);
+                    trialMapper.updateById(existing);
+                    if (existing.getLeadId() != null) {
+                        Lead lead = leadMapper.selectById(existing.getLeadId());
+                        if (lead != null) {
+                            lead.setNextFollowDate(date.isBefore(LocalDate.now()) ? LocalDate.now() : date);
+                            lead.setLastFollowAt(now);
+                            lead.setUpdatedAt(now);
+                            leadMapper.updateById(lead);
+                        }
+                    }
+                    Map<String, Object> changed = new LinkedHashMap<>();
+                    changed.put("id", existing.getId());
+                    changed.put("leadId", existing.getLeadId());
+                    changed.put("trialDate", existing.getTrialDate());
+                    changed.put("startTime", existing.getStartTime());
+                    changed.put("endTime", existing.getEndTime());
+                    changed.put("changed", true);
+                    return Result.ok(changed);
+                }
+            }
+        }
+
+        // 重复提交：同手机号 + 同日期 + 同时间 24 小时内已有 BOOKED，直接返回原记录，不重复计数
+        Trial duplicate = trialMapper.selectOne(new LambdaQueryWrapper<Trial>()
+                .eq(Trial::getOrgId, invite.getOrgId())
+                .eq(Trial::getPhone, phone)
+                .eq(Trial::getTrialDate, date)
+                .eq(Trial::getStartTime, start)
+                .eq(Trial::getStatus, "BOOKED")
+                .ge(Trial::getCreatedAt, now.minusHours(24))
+                .orderByDesc(Trial::getId).last("limit 1"));
+        if (duplicate != null) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("id", duplicate.getId());
+            result.put("leadId", duplicate.getLeadId());
+            result.put("trialDate", duplicate.getTrialDate());
+            result.put("startTime", duplicate.getStartTime());
+            result.put("endTime", duplicate.getEndTime());
+            result.put("duplicate", true);
+            return Result.ok(result);
+        }
+
+        // 改期与重复提交优先返回；确实要新建预约时才校验使用上限，避免家长改期被误拦
+        if (usedLimit > 0 && usedCount >= usedLimit) {
+            throw new BizException("该预约链接已达使用上限，请联系老师重新获取");
+        }
+        // 新建预约前校验老师冲突：公开接口没有登录上下文，按邀约所属机构临时建上下文，校验完立即清理
+        checkTrialConflict(invite, null, date, start, end);
+
+        // 线索：AI 链接优先按 external_user_id 命中（以会话线索为准），再按手机号兜底
+        Lead lead = null;
+        if (aiLink && !blank(invite.getWecomExternalUserId())) {
+            lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                    .eq(Lead::getOrgId, invite.getOrgId())
+                    .eq(Lead::getExternalUserId, invite.getWecomExternalUserId())
+                    .eq(Lead::getDeleted, 0)
+                    .orderByDesc(Lead::getId).last("limit 1"));
+        }
+        if (lead == null) {
+            lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                    .eq(Lead::getOrgId, invite.getOrgId())
+                    .eq(Lead::getPhone, phone)
+                    .eq(Lead::getDeleted, 0)
+                    .orderByDesc(Lead::getId).last("limit 1"));
+        }
+        if (lead == null) {
+            lead = new Lead();
+            lead.setOrgId(invite.getOrgId());
+            lead.setCampusId(invite.getCampusId());
+            lead.setChildName(childName);
+            lead.setParentName("家长");
+            lead.setPhone(phone);
+            lead.setSource(aiLink ? "企微AI试听" : "试听邀约");
+            lead.setStage("TRIAL");
+            lead.setIntentLevel("B");
+            lead.setIntentScore(aiLink ? 70 : 60);
+            Long owner = aiLink && invite.getOwnerId() != null ? invite.getOwnerId() : invite.getCreatedBy();
+            lead.setOwnerId(owner);
+            if (aiLink) {
+                // 必须写 external_user_id，否则会话与线索断链
+                lead.setExternalUserId(invite.getWecomExternalUserId());
+            }
+            lead.setNextFollowDate(date.isBefore(LocalDate.now()) ? LocalDate.now() : date);
+            if (!blank(invite.getChannelCode())) {
+                lead.setChannelCode(invite.getChannelCode());
+            }
+            if (aiLink) {
+                lead.setRemark("AI 接待识别试听意向并发送报名链接；家长自助预约 " + date + " " + start
+                        + "；会话 " + nickname);
+            } else {
+                lead.setRemark("通过试听邀约链接预约 " + date + " " + start
+                        + (blank(invite.getChannelCode()) ? "" : "；渠道：" + invite.getChannelCode())
+                        + (remark.isEmpty() ? "" : "；留言：" + remark));
+            }
+            lead.setDeleted(0);
+            lead.setCreatedAt(now);
+            lead.setUpdatedAt(now);
+            leadMapper.insert(lead);
+            readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                    aiLink ? "AI_TRIAL_BOOKED" : "TRIAL_INVITE", now);
+        } else {
+            boolean ownerChanged = false;
+            if (lead.getOwnerId() == null) {
+                Long owner = aiLink && invite.getOwnerId() != null ? invite.getOwnerId() : invite.getCreatedBy();
+                if (owner != null) {
+                    // 不抢单：只在原本没有负责人时补，已归属线索保持不变
+                    lead.setOwnerId(owner);
+                    ownerChanged = true;
+                }
+            }
+            if (lead.getCampusId() == null) {
+                lead.setCampusId(invite.getCampusId());
+            }
+            if (aiLink && blank(lead.getExternalUserId())) {
+                lead.setExternalUserId(invite.getWecomExternalUserId());
+            }
+            if (blank(lead.getChannelCode()) && !blank(invite.getChannelCode())) {
+                lead.setChannelCode(invite.getChannelCode());
+            }
+            String extra = aiLink
+                    ? "AI 链接自助预约 " + date + " " + start + "；会话 " + nickname
+                    : "再次通过邀约链接预约 " + date + " " + start
+                    + (blank(invite.getChannelCode()) ? "" : "（渠道 " + invite.getChannelCode() + "）");
+            lead.setRemark((lead.getRemark() == null || lead.getRemark().isBlank())
+                    ? extra : lead.getRemark() + "；" + extra);
+            if ("NEW".equals(lead.getStage())) {
+                lead.setStage("TRIAL");
+            }
+            if (aiLink) {
+                // AI 对话有明确意向证据，意向分按 70 记录；只升不降
+                lead.setIntentLevel("B");
+                if (lead.getIntentScore() == null || lead.getIntentScore() < 70) {
+                    lead.setIntentScore(70);
+                }
+            }
+            lead.setNextFollowDate(date.isBefore(LocalDate.now()) ? LocalDate.now() : date);
+            lead.setLastFollowAt(now);
+            lead.setUpdatedAt(now);
+            leadMapper.updateById(lead);
+            if (ownerChanged) {
+                readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                        aiLink ? "AI_TRIAL_BOOKED" : "TRIAL_INVITE", now);
             }
         }
 
         Trial trial = new Trial();
         trial.setOrgId(invite.getOrgId());
         trial.setCampusId(invite.getCampusId());
-        trial.setCreatedBy(invite.getCreatedBy());
+        trial.setCreatedBy(aiLink && invite.getOwnerId() != null ? invite.getOwnerId() : invite.getCreatedBy());
+        trial.setLeadId(lead.getId());
         trial.setChildName(childName);
         trial.setPhone(phone);
         trial.setCourseId(invite.getCourseId());
@@ -254,76 +448,45 @@ public class TrialInviteController {
         trial.setStartTime(start);
         trial.setEndTime(end);
         trial.setStatus("BOOKED");
-        String remark = request.remark() == null ? "" : request.remark().trim();
-        trial.setFeedback(remark.isEmpty() ? "邀约链接自助预约" : "邀约链接预约：" + remark);
-        trial.setCreatedAt(LocalDateTime.now());
+        if (aiLink) {
+            String summary = nickname;
+            trial.setFeedback("AI 企微自助预约：" + (summary.length() > 40 ? summary.substring(0, 40) : summary)
+                    + (remark.isEmpty() ? "" : "；留言：" + remark));
+            trial.setSource(AI_SOURCE);
+            trial.setWecomExternalUserId(invite.getWecomExternalUserId());
+        } else {
+            trial.setFeedback(remark.isEmpty() ? "邀约链接自助预约" : "邀约链接预约：" + remark);
+        }
+        trial.setCreatedAt(now);
         trialMapper.insert(trial);
 
-        invite.setUsedCount((invite.getUsedCount() == null ? 0 : invite.getUsedCount()) + 1);
+        invite.setUsedCount(usedCount + 1);
         inviteMapper.updateById(invite);
 
-        // 邀约预约自动接线索：顾问能在线索池看到，渠道/来源也能统计
-        Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
-                .eq(Lead::getOrgId, invite.getOrgId())
-                .eq(Lead::getPhone, phone)
-                .eq(Lead::getDeleted, 0)
-                .last("limit 1"));
-        if (lead == null) {
-            lead = new Lead();
-            lead.setOrgId(invite.getOrgId());
-            lead.setCampusId(invite.getCampusId());
-            lead.setChildName(childName);
-            lead.setParentName("家长");
-            lead.setPhone(phone);
-            lead.setSource("试听邀约");
-            lead.setStage("TRIAL");
-            lead.setIntentLevel("B");
-            lead.setIntentScore(60);
-            lead.setOwnerId(invite.getCreatedBy());
-            // 家长自助约上试听：当天跟进任务对齐到试听日，顾问上线就能在待办里看到
-            lead.setNextFollowDate(date.isBefore(LocalDate.now()) ? LocalDate.now() : date);
-            if (!blank(invite.getChannelCode())) {
-                lead.setChannelCode(invite.getChannelCode());
+        if (aiLink) {
+            // 回填链接台账，家长打开/预约可统计；同时把会话阶段推进到「已约试听」
+            aiLinkMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<
+                    com.qiming.ai.entity.WecomAiLink>()
+                    .eq(com.qiming.ai.entity.WecomAiLink::getOrgId, invite.getOrgId())
+                    .eq(com.qiming.ai.entity.WecomAiLink::getToken, invite.getToken())
+                    .eq(com.qiming.ai.entity.WecomAiLink::getKind, com.qiming.ai.entity.WecomAiLink.KIND_TRIAL)
+                    .set(com.qiming.ai.entity.WecomAiLink::getBookedAt, now)
+                    .set(com.qiming.ai.entity.WecomAiLink::getTrialId, trial.getId())
+                    .set(com.qiming.ai.entity.WecomAiLink::getStatus,
+                            com.qiming.ai.entity.WecomAiLink.STATUS_BOOKED)
+                    .set(com.qiming.ai.entity.WecomAiLink::getLeadId, lead.getId()));
+            if (!blank(invite.getWecomExternalUserId())) {
+                conversationMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<
+                        com.qiming.ai.entity.WecomConversation>()
+                        .eq(com.qiming.ai.entity.WecomConversation::getOrgId, invite.getOrgId())
+                        .eq(com.qiming.ai.entity.WecomConversation::getExternalUserId,
+                                invite.getWecomExternalUserId())
+                        .set(com.qiming.ai.entity.WecomConversation::getAiStage, "已约试听"));
             }
-            lead.setRemark("通过试听邀约链接预约 " + date + " " + start
-                    + (blank(invite.getChannelCode()) ? "" : "；渠道：" + invite.getChannelCode())
-                    + (remark.isEmpty() ? "" : "；留言：" + remark));
-            lead.setDeleted(0);
-            lead.setCreatedAt(LocalDateTime.now());
-            lead.setUpdatedAt(LocalDateTime.now());
-            leadMapper.insert(lead);
-            // 邀约链接首次挂负责人：客户已有企微会话时补交接基线
-            readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
-                    "TRIAL_INVITE", LocalDateTime.now());
-        } else {
-            boolean ownerChanged = false;
-            if (lead.getOwnerId() == null && invite.getCreatedBy() != null) {
-                lead.setOwnerId(invite.getCreatedBy());
-                ownerChanged = true;
-            }
-            if (lead.getCampusId() == null) {
-                lead.setCampusId(invite.getCampusId());
-            }
-            if (blank(lead.getChannelCode()) && !blank(invite.getChannelCode())) {
-                lead.setChannelCode(invite.getChannelCode());
-            }
-            String extra = "再次通过邀约链接预约 " + date + " " + start
-                    + (blank(invite.getChannelCode()) ? "" : "（渠道 " + invite.getChannelCode() + "）");
-            lead.setRemark((lead.getRemark() == null || lead.getRemark().isBlank())
-                    ? extra : lead.getRemark() + "；" + extra);
-            if ("NEW".equals(lead.getStage())) {
-                lead.setStage("TRIAL");
-            }
-            // 改到更晚的试听时段时，跟进任务跟着顺延，不再挂着旧日期的逾期
-            lead.setNextFollowDate(date.isBefore(LocalDate.now()) ? LocalDate.now() : date);
-            lead.setLastFollowAt(LocalDateTime.now());
-            lead.setUpdatedAt(LocalDateTime.now());
-            leadMapper.updateById(lead);
-            // 老线索原本没负责人、这次归到邀约顾问名下：补交接基线
-            if (ownerChanged) {
-                readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
-                        "TRIAL_INVITE", LocalDateTime.now());
-            }
+            todoService.createIfAbsent(invite.getOrgId(), invite.getCampusId(), "AI_TRIAL_BOOKED",
+                    "家长已自助预约试听",
+                    "家长 " + childName + " 预约 " + date + " " + start + "，请电话确认",
+                    "TRIAL", trial.getId(), lead.getOwnerId(), now.plusHours(2));
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -346,6 +509,28 @@ public class TrialInviteController {
             throw new BizException(403, "该链接不属于你负责的校区");
         }
         return invite;
+    }
+
+    /**
+     * 家长自助预约的老师时段校验：课次 / 已排补课 / 其它试听。
+     * 公开接口没有登录上下文，按邀约所属机构临时建立上下文，校验完立即清理；
+     * excludeTrialId 用于同链接改期，排除当前这条试听自身。
+     */
+    private void checkTrialConflict(TrialInvite invite, Long excludeTrialId, LocalDate date,
+                                    String start, String end) {
+        if (invite.getTeacherId() == null) {
+            return;
+        }
+        try {
+            UserContext.set(new LoginUser(invite.getCreatedBy(), invite.getOrgId(), "家长自助预约", "INVITE"));
+            lessonConflictService.checkTrialConflict(excludeTrialId, invite.getTeacherId(), null,
+                    date, start, end, null);
+        } catch (BizException e) {
+            // 公开页面不回显其它孩子的姓名，冲突统一提示换个时间
+            throw new BizException("该时段老师已有其它安排，请换个时间预约或直接联系老师");
+        } finally {
+            UserContext.clear();
+        }
     }
 
     private String plusHour(String start) {

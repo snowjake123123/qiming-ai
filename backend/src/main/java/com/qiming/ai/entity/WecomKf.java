@@ -35,6 +35,10 @@ public class WecomKf {
      * 扩展接待策略 JSON：语气、欢迎语、字数、分段、服务时间、转人工关键词、禁答范围等
      */
     private String aiConfigJson;
+    /**
+     * 客服绑定校区：AI 识别试听意向时优先用该校区承接，为空时回落到机构默认校区
+     */
+    private Long campusId;
     private String syncCursor;
     private LocalDateTime lastSyncAt;
 }

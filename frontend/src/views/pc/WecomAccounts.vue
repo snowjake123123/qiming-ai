@@ -291,7 +291,7 @@
         <div class="ai-section">
           <div class="ai-title">扩展知识源（可选）</div>
           <div class="small muted" style="margin-bottom: 8px">
-            两个开关独立生效、默认关闭；开启后只取本机构已启用/有效的数据，保存后生效。
+            三个开关独立生效、默认关闭；开启后只取本机构已启用/有效的数据，保存后生效。
           </div>
           <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.includeScripts }"
                   role="switch" :aria-checked="aiForm.aiConfig.includeScripts"
@@ -315,6 +315,125 @@
             </span>
             <span class="switch" :class="{ on: aiForm.aiConfig.includePromotions }" aria-hidden="true"><i></i></span>
           </button>
+          <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.includeShop }"
+                  role="switch" :aria-checked="aiForm.aiConfig.includeShop"
+                  :disabled="!(sources.SHOP?.count > 0)"
+                  @click="aiForm.aiConfig.includeShop = !aiForm.aiConfig.includeShop">
+            <span class="switch-text">
+              <b class="small">报名商城</b>
+              <em class="small muted">
+                已上架课程、适龄、课时、价格与可报班级（来自『报名商城』）；价格受「允许引用价格口径」控制。{{ sourceCountText('SHOP') }}
+              </em>
+            </span>
+            <span class="switch" :class="{ on: aiForm.aiConfig.includeShop }" aria-hidden="true"><i></i></span>
+          </button>
+          <div v-if="aiForm.aiConfig.includeShop" class="field" style="margin-top: 8px">
+            <label>商城知识最多引用课程数</label>
+            <input v-model.number="aiForm.aiConfig.shopTopCourses" type="number" min="1" max="12" class="input" />
+          </div>
+          <div v-if="!(sources.SHOP?.count > 0)" class="small muted" style="margin-top: 6px">
+            当前没有可报课程，先到『报名商城』上架课程后再开启。
+          </div>
+        </div>
+
+        <div class="ai-section">
+          <div class="ai-title">自助报名链接</div>
+          <div class="small muted" style="margin-bottom: 8px">
+            开启后，AI 识别到家长有试听意向时，会在文字回复后自动发一条报名链接；同一家长 24 小时内只发 1 次。
+          </div>
+          <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.aiLinkEnabled }"
+                  role="switch" :aria-checked="aiForm.aiConfig.aiLinkEnabled"
+                  :disabled="!aiForm.aiConfig.includeShop && !aiForm.aiScope.includes('TRIAL')"
+                  @click="aiForm.aiConfig.aiLinkEnabled = !aiForm.aiConfig.aiLinkEnabled">
+            <span class="switch-text">
+              <b class="small">意向识别后自动发送报名链接</b>
+              <em class="small muted">链接由系统生成，绑定当前校区与归属顾问；家长提交后自动进入「试听转化」与「线索」。</em>
+            </span>
+            <span class="switch" :class="{ on: aiForm.aiConfig.aiLinkEnabled }" aria-hidden="true"><i></i></span>
+          </button>
+          <template v-if="aiForm.aiConfig.aiLinkEnabled">
+            <div class="field-row">
+              <div class="field">
+                <label>链接类型</label>
+                <select v-model="aiForm.aiConfig.aiLinkType" class="input">
+                  <option value="TRIAL">试听预约</option>
+                  <option value="SHOP">报名商城</option>
+                  <option value="BOTH">两者</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>有效期（天）</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkExpireDays" type="number" min="1" max="30" class="input" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>使用次数上限</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkMaxUses" type="number" min="1" max="5" class="input" />
+              </div>
+              <div class="field">
+                <label>同会话冷却（小时）</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkCooldownHours" type="number" min="1" max="168" class="input" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>7 天上限</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkMaxPer7Days" type="number" min="1" max="5" class="input" />
+              </div>
+              <div class="field">
+                <label>30 天上限</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkMaxPer30Days" type="number" min="1" max="10" class="input" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>机构日上限（条）</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkOrgDailyLimit" type="number" min="1" max="200" class="input" />
+              </div>
+              <div class="field">
+                <label>意向阈值（分）</label>
+                <input v-model.number="aiForm.aiConfig.aiLinkIntentScore" type="number" min="50" max="95" class="input" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label>承接校区策略</label>
+                <select v-model="aiForm.aiConfig.aiLinkOwnerStrategy" class="input">
+                  <option value="LEAD_FIRST">线索负责人优先</option>
+                  <option value="PHONE_FIRST">同手机号线索优先</option>
+                  <option value="KF_DEFAULT">客服默认顾问优先</option>
+                  <option value="CAMPUS_PRINCIPAL">校区负责人兜底</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>默认归属顾问 ID</label>
+                <input v-model="aiForm.aiConfig.aiLinkDefaultOwnerId" class="input"
+                       placeholder="留空则由校区负责人兜底" />
+              </div>
+            </div>
+            <div class="field">
+              <label>发送链接前的引导文案</label>
+              <input v-model="aiForm.aiConfig.aiLinkPrefix" class="input" maxlength="60"
+                     placeholder="我把试听预约链接发您，选个方便的时间就行～" />
+            </div>
+            <div class="field-row">
+              <button type="button" class="mini-toggle" :class="{ on: aiForm.aiConfig.aiLinkTodo }"
+                      @click="aiForm.aiConfig.aiLinkTodo = !aiForm.aiConfig.aiLinkTodo">
+                发送后建 2 小时待办
+              </button>
+              <button type="button" class="mini-toggle" :class="{ on: aiForm.aiConfig.aiLinkAfterSendHandoff }"
+                      @click="aiForm.aiConfig.aiLinkAfterSendHandoff = !aiForm.aiConfig.aiLinkAfterSendHandoff">
+                发送后追加转人工待办
+              </button>
+            </div>
+            <div class="small muted">
+              链接由系统生成，绑定当前校区与归属顾问；不会引用学员名单、成绩与联系方式。
+            </div>
+          </template>
+          <div class="small muted" style="margin-top: 6px">
+            P2 知识源（转介绍奖励、积分礼品、续费政策、口碑）暂未接入，后续按需开放。
+          </div>
         </div>
 
         <div class="ai-section">
@@ -374,8 +493,10 @@
             </div>
             <div v-for="(m, i) in previewMessages" :key="i" class="chat-line" :class="m.role">
               <div v-if="m.role === 'ai'" class="chat-avatar sm ai">启</div>
+              <div v-if="m.role === 'link'" class="chat-avatar sm ai">链</div>
               <div class="chat-col">
-                <div class="chat-bubble" :class="m.role">{{ m.text }}</div>
+                <div class="chat-bubble" :class="m.role === 'link' ? 'ai' : m.role"
+                     :style="m.role === 'link' ? 'opacity:.75;border-style:dashed' : ''">{{ m.text }}</div>
                 <div v-if="m.role === 'ai' && m.sources?.length" class="chat-src">
                   <button class="src-toggle" @click="m.open = !m.open">
                     参考 {{ m.sources.length }} 类资料 · {{ m.chars }} 字 · {{ m.ms }}ms {{ m.open ? '▴' : '▾' }}
@@ -499,8 +620,13 @@ const scopeItems = [
   { key: 'GIFT', label: '礼品与体验课', desc: '可送礼品、体验课' },
   { key: 'FAQ', label: '知识库问答', desc: '机构标准问答' },
   { key: 'STUDENT', label: '学员档案', desc: '已绑定学员的课时与班级' },
-  { key: 'MEMORY', label: '对话记忆', desc: 'AI 沉淀的阶段与要点' }
+  { key: 'MEMORY', label: '对话记忆', desc: 'AI 沉淀的阶段与要点' },
+  { key: 'TEACHER', label: '师资介绍', desc: '在职教师姓名、职称与师资说明' },
+  { key: 'POLICY', label: '报名与退费政策', desc: '报名须知、退费、请假补课与转班规则' },
+  { key: 'OUTLINE', label: '教材与大纲', desc: '课程教材名称与单元摘要' }
 ]
+// 默认勾选的基础知识源：新增的 P1 源（师资/政策/教材）默认关闭，避免升级即扩大回答范围
+const defaultScopeKeys = ['ORG', 'COURSE', 'CLASS', 'TRIAL', 'GIFT', 'FAQ', 'STUDENT', 'MEMORY']
 const tones = [
   { value: 'WARM', label: '亲切老师', desc: '口语化、有温度' },
   { value: 'PROFESSIONAL', label: '专业顾问', desc: '简洁、有依据' },
@@ -546,11 +672,27 @@ const defaultAiConfig = () => ({
   trialInfo: '',
   includeScripts: false,
   includePromotions: false,
+  includeShop: false,
+  shopTopCourses: 6,
+  aiLinkEnabled: false,
+  aiLinkType: 'TRIAL',
+  aiLinkExpireDays: 7,
+  aiLinkMaxUses: 3,
+  aiLinkCooldownHours: 24,
+  aiLinkMaxPer7Days: 2,
+  aiLinkMaxPer30Days: 3,
+  aiLinkOrgDailyLimit: 50,
+  aiLinkIntentScore: 70,
+  aiLinkOwnerStrategy: 'LEAD_FIRST',
+  aiLinkDefaultOwnerId: '',
+  aiLinkTodo: true,
+  aiLinkPrefix: '我把试听预约链接发您，选个方便的时间就行～',
+  aiLinkAfterSendHandoff: false,
   quickQuestions: [...defaultQuickQuestions]
 })
 const aiForm = reactive({
   aiEnabled: true,
-  aiScope: scopeItems.map((item) => item.key),
+  aiScope: [...defaultScopeKeys],
   aiPrompt: '',
   aiMax: '',
   aiConfig: defaultAiConfig()
@@ -571,7 +713,7 @@ const kfAi = (kf) => {
     aiEnabled: conf.aiEnabled !== 0,
     aiPrompt: conf.aiPrompt || '',
     aiMax: conf.aiMax == null ? '' : conf.aiMax,
-    aiScope: conf.aiScope || scopeItems.map((item) => item.key).join(','),
+    aiScope: conf.aiScope || defaultScopeKeys.join(','),
     aiConfig: conf.aiConfig || {}
   }
 }
@@ -685,6 +827,11 @@ const sendPreview = async () => {
         await sleep(520)
         previewTyping.value = false
       }
+    }
+    // 触发链接时展示不可点击的预览条：试聊不真实发送，也不写发送台账
+    if (result.linkPreview) {
+      previewMessages.value.push({ role: 'link', text: result.linkPreview })
+      await scrollChat()
     }
   } catch (e) {
     notify(e.message)

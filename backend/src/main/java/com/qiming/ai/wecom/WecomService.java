@@ -14,11 +14,15 @@ import com.qiming.ai.entity.Course;
 import com.qiming.ai.entity.EduClass;
 import com.qiming.ai.entity.Lead;
 import com.qiming.ai.entity.LeadIntentLog;
+import com.qiming.ai.entity.Material;
 import com.qiming.ai.entity.MktChannel;
 import com.qiming.ai.entity.MktChannelScan;
 import com.qiming.ai.entity.MktGift;
 import com.qiming.ai.entity.Org;
 import com.qiming.ai.entity.Student;
+import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.entity.TrialInvite;
+import com.qiming.ai.entity.WecomAiLink;
 import com.qiming.ai.entity.WecomConfig;
 import com.qiming.ai.entity.WecomConversation;
 import com.qiming.ai.entity.WecomKf;
@@ -28,14 +32,20 @@ import com.qiming.ai.mapper.CourseMapper;
 import com.qiming.ai.mapper.EduClassMapper;
 import com.qiming.ai.mapper.LeadIntentLogMapper;
 import com.qiming.ai.mapper.LeadMapper;
+import com.qiming.ai.mapper.MaterialMapper;
 import com.qiming.ai.mapper.MktChannelMapper;
 import com.qiming.ai.mapper.MktChannelScanMapper;
 import com.qiming.ai.mapper.MktGiftMapper;
 import com.qiming.ai.mapper.OrgMapper;
+import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.mapper.WecomAiLinkMapper;
 import com.qiming.ai.mapper.WecomConfigMapper;
 import com.qiming.ai.mapper.WecomConversationMapper;
 import com.qiming.ai.mapper.WecomKfMapper;
 import com.qiming.ai.mapper.WecomMessageMapper;
+import com.qiming.ai.service.SettingService;
+import com.qiming.ai.service.ShopService;
+import com.qiming.ai.service.TrialInviteService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -100,6 +110,12 @@ public class WecomService {
     private final com.qiming.ai.service.PromotionService promotionService;
     private final ScopeService scopeService;
     private final WecomReadService readService;
+    private final ShopService shopService;
+    private final TrialInviteService trialInviteService;
+    private final WecomAiLinkMapper aiLinkMapper;
+    private final SysUserMapper userMapper;
+    private final MaterialMapper materialMapper;
+    private final SettingService settingService;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
@@ -117,6 +133,8 @@ public class WecomService {
     private String defaultAesKey;
     @Value("${qiming.upload-dir:./uploads}")
     private String uploadDir;
+    @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
+    private String publicBaseUrl;
 
     private record CachedToken(String token, long expireAt) {
     }
@@ -247,7 +265,11 @@ public class WecomService {
         }
         if (body.get("aiConfig") != null) {
             try {
-                kf.setAiConfigJson(objectMapper.writeValueAsString(body.get("aiConfig")));
+                Object rawConfig = body.get("aiConfig");
+                Map<String, Object> config = rawConfig instanceof Map<?, ?> map
+                        ? new LinkedHashMap<>((Map<String, Object>) map) : new LinkedHashMap<>();
+                // 新老字段统一夹紧：越界数值回落默认，非法类型回落到 TRIAL，不报 500
+                kf.setAiConfigJson(objectMapper.writeValueAsString(normalizeAiConfig(config)));
             } catch (Exception e) {
                 throw new BizException("AI 接待策略保存失败");
             }
@@ -1037,13 +1059,14 @@ public class WecomService {
         }
 
         KnowledgeBuild knowledge = replyKnowledge(config, kf, orgId, externalUserId, policy);
-        List<String> replies;
+        com.qiming.ai.ai.AiService.WecomReply generated;
         try {
-            replies = aiService.wecomReplyMessages(name, lines, knowledge.text(), policy);
+            generated = aiService.wecomReplyMessages(name, lines, knowledge.text(), policy);
         } catch (Exception e) {
             log.warn("ai auto reply generation failed: {}", e.getMessage());
             return false;
         }
+        List<String> replies = generated == null ? null : generated.messages();
         if (replies == null || replies.isEmpty()) {
             return false;
         }
@@ -1056,8 +1079,26 @@ public class WecomService {
                 }
             }
             maybeRefreshMemory(conversation, orgId, externalUserId, openKfId);
+            // 意向命中后发报名链接：任何异常只回滚链接步骤，文字回复已经发出不受影响
+            try {
+                maybeSendLink(config, token, orgId, openKfId, externalUserId, conversation, kf,
+                        policy, lastParent, generated, parentTurns(lines));
+            } catch (Exception e) {
+                log.warn("wecom ai link failed org={} external={}: {}", orgId, externalUserId, e.getMessage());
+            }
         }
         return sent;
+    }
+
+    /** 家长已发消息轮数：弱意向词需要至少 2 轮才发链接 */
+    private int parentTurns(List<String> lines) {
+        int count = 0;
+        for (String line : lines) {
+            if (line != null && line.startsWith("家长：")) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private boolean deliverAutoReply(WecomConfig config, String token, Long orgId, String openKfId,
@@ -1108,6 +1149,322 @@ public class WecomService {
     }
 
     /**
+     * 意向命中后发送试听报名链接：9 道硬门槛、频控、校区与归属解析、链接消息落库。
+     * 任何异常都不影响已经发出的文字回复，失败时记 FAILED 台账。
+     */
+    private void maybeSendLink(WecomConfig config, String token, Long orgId, String openKfId,
+                               String externalUserId, WecomConversation conversation, WecomKf kf,
+                               Map<String, Object> policy, String lastParent,
+                               com.qiming.ai.ai.AiService.WecomReply generated, int parentTurns) {
+        // G1 链接开关
+        if (!flag(policy.get("aiLinkEnabled"))) {
+            return;
+        }
+        // 抑制词一票否决
+        if (AiLinkIntent.suppressed(lastParent)) {
+            return;
+        }
+        int threshold = clampInt(policy.get("aiLinkIntentScore"), 70, 50, 95);
+        boolean modelIntent = generated != null && "TRIAL".equalsIgnoreCase(generated.intent())
+                && generated.intentScore() >= threshold;
+        boolean keywordIntent = AiLinkIntent.byKeywords(lastParent, parentTurns);
+        if (!modelIntent && !keywordIntent) {
+            return;
+        }
+        Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, orgId)
+                .eq(Lead::getExternalUserId, externalUserId)
+                .eq(Lead::getDeleted, 0)
+                .orderByDesc(Lead::getId)
+                .last("limit 1"));
+        // G6 家长已报名 / 流失，或手机号已有在读学员：不发试听链接
+        if (lead != null && ("SIGNED".equals(lead.getStage()) || "LOST".equals(lead.getStage()))) {
+            return;
+        }
+        if (lead != null && notBlank(lead.getPhone())) {
+            long active = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
+                    .eq(Student::getOrgId, orgId)
+                    .eq(Student::getParentPhone, lead.getPhone())
+                    .eq(Student::getStatus, "ACTIVE"));
+            if (active > 0) {
+                return;
+            }
+        }
+        // G7 频控与去重
+        if (linkFrequencyBlocked(orgId, externalUserId, lastParent, policy)) {
+            return;
+        }
+        // G8 有可发资源：公开目录里至少有一个未满班级
+        ShopService.AiTrialTarget target = shopService.aiTrialTarget(orgId);
+        if (target == null) {
+            log.info("wecom ai link skipped, no open class org={}", orgId);
+            return;
+        }
+        Long campusId = resolveLinkCampus(orgId, lead, kf);
+        if (campusId == null) {
+            log.info("wecom ai link skipped, no campus org={}", orgId);
+            return;
+        }
+        Long ownerId = resolveLinkOwner(lead, campusId, policy);
+        int expireDays = clampInt(policy.get("aiLinkExpireDays"), 7, 1, 30);
+        int maxUses = clampInt(policy.get("aiLinkMaxUses"), 3, 1, 5);
+        String prefix = safeText(policy.get("aiLinkPrefix"), "我把试听预约链接发您，选个方便的时间就行～");
+        boolean shopOnly = "SHOP".equalsIgnoreCase(safeText(policy.get("aiLinkType"), "TRIAL"));
+
+        WecomAiLink record = new WecomAiLink();
+        record.setOrgId(orgId);
+        record.setConversationId(conversation == null ? null : conversation.getId());
+        record.setExternalUserId(externalUserId);
+        record.setOpenKfId(openKfId);
+        record.setLeadId(lead == null ? null : lead.getId());
+        record.setKind(shopOnly ? WecomAiLink.KIND_SHOP : WecomAiLink.KIND_TRIAL);
+        record.setIntentScore(generated == null ? 0 : generated.intentScore());
+        record.setTriggerReason(modelIntent
+                ? "模型 intent=TRIAL score=" + generated.intentScore() : "关键词命中试听意向");
+        record.setCreatedAt(LocalDateTime.now());
+
+        try {
+            // 发送链接前的引导文案，走同一套风险词拦截
+            if (notBlank(prefix) && !qualityService.isBlocked(orgId, prefix)) {
+                deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation, List.of(prefix));
+            }
+            String url;
+            String title;
+            String desc;
+            String tokenValue = null;
+            if (shopOnly) {
+                // 商城链接：直接进公开课程目录，选课与报名由家长自助完成
+                url = shopLink(orgId, ownerId, campusId);
+                title = linkTitle(orgId, campusId);
+                desc = "查看课程与班次，在线提交报名";
+            } else {
+                TrialInvite invite = trialInviteService.createAiInvite(orgId, campusId, ownerId,
+                        target.courseId(), target.teacherId(), expireDays, maxUses, externalUserId);
+                tokenValue = invite.getToken();
+                url = trialUrl(tokenValue);
+                title = linkTitle(orgId, campusId);
+                desc = linkDescription(target);
+            }
+            if (!sendLinkMessage(config, token, orgId, openKfId, externalUserId, conversation, title, desc, url)) {
+                record.setStatus(WecomAiLink.STATUS_FAILED);
+                aiLinkMapper.insert(record);
+                return;
+            }
+            record.setStatus(WecomAiLink.STATUS_SENT);
+            record.setSentAt(LocalDateTime.now());
+            record.setToken(tokenValue);
+            record.setUrl(url);
+            record.setTitle(title);
+            aiLinkMapper.insert(record);
+            appendConversationStage(conversation == null ? null : conversation.getId(),
+                    shopOnly ? "待报名" : "待试听", "已发报名链接");
+            if (policy.get("aiLinkTodo") == null || flag(policy.get("aiLinkTodo"))) {
+                String nickname = conversation == null || !notBlank(conversation.getNickname())
+                        ? externalUserId : conversation.getNickname();
+                String todoTitle = shopOnly ? "AI 已发送报名链接，跟进家长是否报名"
+                        : "AI 已发送试听链接，跟进家长是否预约";
+                String todoContent = shopOnly ? "家长：" + nickname + "；链接可在线选课报名"
+                        : "家长：" + nickname + "；链接有效期 " + expireDays + " 天";
+                todoService.createIfAbsent(orgId, campusId, "AI_TRIAL_LINK", todoTitle, todoContent,
+                        "WECOM", conversation == null ? null : conversation.getId(), ownerId,
+                        LocalDateTime.now().plusHours(2));
+            }
+        } catch (Exception e) {
+            record.setStatus(WecomAiLink.STATUS_FAILED);
+            try {
+                aiLinkMapper.insert(record);
+            } catch (Exception ignored) {
+                // 台账写入失败不影响文字回复
+            }
+            throw e;
+        }
+    }
+
+    /** 商城链接：带来源与归属参数，服务端不信任这些参数，仅用于归因展示 */
+    private String shopLink(Long orgId, Long ownerId, Long campusId) {
+        String url = shopService.shopUrl(orgId);
+        StringBuilder sb = new StringBuilder(url);
+        sb.append(url.contains("?") ? "&" : "?").append("src=AI_KF");
+        if (ownerId != null) {
+            sb.append("&aid=").append(ownerId);
+        }
+        if (campusId != null) {
+            sb.append("&cid=").append(campusId);
+        }
+        return sb.toString();
+    }
+
+    /** 频控：同会话 24h/7d/30d 上限 + 机构日上限；家长明确索要时允许一次 60 分钟重发 */
+    private boolean linkFrequencyBlocked(Long orgId, String externalUserId, String lastParent,
+                                         Map<String, Object> policy) {
+        LocalDateTime now = LocalDateTime.now();
+        int cooldown = clampInt(policy.get("aiLinkCooldownHours"), 24, 1, 168);
+        long inCooldown = countSentLinks(orgId, externalUserId, now.minusHours(cooldown));
+        if (inCooldown > 0) {
+            if (!AiLinkIntent.resendRequested(lastParent)) {
+                return true;
+            }
+            return countSentLinks(orgId, externalUserId, now.minusMinutes(60)) > 0;
+        }
+        if (countSentLinks(orgId, externalUserId, now.minusDays(7))
+                >= clampInt(policy.get("aiLinkMaxPer7Days"), 2, 1, 5)) {
+            return true;
+        }
+        if (countSentLinks(orgId, externalUserId, now.minusDays(30))
+                >= clampInt(policy.get("aiLinkMaxPer30Days"), 3, 1, 10)) {
+            return true;
+        }
+        long orgToday = aiLinkMapper.selectCount(new LambdaQueryWrapper<WecomAiLink>()
+                .eq(WecomAiLink::getOrgId, orgId)
+                .in(WecomAiLink::getStatus, WecomAiLink.STATUS_SENT,
+                        WecomAiLink.STATUS_CLICKED, WecomAiLink.STATUS_BOOKED)
+                .ge(WecomAiLink::getSentAt, LocalDate.now().atStartOfDay()));
+        int dailyLimit = clampInt(policy.get("aiLinkOrgDailyLimit"), 50, 1, 200);
+        if (orgToday >= dailyLimit) {
+            log.warn("wecom ai link org daily cap reached org={} limit={}", orgId, dailyLimit);
+            return true;
+        }
+        return false;
+    }
+
+    private long countSentLinks(Long orgId, String externalUserId, LocalDateTime since) {
+        return aiLinkMapper.selectCount(new LambdaQueryWrapper<WecomAiLink>()
+                .eq(WecomAiLink::getOrgId, orgId)
+                .eq(WecomAiLink::getExternalUserId, externalUserId)
+                .in(WecomAiLink::getStatus, WecomAiLink.STATUS_SENT,
+                        WecomAiLink.STATUS_CLICKED, WecomAiLink.STATUS_BOOKED)
+                .ge(WecomAiLink::getSentAt, since));
+    }
+
+    /** 校区：线索校区 → 客服绑定校区 → 机构默认校区，仍为空则不发链接 */
+    private Long resolveLinkCampus(Long orgId, Lead lead, WecomKf kf) {
+        if (lead != null && lead.getCampusId() != null && lead.getCampusId() > 0) {
+            return lead.getCampusId();
+        }
+        if (kf != null && kf.getCampusId() != null && kf.getCampusId() > 0) {
+            return kf.getCampusId();
+        }
+        Long fallback = campusService.defaultCampusId(orgId);
+        return fallback == null || fallback <= 0 ? null : fallback;
+    }
+
+    /** 归属：已归属线索不抢单 → 客服默认顾问 → 校区负责人（为空进公海） */
+    private Long resolveLinkOwner(Lead lead, Long campusId, Map<String, Object> policy) {
+        if (lead != null && lead.getOwnerId() != null) {
+            return lead.getOwnerId();
+        }
+        String strategy = safeText(policy.get("aiLinkOwnerStrategy"), "LEAD_FIRST").toUpperCase();
+        Object rawDefault = policy.get("aiLinkDefaultOwnerId");
+        Long defaultOwner = rawDefault instanceof Number number ? number.longValue()
+                : longValue(rawDefault == null ? "" : String.valueOf(rawDefault));
+        if (!"CAMPUS_PRINCIPAL".equals(strategy) && defaultOwner != null) {
+            return defaultOwner;
+        }
+        Campus campus = campusId == null ? null : campusMapper.selectById(campusId);
+        if (campus != null && campus.getPrincipalId() != null) {
+            return campus.getPrincipalId();
+        }
+        return defaultOwner;
+    }
+
+    private String trialUrl(String token) {
+        String base = publicBaseUrl == null ? "" : publicBaseUrl.trim();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base + "/trial/" + token;
+    }
+
+    private String linkTitle(Long orgId, Long campusId) {
+        Org org = orgMapper.selectById(orgId);
+        Campus campus = campusId == null ? null : campusMapper.selectById(campusId);
+        String orgName = org == null || !notBlank(org.getName()) ? "课程" : org.getName();
+        String campusName = campus == null ? "" : safe(campus.getName());
+        return orgName + (campusName.isBlank() ? "" : " · " + campusName) + " 免费试听课预约";
+    }
+
+    private String linkDescription(ShopService.AiTrialTarget target) {
+        List<String> parts = new ArrayList<>();
+        if (target != null && notBlank(target.courseName())) {
+            parts.add(target.courseName());
+        }
+        if (target != null && notBlank(target.teacherName())) {
+            parts.add(target.teacherName());
+        }
+        parts.add("选个方便的时间，老师电话确认");
+        return String.join("｜", parts);
+    }
+
+    /** 发企微 link 消息并落 wecom_message（msg_type=link），返回是否发送成功 */
+    private boolean sendLinkMessage(WecomConfig config, String token, Long orgId, String openKfId,
+                                    String externalUserId, WecomConversation conversation,
+                                    String title, String desc, String url) {
+        if (qualityService.isBlocked(orgId, title + desc)) {
+            log.warn("wecom ai link blocked by risk word org={} external={}", orgId, externalUserId);
+            return false;
+        }
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("touser", externalUserId);
+        body.put("open_kfid", notBlank(openKfId) ? openKfId : config.getOpenKfId());
+        body.put("msgtype", "link");
+        ObjectNode link = body.putObject("link");
+        link.put("title", title);
+        link.put("desc", desc);
+        link.put("url", url);
+        link.put("pic_url", "");
+        JsonNode data = callPost(token, "/kf/send_msg", body);
+
+        WecomMessage message = new WecomMessage();
+        message.setOrgId(orgId);
+        message.setExternalUserId(externalUserId);
+        message.setOpenKfId(openKfId);
+        message.setDirection("OUT");
+        message.setMsgType("link");
+        message.setContent(url);
+        String msgId = data.path("msgid").asText("");
+        message.setMsgId(msgId.isBlank() ? "link-" + UUID.randomUUID() : msgId);
+        message.setAutoReply(1);
+        message.setSendTime(LocalDateTime.now());
+        message.setCreatedAt(LocalDateTime.now());
+        messageMapper.insert(message);
+        touchConversation(orgId, externalUserId, openKfId, url, message.getSendTime(), false);
+        try {
+            Thread.sleep(800);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return true;
+    }
+
+    /** 会话阶段与标签追加：去重追加，不覆盖 AI 记忆里的其它内容 */
+    private void appendConversationStage(Long conversationId, String stage, String tag) {
+        if (conversationId == null) {
+            return;
+        }
+        WecomConversation current = conversationMapper.selectById(conversationId);
+        if (current == null) {
+            return;
+        }
+        String newStage = stage;
+        if (notBlank(current.getAiStage()) && !current.getAiStage().contains(stage)) {
+            newStage = current.getAiStage() + "," + stage;
+        } else if (notBlank(current.getAiStage())) {
+            newStage = current.getAiStage();
+        }
+        Set<String> tags = new LinkedHashSet<>();
+        if (notBlank(current.getAiTags())) {
+            Collections.addAll(tags, current.getAiTags().split(","));
+        }
+        if (notBlank(tag)) {
+            tags.add(tag);
+        }
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversationId)
+                .set(WecomConversation::getAiStage, newStage)
+                .set(WecomConversation::getAiTags, String.join(",", tags)));
+    }
+
+    /**
      * 拼装 AI 自动回复可参考的数据：客服话术 + 勾选的知识源，同时记录每类资料命中情况
      */
     private KnowledgeBuild replyKnowledge(WecomConfig config, WecomKf kf, Long orgId,
@@ -1123,6 +1480,11 @@ public class WecomService {
         }
         StringBuilder sb = new StringBuilder();
         List<Map<String, Object>> sources = new ArrayList<>();
+        // 商城知识块：先算出来，COURSE 源按同名课程去重，避免同一门课出现两段不同口径
+        ShopService.AiShopKnowledge shopKnowledge = flag(policy.get("includeShop"))
+                ? shopService.aiKnowledge(orgId, flag(policy.get("quotePrice")),
+                clampInt(policy.get("shopTopCourses"), 6, 1, 12))
+                : null;
         if (notBlank(prompt)) {
             sb.append("机构补充要求：").append(prompt.trim()).append("\n");
         }
@@ -1167,7 +1529,11 @@ public class WecomService {
                     .eq(Course::getOrgId, orgId)
                     .eq(Course::getStatus, "ACTIVE")
                     .orderByAsc(Course::getId)
-                    .last("limit 12"));
+                    .last("limit 12")).stream()
+                    // 同名课程只保留商城块（带价格与班期），课程体系里不再重复
+                    .filter(course -> shopKnowledge == null
+                            || !shopKnowledge.courseNames().contains(course.getName()))
+                    .toList();
             if (!courses.isEmpty()) {
                 StringBuilder part = new StringBuilder("【课程体系】\n");
                 for (Course course : courses) {
@@ -1221,11 +1587,22 @@ public class WecomService {
                 appendSource(sb, sources, "CLASS", "班级与课表", part, classes.size());
             }
         }
+        // 报名商城知识源：紧接班级之后注入，价格口径由 quotePrice 控制
+        if (shopKnowledge != null && notBlank(shopKnowledge.text())) {
+            appendSource(sb, sources, "SHOP", "报名商城", new StringBuilder(shopKnowledge.text()),
+                    shopKnowledge.courseCount());
+        }
         if (scope.contains("TRIAL")) {
             String trial = safeText(policy.get("trialInfo"), "");
             StringBuilder part = new StringBuilder("【试听安排】\n");
             part.append(notBlank(trial) ? trial : "可先安排一次免费试听，试听后再根据孩子情况推荐班型；"
                     + "试听需要先确认孩子年龄和方便的时间，由顾问安排具体班级。").append("\n");
+            // P0 轻量试听时段：机构维护了可约时段就按真实时段回答，未维护时沿用上面的口径
+            String slots = settingService.get(orgId, "trial_slots");
+            if (notBlank(slots)) {
+                String text = slots.trim();
+                part.append("可约时段：").append(text.length() > 120 ? text.substring(0, 120) : text).append("\n");
+            }
             appendSource(sb, sources, "TRIAL", "试听政策", part, 1);
         }
         if (scope.contains("GIFT")) {
@@ -1269,6 +1646,84 @@ public class WecomService {
                         (int) promotionService.aiReplyCount(orgId));
             }
         }
+        // P1 知识源：师资 / 报名退费政策 / 教材大纲，按 aiScope 勾选启用，默认不在基础范围里
+        if (scope.contains("TEACHER")) {
+            List<SysUser> teachers = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                    .eq(SysUser::getOrgId, orgId)
+                    .eq(SysUser::getRole, "TEACHER")
+                    .eq(SysUser::getStatus, "ACTIVE")
+                    .orderByAsc(SysUser::getId)
+                    .last("limit 8"));
+            if (!teachers.isEmpty()) {
+                StringBuilder part = new StringBuilder("【师资介绍】\n");
+                for (SysUser teacher : teachers) {
+                    part.append("- ").append(teacher.getName());
+                    if (notBlank(teacher.getTitle())) {
+                        part.append("（").append(teacher.getTitle()).append("）");
+                    }
+                    part.append("\n");
+                }
+                // 机构可补充教龄/证书/授课风格，只输出文本，不涉及课酬与排班
+                String profiles = settingService.get(orgId, "teacher_profiles");
+                if (notBlank(profiles)) {
+                    String text = profiles.replaceAll("\\s+", " ").trim();
+                    part.append("师资说明：").append(text.length() > 200 ? text.substring(0, 200) : text).append("\n");
+                }
+                appendSource(sb, sources, "TEACHER", "师资介绍", part, teachers.size());
+            }
+        }
+        if (scope.contains("POLICY")) {
+            Map<String, String> labels = new LinkedHashMap<>();
+            labels.put("enroll_policy", "报名须知");
+            labels.put("refund_policy", "退费规则");
+            labels.put("leave_policy", "请假补课");
+            labels.put("transfer_policy", "转班规则");
+            StringBuilder part = new StringBuilder("【报名与退费政策】\n");
+            int items = 0;
+            for (Map.Entry<String, String> entry : labels.entrySet()) {
+                String value = settingService.get(orgId, entry.getKey());
+                if (notBlank(value)) {
+                    String text = value.replaceAll("\\s+", " ").trim();
+                    part.append("- ").append(entry.getValue()).append("：")
+                            .append(text.length() > 100 ? text.substring(0, 100) : text).append("\n");
+                    items++;
+                }
+            }
+            if (items > 0) {
+                appendSource(sb, sources, "POLICY", "报名与退费政策", part, items);
+            }
+        }
+        if (scope.contains("OUTLINE")) {
+            List<Material> materials = materialMapper.selectList(new LambdaQueryWrapper<Material>()
+                    .eq(Material::getOrgId, orgId)
+                    .eq(Material::getStatus, "READY")
+                    .orderByAsc(Material::getId)
+                    .last("limit 6"));
+            if (!materials.isEmpty()) {
+                Map<Long, String> courseNames = new LinkedHashMap<>();
+                List<Long> courseIds = materials.stream().map(Material::getCourseId)
+                        .filter(Objects::nonNull).distinct().toList();
+                if (!courseIds.isEmpty()) {
+                    courseMapper.selectBatchIds(courseIds).forEach(course ->
+                            courseNames.put(course.getId(), course.getName()));
+                }
+                StringBuilder part = new StringBuilder("【教材与课程大纲】\n");
+                for (Material material : materials) {
+                    part.append("- ");
+                    String courseName = courseNames.get(material.getCourseId());
+                    if (notBlank(courseName)) {
+                        part.append(courseName).append("：");
+                    }
+                    part.append(material.getName());
+                    String summary = materialSummary(material.getAnalysisJson());
+                    if (notBlank(summary)) {
+                        part.append("（").append(summary).append("）");
+                    }
+                    part.append("\n");
+                }
+                appendSource(sb, sources, "OUTLINE", "教材与大纲", part, materials.size());
+            }
+        }
         {
             Student student = notBlank(externalUserId) ? studentMapper.selectOne(
                     new LambdaQueryWrapper<Student>()
@@ -1276,11 +1731,9 @@ public class WecomService {
                             .eq(Student::getWecomExternalUserId, externalUserId)
                             .last("limit 1")) : null;
             if (student != null) {
+                // 隐私收紧：只给本会话绑定学员的班级与课时区间，不输出家长姓名、手机号与精确课时
                 StringBuilder part = new StringBuilder("【在读学员档案】\n");
                 part.append("- 学员：").append(student.getName());
-                if (notBlank(student.getParentName())) {
-                    part.append("；家长：").append(student.getParentName());
-                }
                 if (student.getClassId() != null) {
                     EduClass clazz = classMapper.selectById(student.getClassId());
                     if (clazz != null) {
@@ -1292,9 +1745,12 @@ public class WecomService {
                 }
                 int total = student.getTotalLessons() == null ? 0 : student.getTotalLessons();
                 int used = student.getUsedLessons() == null ? 0 : student.getUsedLessons();
-                part.append("；剩余课时：").append(Math.max(0, total - used)).append(" 节");
-                if (student.getEnrollEndDate() != null) {
-                    part.append("；课时有效期至：").append(student.getEnrollEndDate());
+                int remaining = Math.max(0, total - used);
+                if (remaining <= 0) {
+                    part.append("；课时已用完");
+                } else {
+                    // 课时改区间（5 节一档），避免截图外泄精确余额
+                    part.append("；剩余约 ").append(Math.max(5, remaining / 5 * 5)).append(" 课时");
                 }
                 part.append("\n");
                 appendSource(sb, sources, "STUDENT", "学员档案", part, 1);
@@ -1316,8 +1772,33 @@ public class WecomService {
         if (sb.isEmpty()) {
             return new KnowledgeBuild(null, sources);
         }
-        sb.append("以上是唯一可参考的资料，未提供的信息不要编造；涉及价格、退费、孩子具体情况时只做安抚并邀约到店或转人工。");
+        // 收尾改为条件式：开启价格口径时允许引用商城价格与优惠，否则一律不外发金额
+        if (flag(policy.get("quotePrice"))) {
+            sb.append("以上资料中的价格与优惠可直接引用，但不得承诺额外折扣；")
+                    .append("未提供的信息不要编造；涉及退费、投诉、孩子具体情况时先安抚，再转人工。");
+        } else {
+            sb.append("以上资料中的金额一律不外发，只说费用与课时、班型有关；")
+                    .append("未提供的信息不要编造；涉及退费、投诉、孩子具体情况时先安抚，再转人工。");
+        }
         return new KnowledgeBuild(sb.toString(), sources);
+    }
+
+    /** 教材大纲只取 AI 分析结果里的摘要，不把全文塞进提示词，避免版权与超长注入 */
+    private String materialSummary(String analysisJson) {
+        if (!notBlank(analysisJson)) {
+            return "";
+        }
+        try {
+            JsonNode root = objectMapper.readTree(analysisJson);
+            String summary = root.path("summary").asText("");
+            if (notBlank(summary)) {
+                String text = summary.replaceAll("\\s+", " ").trim();
+                return text.length() > 60 ? text.substring(0, 60) : text;
+            }
+        } catch (Exception e) {
+            log.debug("material analysis parse skipped: {}", e.getMessage());
+        }
+        return "";
     }
 
     private void appendSource(StringBuilder sb, List<Map<String, Object>> sources, String key,
@@ -1369,9 +1850,26 @@ public class WecomService {
         policy.put("blockedTopics", List.of("承诺提分", "保证效果", "透露其他学员信息"));
         policy.put("signature", "");
         policy.put("trialInfo", "");
-        // 扩展知识源：销售话术库 / 优惠方案，默认关闭，不改变既有回复行为
+        // 扩展知识源：销售话术库 / 优惠方案 / 报名商城，默认关闭，不改变既有回复行为
         policy.put("includeScripts", false);
         policy.put("includePromotions", false);
+        policy.put("includeShop", false);
+        policy.put("shopTopCourses", 6);
+        // 自助报名链接：默认关闭，开启后才在意向命中时发链接
+        policy.put("aiLinkEnabled", false);
+        policy.put("aiLinkType", "TRIAL");
+        policy.put("aiLinkExpireDays", 7);
+        policy.put("aiLinkMaxUses", 3);
+        policy.put("aiLinkCooldownHours", 24);
+        policy.put("aiLinkMaxPer7Days", 2);
+        policy.put("aiLinkMaxPer30Days", 3);
+        policy.put("aiLinkOrgDailyLimit", 50);
+        policy.put("aiLinkIntentScore", 70);
+        policy.put("aiLinkOwnerStrategy", "LEAD_FIRST");
+        policy.put("aiLinkDefaultOwnerId", null);
+        policy.put("aiLinkTodo", true);
+        policy.put("aiLinkPrefix", "我把试听预约链接发您，选个方便的时间就行～");
+        policy.put("aiLinkAfterSendHandoff", false);
         if (kf != null && notBlank(kf.getAiConfigJson())) {
             try {
                 Map<String, Object> saved = objectMapper.readValue(kf.getAiConfigJson(), Map.class);
@@ -1383,6 +1881,67 @@ public class WecomService {
             }
         }
         return policy;
+    }
+
+    /**
+     * 保存前的配置夹紧：数值越界按范围截断，枚举非法回落默认，开关统一成布尔。
+     * 只处理新增的商城与链接字段，其余字段原样保留。
+     */
+    private Map<String, Object> normalizeAiConfig(Map<String, Object> raw) {
+        Map<String, Object> config = new LinkedHashMap<>(raw == null ? Map.of() : raw);
+        config.put("includeShop", flag(config.get("includeShop")));
+        config.put("shopTopCourses", clampInt(config.get("shopTopCourses"), 6, 1, 12));
+        config.put("aiLinkEnabled", flag(config.get("aiLinkEnabled")));
+        config.put("aiLinkTodo", config.get("aiLinkTodo") == null || flag(config.get("aiLinkTodo")));
+        config.put("aiLinkAfterSendHandoff", flag(config.get("aiLinkAfterSendHandoff")));
+        config.put("aiLinkExpireDays", clampInt(config.get("aiLinkExpireDays"), 7, 1, 30));
+        config.put("aiLinkMaxUses", clampInt(config.get("aiLinkMaxUses"), 3, 1, 5));
+        config.put("aiLinkCooldownHours", clampInt(config.get("aiLinkCooldownHours"), 24, 1, 168));
+        int maxPer7 = clampInt(config.get("aiLinkMaxPer7Days"), 2, 1, 5);
+        int maxPer30 = clampInt(config.get("aiLinkMaxPer30Days"), 3, 1, 10);
+        if (maxPer7 > maxPer30) {
+            maxPer7 = maxPer30;
+        }
+        config.put("aiLinkMaxPer7Days", maxPer7);
+        config.put("aiLinkMaxPer30Days", maxPer30);
+        config.put("aiLinkOrgDailyLimit", clampInt(config.get("aiLinkOrgDailyLimit"), 50, 1, 200));
+        config.put("aiLinkIntentScore", clampInt(config.get("aiLinkIntentScore"), 70, 50, 95));
+        String type = safeText(config.get("aiLinkType"), "TRIAL").toUpperCase();
+        config.put("aiLinkType", List.of("TRIAL", "SHOP", "BOTH").contains(type) ? type : "TRIAL");
+        String strategy = safeText(config.get("aiLinkOwnerStrategy"), "LEAD_FIRST").toUpperCase();
+        config.put("aiLinkOwnerStrategy",
+                List.of("LEAD_FIRST", "PHONE_FIRST", "KF_DEFAULT", "CAMPUS_PRINCIPAL").contains(strategy)
+                        ? strategy : "LEAD_FIRST");
+        Object owner = config.get("aiLinkDefaultOwnerId");
+        String ownerText = owner == null ? "" : String.valueOf(owner).trim();
+        config.put("aiLinkDefaultOwnerId", ownerText.isEmpty() || "null".equalsIgnoreCase(ownerText)
+                ? null : longValue(ownerText));
+        String prefix = safeText(config.get("aiLinkPrefix"), "我把试听预约链接发您，选个方便的时间就行～");
+        config.put("aiLinkPrefix", prefix.length() > 60 ? prefix.substring(0, 60) : prefix);
+        return config;
+    }
+
+    private int clampInt(Object value, int fallback, int min, int max) {
+        int parsed = fallback;
+        if (value instanceof Number number) {
+            parsed = number.intValue();
+        } else if (value != null && notBlank(String.valueOf(value))) {
+            try {
+                parsed = Integer.parseInt(String.valueOf(value).trim());
+            } catch (Exception e) {
+                parsed = fallback;
+            }
+        }
+        return Math.max(min, Math.min(max, parsed));
+    }
+
+    private Long longValue(String value) {
+        try {
+            long parsed = Long.parseLong(value.trim());
+            return parsed > 0 ? parsed : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private List<String> stringList(Object value) {
@@ -1490,8 +2049,9 @@ public class WecomService {
 
         long start = System.currentTimeMillis();
         KnowledgeBuild knowledge = replyKnowledge(config, kf, orgId, externalUserId, policy);
-        List<String> replies = aiService.wecomReplyMessages(notBlank(externalUserId) ? externalUserId : "家长",
-                lines, knowledge.text(), policy);
+        com.qiming.ai.ai.AiService.WecomReply generated = aiService.wecomReplyMessages(
+                notBlank(externalUserId) ? externalUserId : "家长", lines, knowledge.text(), policy);
+        List<String> replies = generated == null ? List.of() : generated.messages();
         long cost = System.currentTimeMillis() - start;
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1502,6 +2062,8 @@ public class WecomService {
         result.put("tone", policy.get("tone"));
         result.put("segments", policy.get("segments"));
         result.put("maxChars", policy.get("maxChars"));
+        result.put("intent", generated == null ? "OTHER" : generated.intent());
+        result.put("intentScore", generated == null ? 0 : generated.intentScore());
         // 开关已开但机构没有可用资料时给出明确提示，避免配置页误以为已经生效
         List<String> warnings = new ArrayList<>();
         if (flag(policy.get("includeScripts")) && scriptService.aiReplyCount(orgId) == 0) {
@@ -1509,6 +2071,40 @@ public class WecomService {
         }
         if (flag(policy.get("includePromotions")) && promotionService.aiReplyCount(orgId) == 0) {
             warnings.add("已开启优惠方案，但当前机构没有审批通过且在有效期内的优惠方案");
+        }
+        boolean shopHasCourse = false;
+        int shopCourseCount = 0;
+        if (flag(policy.get("includeShop"))) {
+            shopCourseCount = shopService.aiKnowledge(orgId, flag(policy.get("quotePrice")),
+                    clampInt(policy.get("shopTopCourses"), 6, 1, 12)).courseCount();
+            shopHasCourse = shopCourseCount > 0;
+            if (!shopHasCourse) {
+                warnings.add("已开启商城知识源，但本机构没有可报班级（全部满班/未上架）");
+            }
+            if (!flag(policy.get("quotePrice"))) {
+                warnings.add("已开启商城知识源，但价格口径未开放，家长问价时只会给区间说明");
+            }
+        }
+        if (flag(policy.get("aiLinkEnabled"))) {
+            long days = clampInt(policy.get("aiLinkExpireDays"), 7, 1, 30);
+            boolean shopLink = "SHOP".equalsIgnoreCase(safeText(policy.get("aiLinkType"), "TRIAL"));
+            result.put("linkPreview", "报名链接（预览）：" + (shopLink ? "/shop/******" : "/trial/******")
+                    + (shopLink ? "" : " · 有效期 " + days + " 天"));
+            if (!shopHasCourse && shopService.aiKnowledge(orgId, false,
+                    clampInt(policy.get("shopTopCourses"), 6, 1, 12)).courseCount() == 0) {
+                warnings.add("已开启报名链接，但本机构没有可报班级（全部满班/未上架）");
+            }
+            Object rawOwner = policy.get("aiLinkDefaultOwnerId");
+            boolean hasOwner = rawOwner != null && notBlank(String.valueOf(rawOwner));
+            boolean campusHasPrincipal = false;
+            Long defaultCampus = campusService.defaultCampusId(orgId);
+            if (defaultCampus != null && defaultCampus > 0) {
+                Campus campus = campusMapper.selectById(defaultCampus);
+                campusHasPrincipal = campus != null && campus.getPrincipalId() != null;
+            }
+            if (!hasOwner && !campusHasPrincipal) {
+                warnings.add("已开启报名链接，但未配置默认归属顾问，新家长将进入公海");
+            }
         }
         result.put("warnings", warnings);
         return result;
@@ -1540,6 +2136,26 @@ public class WecomService {
         stats.put("SCRIPT", sourceStat("销售话术库", scripts, "本机构启用的销售话术，按场景与使用热度引用"));
         long promotions = promotionService.aiReplyCount(orgId);
         stats.put("PROMOTION", sourceStat("优惠方案", promotions, "审批通过且在有效期内的优惠：名称、优惠内容与有效期"));
+        long shopCourses = shopService.aiKnowledge(orgId, false, 12).courseCount();
+        stats.put("SHOP", sourceStat("报名商城", shopCourses,
+                "已上架课程与可报班级：名称、适龄、课时、价格、上课时间、余位"));
+        long teachers = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getRole, "TEACHER")
+                .eq(SysUser::getStatus, "ACTIVE"));
+        stats.put("TEACHER", sourceStat("师资介绍", teachers, "在职教师姓名、职称与机构补充的师资说明"));
+        long policies = 0;
+        for (String key : List.of("enroll_policy", "refund_policy", "leave_policy", "transfer_policy")) {
+            if (notBlank(settingService.get(orgId, key))) {
+                policies++;
+            }
+        }
+        stats.put("POLICY", sourceStat("报名与退费政策", policies,
+                "机构维护的报名须知、退费、请假补课与转班规则"));
+        long outlines = materialMapper.selectCount(new LambdaQueryWrapper<Material>()
+                .eq(Material::getOrgId, orgId)
+                .eq(Material::getStatus, "READY"));
+        stats.put("OUTLINE", sourceStat("教材与大纲", outlines, "课程教材名称与 AI 识别出的单元摘要"));
         long students = studentMapper.selectCount(new LambdaQueryWrapper<Student>()
                 .eq(Student::getOrgId, orgId)
                 .isNotNull(Student::getWecomExternalUserId)

@@ -390,6 +390,8 @@ CREATE TABLE IF NOT EXISTS edu_trial (
   status VARCHAR(16) NOT NULL DEFAULT 'BOOKED' COMMENT 'BOOKED/DONE/CANCELED/CONVERTED',
   feedback VARCHAR(500),
   student_id BIGINT,
+  source VARCHAR(24) COMMENT 'AI_KF：企微 AI 发送链接后家长自助预约',
+  wecom_external_user_id VARCHAR(64),
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_trial_org (org_id, trial_date, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -520,6 +522,7 @@ CREATE TABLE IF NOT EXISTS wecom_kf (
   ai_prompt VARCHAR(2000),
   ai_max INT,
   ai_scope VARCHAR(200) DEFAULT 'ORG,COURSE',
+  campus_id BIGINT,
   sync_cursor VARCHAR(160),
   last_sync_at DATETIME,
   UNIQUE KEY uk_kf (org_id, open_kf_id)
@@ -579,10 +582,38 @@ CREATE TABLE IF NOT EXISTS edu_trial_invite (
   expire_at DATETIME,
   enabled TINYINT NOT NULL DEFAULT 1,
   used_count INT NOT NULL DEFAULT 0,
+  source VARCHAR(24) COMMENT 'AI_KF：企微 AI 自动生成',
+  used_limit INT COMMENT '使用次数上限，为空不限制',
+  wecom_external_user_id VARCHAR(64),
+  owner_id BIGINT,
   created_by BIGINT,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_invite_token (token),
   KEY idx_invite_org (org_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS wecom_ai_link (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  org_id BIGINT NOT NULL,
+  conversation_id BIGINT,
+  external_user_id VARCHAR(64) NOT NULL,
+  open_kf_id VARCHAR(64),
+  lead_id BIGINT,
+  kind VARCHAR(16) NOT NULL DEFAULT 'TRIAL' COMMENT 'TRIAL/SHOP',
+  token VARCHAR(64),
+  url VARCHAR(500),
+  title VARCHAR(120),
+  trigger_reason VARCHAR(200),
+  intent_score INT,
+  status VARCHAR(16) NOT NULL DEFAULT 'SENT' COMMENT 'SENT/CLICKED/BOOKED/FAILED',
+  sent_at DATETIME,
+  clicked_at DATETIME,
+  booked_at DATETIME,
+  trial_id BIGINT,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_ai_link_user (org_id, external_user_id, sent_at),
+  KEY idx_ai_link_token (token),
+  KEY idx_ai_link_org_day (org_id, sent_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS edu_album_item (
