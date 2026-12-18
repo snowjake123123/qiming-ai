@@ -1,0 +1,62 @@
+{
+  "fresh390": {
+    "switches": [
+      {
+        "text": "开启 AI 自动回复",
+        "on": true,
+        "disabled": false,
+        "h": 62
+      },
+      {
+        "text": "销售话术库",
+        "on": false,
+        "disabled": false,
+        "h": 79
+      },
+      {
+        "text": "优惠方案",
+        "on": false,
+        "disabled": false,
+        "h": 79
+      },
+      {
+        "text": "报名商城",
+        "on": false,
+        "disabled": false,
+        "h": 96
+      },
+      {
+        "text": "意向识别后自动发送报名链接",
+        "on": false,
+        "disabled": false,
+        "h": 96
+      }
+    ],
+    "hasLinkFields": false,
+    "text": true
+  },
+  "fresh390After": {
+    "shopTopVisible": true,
+    "linkFields": [
+      "链接类型",
+      "有效期（天）",
+      "使用次数上限",
+      "同会话冷却（小时）",
+      "7 天上限",
+      "30 天上限",
+      "机构日上限（条）",
+      "意向阈值（分）",
+      "承接校区策略",
+      "默认归属顾问 ID",
+      "发送链接前的引导文案"
+    ]
+  },
+  "emptyFresh": {
+    "disabled": true,
+    "ariaChecked": "false",
+    "cursor": "pointer",
+    "opacity": "1",
+    "hint": true,
+    "afterClick": "false"
+  }
+}

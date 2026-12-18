@@ -1,0 +1,103 @@
+{
+  "requests": [
+    {
+      "url": "http://127.0.0.1:5173/api/wecom/kf-accounts/ai",
+      "body": "{\"openKfId\":\"wk_ui_review\",\"name\":\"城东校区客服\",\"aiEnabled\":true,\"aiScope\":\"ORG,COURSE,CLASS,TRIAL,GIFT,FAQ,STUDENT,MEMORY\",\"aiPrompt\":\"\",\"aiMax\":null,\"aiConfig\":{\"tone\":\"WARM\",\"persona\":\"课程顾问老师\",\"signature\":\"\",\"maxChars\":90,\"segments\":1,\"useEmoji\":true,\"askBack\":true,\"quotePrice\":false,\"activeHours\":\"\",\"offHoursReply\":\"\",\"handoffReply\":\"收到，我请人工老师马上为您跟进，请稍等～\",\"handoffKeywords\":[\"人工\",\"转老师\",\"投诉\",\"退费\",\"退钱\"],\"blockedTopics\":[\"承诺提分\",\"保证效果\"],\"trialInfo\":\"\",\"includeScripts\":false,\"includePromotions\":false,\"includeShop\":true,\"shopTopCourses\":6,\"aiLinkEnabled\":true,\"aiLinkType\":\"TRIAL\",\"aiLinkExpireDays\":99,\"aiLinkMaxUses\":9,\"aiLinkCooldownHours\":999,\"aiLinkMaxPer7Days\":9,\"aiLinkMaxPer30Days\":2,\"aiLinkOrgDailyLimit\":999,\"aiLinkIntentScore\":200,\"aiLinkOwnerStrategy\":\"LEAD_FIRST\",\"aiLinkDefaultOwnerId\":\"abc\",\"aiLinkTodo\":true,\"aiLinkPrefix\":\"我把试听预约链接发您，选个方便的时间就行～\",\"aiLinkAfterSendHandoff\":false,\"quickQuestions\":[\"你们多少钱？\",\"孩子 5 岁能上吗？\",\"可以先试听吗？\",\"上课时间怎么安排？\",\"不满意能退费吗？\",\"都有哪些课程？\",\"一个班几个孩子？\",\"老师是中教还是外教？\",\"校区在哪里？\",\"现在报名有什么优惠？\"]}}"
+    }
+  ],
+  "invalidState": {
+    "alerts": 0,
+    "invalidInputs": [
+      {
+        "value": "99",
+        "min": "1",
+        "max": "30",
+        "msg": "值必须小于或等于 30。"
+      },
+      {
+        "value": "9",
+        "min": "1",
+        "max": "5",
+        "msg": "值必须小于或等于 5。"
+      },
+      {
+        "value": "999",
+        "min": "1",
+        "max": "168",
+        "msg": "值必须小于或等于 168。"
+      },
+      {
+        "value": "9",
+        "min": "1",
+        "max": "5",
+        "msg": "值必须小于或等于 5。"
+      },
+      {
+        "value": "999",
+        "min": "1",
+        "max": "200",
+        "msg": "值必须小于或等于 200。"
+      },
+      {
+        "value": "200",
+        "min": "50",
+        "max": "95",
+        "msg": "值必须小于或等于 95。"
+      }
+    ],
+    "values": [
+      "99",
+      "9",
+      "999",
+      "9",
+      "2",
+      "999",
+      "200",
+      "abc",
+      "我把试听预约链接发您，选个方便的时间就行～"
+    ]
+  },
+  "toast": "AI 接待配置已保存",
+  "drawerClosedAfterSave": true,
+  "clamped": {
+    "expire": "30",
+    "maxUses": "5",
+    "cooldown": "168",
+    "per7": "2",
+    "per30": "2",
+    "orgDaily": "200",
+    "intent": "95",
+    "owner": ""
+  },
+  "dirtyBeforeClose": "12",
+  "dirtyDrawerClosed": true,
+  "dirtyConfirmDialogs": 0,
+  "dirtyAfterReopen": "30",
+  "linkPreview": {
+    "text": "报名链接（预览）：/trial/****** · 有效期 30 天",
+    "tag": "DIV",
+    "hasAnchor": false,
+    "hasButton": false,
+    "role": null,
+    "tabIndex": -1,
+    "cursor": "auto",
+    "pointerEvents": "auto",
+    "borderStyle": "dashed",
+    "opacity": "0.75",
+    "avatar": "链",
+    "allMessages": [
+      {
+        "cls": "chat-line parent",
+        "text": "可以先试听吗？\n家"
+      },
+      {
+        "cls": "chat-line ai",
+        "text": "启\n可以的，本周还有试听位。方便告诉我孩子几岁、平时哪天有空吗？我给安排最合适的班。\n参考 5 类资料 · 1283 字 · 17ms ▾"
+      },
+      {
+        "cls": "chat-line link",
+        "text": "链\n报名链接（预览）：/trial/****** · 有效期 30 天"
+      }
+    ]
+  }
+}
