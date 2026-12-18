@@ -4,7 +4,7 @@
       <div>
         <div class="page-title">智能排课</div>
         <div class="page-sub">
-          按星期批量生成课次，拖动课程卡片即可调课；老师、教室时间冲突会自动拦下并给出原因
+          按星期批量生成课次；PC 端拖动课程卡片即可调课，手机端用「调课」按钮；老师、教室时间冲突会自动拦下并给出原因
         </div>
       </div>
       <div class="page-actions">
@@ -41,12 +41,14 @@
             <div class="board-hour">{{ hourLabel(hour) }}</div>
             <div v-for="day in visibleDays" :key="day.date + '-' + hour" class="board-cell"
                  :class="{ over: overKey === day.date + '#' + hour }"
-                 @dragover.prevent="onDragOver(day.date, hour)"
-                 @drop.prevent="onDrop(day.date, hour)">
+                 @dragenter.prevent="onDragOver(day.date, hour)"
+                 @dragover.prevent="onDragOver($event, day.date, hour)"
+                 @drop.prevent="onDrop($event, day.date, hour)">
               <div v-for="l in lessonsAt(day, hour)" :key="l.id" class="lesson-card"
                    :class="toneOf(l.status)"
                    :draggable="l.status !== 'FINISHED'"
-                   @dragstart="onDragStart(l)" @dragend="onDragEnd">
+                   :title="l.status === 'FINISHED' ? '已结课，不能拖动调课' : '拖动到目标日期与时间调课'"
+                   @dragstart="onDragStart($event, l)" @dragend="onDragEnd">
                 <b>{{ l.startTime }}-{{ l.endTime }}</b>
                 <span class="lc-name">{{ l.className || '未分班' }}</span>
                 <span class="lc-meta">
@@ -281,9 +283,12 @@ const plan = reactive({
   weekdays: [], startTime: '18:00', endTime: '19:00', startDate: todayStr, weeks: 8
 })
 
+let toastTimer = null
 const notify = (text) => {
   toast.value = text
-  setTimeout(() => (toast.value = ''), 2400)
+  // 连续操作时（如成功后又遇到冲突）清掉上一条的定时器，避免旧定时器提前清空新提示
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (toast.value = ''), 2400)
 }
 
 const visibleDays = computed(() => days.value.map((day) => ({
@@ -357,9 +362,19 @@ const goThisWeek = () => {
   load()
 }
 
-const onDragStart = (lesson) => {
-  if (lesson.status === 'FINISHED') return
+// 拖拽以 HTML5 DnD 为主：dragstart 必须同步写入 dataTransfer，
+// 否则 Firefox / Safari（含部分触控板手势）不会真正进入拖拽态，Chrome 之外的浏览器会表现为「拖不动」。
+const onDragStart = (event, lesson) => {
+  if (lesson.status === 'FINISHED') {
+    event.preventDefault()
+    return
+  }
   dragging.value = lesson
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(lesson.id))
+    event.dataTransfer.setData('application/x-qm-lesson', String(lesson.id))
+  }
 }
 
 const onDragEnd = () => {
@@ -367,15 +382,28 @@ const onDragEnd = () => {
   overKey.value = ''
 }
 
-const onDragOver = (date, hour) => {
+const onDragOver = (event, date, hour) => {
   if (!dragging.value) return
   overKey.value = `${date}#${hour}`
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
-const onDrop = (date, hour) => {
-  const lesson = dragging.value
+const findLessonById = (id) => {
+  for (const day of days.value) {
+    const found = (day.lessons || []).find((item) => String(item.id) === String(id))
+    if (found) return found
+  }
+  return null
+}
+
+const onDrop = (event, date, hour) => {
+  let lesson = dragging.value
   dragging.value = null
   overKey.value = ''
+  if (!lesson && event.dataTransfer) {
+    // 跨组件/跨窗口拖入时以 dataTransfer 兜底，仍按课次 id 查找
+    lesson = findLessonById(event.dataTransfer.getData('application/x-qm-lesson'))
+  }
   if (!lesson) return
   if (lesson.status === 'FINISHED') {
     notify('已结课不能调课')
@@ -513,7 +541,10 @@ onMounted(async () => {
   await load()
 })
 
-onBeforeUnmount(() => mq?.removeEventListener('change', onMqChange))
+onBeforeUnmount(() => {
+  mq?.removeEventListener('change', onMqChange)
+  clearTimeout(toastTimer)
+})
 </script>
 
 <style scoped>
@@ -536,7 +567,7 @@ onBeforeUnmount(() => mq?.removeEventListener('change', onMqChange))
 .board-cell { min-height: 44px; border-top: 1px dashed var(--line); border-radius: 6px; padding: 2px; display: flex; flex-direction: column; gap: 3px; }
 .board-cell.over { background: var(--jade-soft); border-top-color: var(--pine); }
 /* 字号提到 12px 后压缩内边距与行高，保证卡片整体高度不增加 */
-.lesson-card { border: 1px solid var(--line); border-left: 3px solid var(--pine); border-radius: 8px; background: var(--card); padding: 2px 5px; display: flex; flex-direction: column; gap: 0; line-height: 1.3; min-width: 0; cursor: grab; }
+.lesson-card { border: 1px solid var(--line); border-left: 3px solid var(--pine); border-radius: 8px; background: var(--card); padding: 2px 5px; display: flex; flex-direction: column; gap: 0; line-height: 1.3; min-width: 0; cursor: grab; -webkit-user-drag: element; }
 .lesson-card:active { cursor: grabbing; }
 .lesson-card b { font-size: 12px; color: var(--ink); font-family: var(--num); }
 .lc-name { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -27,8 +27,17 @@
       </span>
     </div>
 
-    <div class="table-wrap">
-      <table class="table">
+    <div class="table-wrap table-scroll makeup-table-wrap">
+      <table class="table makeup-table">
+        <colgroup>
+          <col class="col-student" />
+          <col class="col-source" />
+          <col class="col-source-lesson" />
+          <col class="col-makeup" />
+          <col class="col-deduct" />
+          <col class="col-status" />
+          <col class="col-actions" />
+        </colgroup>
         <thead>
           <tr>
             <th>学员</th>
@@ -37,20 +46,20 @@
             <th>补课安排</th>
             <th>扣课时</th>
             <th>状态</th>
-            <th style="width: 220px">操作</th>
+            <th class="col-actions">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="row in items" :key="row.id">
-            <td>{{ row.studentName || ('#' + row.studentId) }}</td>
+            <td class="cell-student">{{ row.studentName || ('#' + row.studentId) }}</td>
             <td>
-              {{ row.leaveId ? '请假自动建单' : '手动建单' }}
-              <span v-if="row.leaveId && !row.lessonId" class="muted small"> · 待排补课</span>
+              <div>{{ row.leaveId ? '请假自动建单' : '手动建单' }}</div>
+              <div v-if="row.leaveId && !row.lessonId" class="muted small">待排补课</div>
             </td>
             <td class="small">
               <template v-if="row.sourceLessonDate">
-                <div>{{ row.sourceLessonDate }} {{ row.sourceLessonStartTime || '' }}<span v-if="row.sourceLessonEndTime">-{{ row.sourceLessonEndTime }}</span></div>
-                <div class="muted">
+                <div class="nowrap mono">{{ row.sourceLessonDate }} {{ row.sourceLessonStartTime || '' }}<span v-if="row.sourceLessonEndTime">-{{ row.sourceLessonEndTime }}</span></div>
+                <div class="muted cell-sub" :title="[row.sourceLessonClassName || '未分班', row.sourceLessonTeacherName || '未指定老师', row.sourceLessonCourseName].filter(Boolean).join(' · ')">
                   {{ row.sourceLessonClassName || '未分班' }} · {{ row.sourceLessonTeacherName || '未指定老师' }}
                   <span v-if="row.sourceLessonCourseName"> · {{ row.sourceLessonCourseName }}</span>
                 </div>
@@ -59,13 +68,13 @@
             </td>
             <td>
               <template v-if="row.makeupDate">
-                {{ row.makeupDate }} {{ row.startTime || '' }}<span v-if="row.endTime">-{{ row.endTime }}</span>
+                <span class="nowrap mono">{{ row.makeupDate }} {{ row.startTime || '' }}<span v-if="row.endTime">-{{ row.endTime }}</span></span>
               </template>
               <span v-else class="muted">未排课</span>
             </td>
-            <td class="small muted">{{ row.deductText }}</td>
+            <td class="small muted nowrap">{{ row.deductText }}</td>
             <td><span class="tag" :class="tagClass(row.status)">{{ statusLabel(row.status) }}</span></td>
-            <td>
+            <td class="col-actions cell-actions">
               <button v-if="row.status === 'PENDING'" class="btn btn-sm" @click="openSchedule(row)">排课</button>
               <button v-if="row.status === 'SCHEDULED'" class="btn btn-sm btn-primary" @click="done(row)">核销</button>
               <button
@@ -78,7 +87,12 @@
             </td>
           </tr>
           <tr v-if="!items.length">
-            <td colspan="7" class="muted">暂无补课单，请假审批通过后会自动生成；匹配不到课次的请假会在待办里生成「待排补课」</td>
+            <td colspan="7" class="empty-cell">
+              <div class="empty">
+                <b>暂无补课单</b>
+                <span>请假审批通过后会自动生成；匹配不到课次的请假会在待办里生成「待排补课」</span>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -361,7 +375,32 @@ onMounted(load)
   border: 1px solid rgba(0, 0, 0, 0.14);
 }
 
+/* 列宽按内容分配：日期/时间不换行，班级/老师/课程只做单行省略，避免窄屏把行撑成多行锯齿 */
+.makeup-table { min-width: 860px; }
+.makeup-table .col-student { width: 88px; }
+.makeup-table .col-source { width: 108px; }
+.makeup-table .col-source-lesson { width: 260px; }
+.makeup-table .col-makeup { width: 168px; }
+.makeup-table .col-deduct { width: 76px; }
+.makeup-table .col-status { width: 78px; }
+.makeup-table .col-actions { width: 156px; }
+.makeup-table .cell-student { font-weight: 500; white-space: nowrap; }
+.makeup-table .cell-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.makeup-table .nowrap { white-space: nowrap; }
+/* 操作按钮与表头统一靠右，窄屏时操作列吸右，避免横向滚动后找不到按钮 */
+.makeup-table th.col-actions { text-align: right; }
+.makeup-table .cell-actions { text-align: right; }
+.makeup-table .cell-actions .btn { margin-left: 4px; margin-right: 0; }
+/* 空态沿用全局 .empty 结构，去掉 td 默认大内边距与 nowrap，避免双份留白和文案被裁切 */
+.makeup-table .empty-cell { padding: 0 !important; }
+.makeup-table .empty-cell,
+.makeup-table .empty-cell .empty,
+.makeup-table .empty-cell .empty span { white-space: normal; }
+.makeup-table .empty span { display: block; margin-top: 4px; line-height: 1.6; }
+
 @media (max-width: 860px) {
+  /* 窄屏空态：表格仍保留最小宽度以便横向滚动，空态文案固定在可视区左侧，避免被表格宽度裁切 */
+  .makeup-table .empty-cell .empty { position: sticky; left: 0; width: calc(100vw - 32px); }
   .qm-mask {
     align-items: flex-end;
   }

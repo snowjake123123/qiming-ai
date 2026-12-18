@@ -416,7 +416,7 @@ const loadRisk = async () => {
   riskLoading.value = true
   riskError.value = ''
   try {
-    risk.value = await api.aiRiskAlerts()
+    risk.value = (await api.aiRiskAlerts()) || {}
   } catch (e) {
     // 无权限、额度不足或超时都只在卡片里提示，不弹全局错误，也不影响已渲染的主数据
     riskError.value = '风险分析暂时不可用，稍后点「刷新」重试'
