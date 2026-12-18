@@ -327,7 +327,7 @@ const navGroups = [
       { path: '/pc/wechat-mp', label: '微信触达', icon: 'bell', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/knowledge', label: '机构知识库', icon: 'book', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/import', label: '数据导入', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/credits', label: '积分与套餐', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/credits', label: 'AI 积分与套餐', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/settings', label: '系统设置', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/platform', label: '平台管理', icon: 'work', platform: true }
     ]

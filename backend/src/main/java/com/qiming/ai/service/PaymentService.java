@@ -185,7 +185,9 @@ public class PaymentService {
     }
 
     /**
-     * 保存支付配置：密钥留空表示「保持原值不动」，需要清空时传 clearXxx=true
+     * 保存支付配置：
+     * AppID / 商户号 / 回调地址等文本字段留空即清除（未提交才保持旧值）；
+     * 密钥留空表示「保持原值不动」，需要清空时传 clearApiKey / clearPrivateKey / clearPublicKey。
      */
     public Map<String, Object> saveConfig(Long orgId, Map<String, Object> body) {
         PaymentConfig old = config(orgId);
@@ -194,18 +196,20 @@ public class PaymentService {
         Map<String, Object> root = new LinkedHashMap<>();
         Map<String, Object> wechatNode = new LinkedHashMap<>();
         wechatNode.put("enabled", boolValue(wechat.get("enabled")));
-        wechatNode.put("appId", str(wechat.get("appId"), old.wechat().appId()));
-        wechatNode.put("mchId", str(wechat.get("mchId"), old.wechat().mchId()));
+        // AppID / 商户号 / 回调地址属于「允许清除」字段：提交空串即真正清空，未提交才保持旧值。
+        // 避免用户清空商户号保存后，旧值又被悄悄写回。
+        wechatNode.put("appId", plainField(wechat, "appId", old.wechat().appId()));
+        wechatNode.put("mchId", plainField(wechat, "mchId", old.wechat().mchId()));
         wechatNode.put("apiKey", boolValue(wechat.get("clearApiKey")) ? "" : str(wechat.get("apiKey"), old.wechat().apiKey()));
-        wechatNode.put("notifyUrl", str(wechat.get("notifyUrl"), old.wechat().notifyUrl()));
+        wechatNode.put("notifyUrl", plainField(wechat, "notifyUrl", old.wechat().notifyUrl()));
         Map<String, Object> alipayNode = new LinkedHashMap<>();
         alipayNode.put("enabled", boolValue(alipay.get("enabled")));
-        alipayNode.put("appId", str(alipay.get("appId"), old.alipay().appId()));
+        alipayNode.put("appId", plainField(alipay, "appId", old.alipay().appId()));
         alipayNode.put("privateKey", boolValue(alipay.get("clearPrivateKey"))
                 ? "" : str(alipay.get("privateKey"), old.alipay().privateKey()));
         alipayNode.put("publicKey", boolValue(alipay.get("clearPublicKey"))
                 ? "" : str(alipay.get("publicKey"), old.alipay().publicKey()));
-        alipayNode.put("notifyUrl", str(alipay.get("notifyUrl"), old.alipay().notifyUrl()));
+        alipayNode.put("notifyUrl", plainField(alipay, "notifyUrl", old.alipay().notifyUrl()));
         root.put("wechat", wechatNode);
         root.put("alipay", alipayNode);
         root.put("mockEnabled", body.containsKey("mockEnabled")
@@ -1097,6 +1101,19 @@ public class PaymentService {
         String text = String.valueOf(value).trim();
         // 密钥类字段留空表示不修改，避免前端只改开关时把已保存的凭证清掉
         return text.isEmpty() ? fallback : text;
+    }
+
+    /**
+     * 非密钥文本字段（AppID / 商户号 / 回调地址）：
+     * 未提交该键时保持旧值；显式提交空串表示用户要清除，落库为空串。
+     * 密钥类字段仍走 str(...) 的「留空不修改」，清除需 clearApiKey / clearPrivateKey / clearPublicKey。
+     */
+    private String plainField(Map<String, Object> node, String field, String fallback) {
+        if (!node.containsKey(field)) {
+            return fallback;
+        }
+        Object value = node.get(field);
+        return value == null ? "" : String.valueOf(value).trim();
     }
 
     private boolean boolValue(Object value) {

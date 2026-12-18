@@ -12,6 +12,7 @@ import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -165,40 +166,109 @@ public class SettingService {
         return view;
     }
 
-    public void save(Long orgId, Map<String, Object> body) {
+    /**
+     * 保存机构设置：返回保存后的真实生效值与 warnings。
+     * 服务端仍会做范围夹取，但凡提交值与实际生效值不同，都登记一条 warning 交给页面展示，
+     * 避免出现「填 500 实际存 200，页面却只提示保存成功」的静默修正。
+     */
+    public Map<String, Object> save(Long orgId, Map<String, Object> body) {
         if (body == null) {
-            return;
+            Map<String, Object> view = view(orgId);
+            view.put("warnings", List.of());
+            return view;
         }
-        put(orgId, KEY_CLAIM_DAILY_LIMIT, clamp(body.get("claimDailyLimit"), 1, 200));
-        put(orgId, KEY_RELEASE_COOLDOWN_DAYS, clamp(body.get("releaseCooldownDays"), 0, 3650));
-        put(orgId, KEY_REFERRAL_REWARD_HOURS, clamp(body.get("referralRewardHours"), 1, 120));
-        put(orgId, KEY_REFERRAL_REWARD_AMOUNT, money(body.get("referralRewardAmount")));
-        if (body.containsKey("dormantInactiveDays")) {
-            put(orgId, KEY_DORMANT_INACTIVE_DAYS, clamp(body.get("dormantInactiveDays"), 1, 365));
+        Map<String, Object> payload = body;
+        List<Map<String, Object>> warnings = new ArrayList<>();
+        put(orgId, KEY_CLAIM_DAILY_LIMIT,
+                clamp(payload, "claimDailyLimit", "每日认领上限", 1, 200, warnings));
+        put(orgId, KEY_RELEASE_COOLDOWN_DAYS,
+                clamp(payload, "releaseCooldownDays", "释放后冷却天数", 0, 3650, warnings));
+        put(orgId, KEY_REFERRAL_REWARD_HOURS,
+                clamp(payload, "referralRewardHours", "默认奖励课时", 1, 120, warnings));
+        put(orgId, KEY_REFERRAL_REWARD_AMOUNT,
+                money(payload, "referralRewardAmount", "默认礼金金额", warnings));
+        if (payload.containsKey("dormantInactiveDays")) {
+            put(orgId, KEY_DORMANT_INACTIVE_DAYS,
+                    clamp(payload, "dormantInactiveDays", "沉睡判定未跟进天数", 1, 365, warnings));
         }
-        if (body.containsKey("dormantTrialDays")) {
-            put(orgId, KEY_DORMANT_TRIAL_DAYS, clamp(body.get("dormantTrialDays"), 1, 365));
+        if (payload.containsKey("dormantTrialDays")) {
+            put(orgId, KEY_DORMANT_TRIAL_DAYS,
+                    clamp(payload, "dormantTrialDays", "沉睡判定试听未转化天数", 1, 365, warnings));
         }
-        if (body.containsKey("dormantRecycleDays")) {
-            put(orgId, KEY_DORMANT_RECYCLE_DAYS, clamp(body.get("dormantRecycleDays"), 0, 3650));
+        if (payload.containsKey("dormantRecycleDays")) {
+            put(orgId, KEY_DORMANT_RECYCLE_DAYS,
+                    clamp(payload, "dormantRecycleDays", "沉睡超期回收天数", 0, 3650, warnings));
         }
-        if (body.containsKey("wakeWecomEnabled")) {
-            put(orgId, KEY_WAKE_WECOM_ENABLED, bool(body.get("wakeWecomEnabled")) ? "1" : "0");
+        if (payload.containsKey("wakeWecomEnabled")) {
+            put(orgId, KEY_WAKE_WECOM_ENABLED, bool(payload.get("wakeWecomEnabled")) ? "1" : "0");
         }
-        if (body.containsKey("wakeSmsEnabled")) {
-            put(orgId, KEY_WAKE_SMS_ENABLED, bool(body.get("wakeSmsEnabled")) ? "1" : "0");
+        if (payload.containsKey("wakeSmsEnabled")) {
+            put(orgId, KEY_WAKE_SMS_ENABLED, bool(payload.get("wakeSmsEnabled")) ? "1" : "0");
         }
-        if (body.containsKey("attendanceLateToleranceMinutes")) {
-            put(orgId, KEY_ATTENDANCE_LATE_TOLERANCE, clamp(body.get("attendanceLateToleranceMinutes"), 0, 240));
+        if (payload.containsKey("attendanceLateToleranceMinutes")) {
+            put(orgId, KEY_ATTENDANCE_LATE_TOLERANCE,
+                    clamp(payload, "attendanceLateToleranceMinutes", "迟到容差", 0, 240, warnings));
         }
-        if (body.containsKey("attendanceAbsentNoticeEnabled")) {
-            put(orgId, KEY_ATTENDANCE_ABSENT_NOTICE, bool(body.get("attendanceAbsentNoticeEnabled")) ? "1" : "0");
+        if (payload.containsKey("attendanceAbsentNoticeEnabled")) {
+            put(orgId, KEY_ATTENDANCE_ABSENT_NOTICE, bool(payload.get("attendanceAbsentNoticeEnabled")) ? "1" : "0");
         }
-        if (body.containsKey("attendanceScanTime")) {
-            Object rawTime = body.get("attendanceScanTime");
-            put(orgId, KEY_ATTENDANCE_SCAN_HOUR,
-                    timeOfDay(rawTime == null ? null : String.valueOf(rawTime), DEFAULT_ATTENDANCE_SCAN_HOUR));
+        if (payload.containsKey("attendanceScanTime")) {
+            Object rawTime = payload.get("attendanceScanTime");
+            String raw = rawTime == null ? null : String.valueOf(rawTime);
+            String applied = timeOfDay(raw, DEFAULT_ATTENDANCE_SCAN_HOUR);
+            put(orgId, KEY_ATTENDANCE_SCAN_HOUR, applied);
+            if (raw != null && !raw.isBlank() && !sameTime(raw, applied)) {
+                warnings.add(warning("attendanceScanTime", "每日扫描时间", raw.trim(), applied,
+                        "「每日扫描时间」填写的 " + raw.trim() + " 不是合法的 HH:mm 时间，已按 " + applied + " 保存"));
+            }
         }
+        Map<String, Object> view = view(orgId);
+        view.put("warnings", warnings);
+        return view;
+    }
+
+    private String clamp(Map<String, Object> body, String field, String label, int min, int max,
+                         List<Map<String, Object>> warnings) {
+        Object raw = body.get(field);
+        Integer requested = toInt(raw);
+        int applied = requested == null ? min : Math.max(min, Math.min(max, requested));
+        if (body.containsKey(field) && (requested == null || requested != applied)) {
+            String requestedText = raw == null || String.valueOf(raw).isBlank() ? "空值" : String.valueOf(raw).trim();
+            warnings.add(warning(field, label, requestedText, applied,
+                    "「" + label + "」填写的 " + requestedText + " 不在允许范围（" + min + "–" + max
+                            + "）内，已按 " + applied + " 保存"));
+        }
+        return String.valueOf(applied);
+    }
+
+    private Integer toInt(Object raw) {
+        if (raw == null || String.valueOf(raw).isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(String.valueOf(raw).trim());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private boolean sameTime(String raw, String applied) {
+        try {
+            String hm = raw.trim().length() > 5 ? raw.trim().substring(0, 5) : raw.trim();
+            return LocalTime.parse(hm).format(DateTimeFormatter.ofPattern("HH:mm")).equals(applied);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private Map<String, Object> warning(String field, String label, Object requested, Object applied, String message) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("field", field);
+        item.put("label", label);
+        item.put("requested", requested);
+        item.put("applied", applied);
+        item.put("message", message);
+        return item;
     }
 
     /**
@@ -233,24 +303,26 @@ public class SettingService {
         return "1".equals(raw.trim()) || "true".equalsIgnoreCase(raw.trim());
     }
 
-    private String money(Object raw) {
-        BigDecimal value;
-        try {
-            value = raw == null ? DEFAULT_REFERRAL_REWARD_AMOUNT : new BigDecimal(String.valueOf(raw).trim());
-        } catch (Exception e) {
-            value = DEFAULT_REFERRAL_REWARD_AMOUNT;
+    private String money(Map<String, Object> body, String field, String label,
+                         List<Map<String, Object>> warnings) {
+        Object raw = body.get(field);
+        BigDecimal requested = null;
+        if (raw != null && !String.valueOf(raw).isBlank()) {
+            try {
+                requested = new BigDecimal(String.valueOf(raw).trim());
+            } catch (Exception e) {
+                requested = null;
+            }
         }
-        return value.max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP).toPlainString();
-    }
-
-    private String clamp(Object raw, int min, int max) {
-        int value;
-        try {
-            value = raw == null ? min : Integer.parseInt(String.valueOf(raw).trim());
-        } catch (Exception e) {
-            value = min;
+        BigDecimal applied = (requested == null ? DEFAULT_REFERRAL_REWARD_AMOUNT : requested.max(BigDecimal.ZERO))
+                .setScale(2, RoundingMode.HALF_UP);
+        if (body.containsKey(field) && (requested == null || requested.compareTo(applied) != 0)) {
+            String requestedText = raw == null || String.valueOf(raw).isBlank() ? "空值" : String.valueOf(raw).trim();
+            warnings.add(warning(field, label, requestedText, applied.toPlainString(),
+                    "「" + label + "」填写的 " + requestedText + " 已按服务端规则调整为 "
+                            + applied.toPlainString() + " 保存"));
         }
-        return String.valueOf(Math.max(min, Math.min(max, value)));
+        return applied.toPlainString();
     }
 
     private int intValue(String key, Long orgId, int fallback) {
