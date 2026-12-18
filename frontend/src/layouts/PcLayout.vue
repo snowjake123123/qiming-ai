@@ -530,7 +530,7 @@ onMounted(async () => {
   }
   try {
     if (wecomManage.value) {
-      wecom.value = await api.wecomConfig()
+      wecom.value = (await api.wecomConfig()) || {}
     }
   } catch (e) {
     /* 企微未配置时忽略 */
