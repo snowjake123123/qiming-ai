@@ -178,7 +178,7 @@
       </div>
     </Drawer>
 
-    <Drawer :open="aiOpen" :title="'AI 自动接待 · ' + (aiKf?.name || '')" @close="aiOpen = false">
+    <Drawer :open="aiOpen" :title="'AI 自动接待 · ' + (aiKf?.name || '')" @close="requestCloseAi">
       <div class="stack">
         <div class="ai-hero">
           <div class="row">
@@ -274,9 +274,17 @@
         <div class="ai-section">
           <div class="ai-title">AI 可以参考的知识源</div>
           <div class="small muted" style="margin-bottom: 8px">勾选后 AI 只能依据这些真实资料回答；资料没有的内容不会编造。</div>
+          <div v-if="sourcesError" class="warn-panel danger" role="alert">
+            <div class="warn-head">知识源加载失败</div>
+            <div class="small">{{ sourcesError }}</div>
+            <button type="button" class="btn btn-sm" style="margin-top: 7px" :disabled="sourcesLoading" @click="loadSources">
+              {{ sourcesLoading ? '重试中…' : '重试' }}
+            </button>
+          </div>
+          <div v-if="sourcesLoading && !sourcesLoaded" class="small muted">知识源加载中…</div>
           <div class="source-grid">
             <label v-for="item in scopeItems" :key="item.key" class="source-card"
-                   :class="{ on: aiForm.aiScope.includes(item.key), off: !sources[item.key]?.count && item.key !== 'TRIAL' }">
+                   :class="{ on: aiForm.aiScope.includes(item.key), off: sourcesLoaded && !sources[item.key]?.count && item.key !== 'TRIAL' }">
               <input type="checkbox" :value="item.key" v-model="aiForm.aiScope" style="display: none" />
               <div class="source-head">
                 <b>{{ item.label }}</b>
@@ -317,8 +325,8 @@
           </button>
           <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.includeShop }"
                   role="switch" :aria-checked="aiForm.aiConfig.includeShop"
-                  :disabled="!(sources.SHOP?.count > 0)"
-                  @click="aiForm.aiConfig.includeShop = !aiForm.aiConfig.includeShop">
+                  :aria-disabled="shopAvailable === false && !aiForm.aiConfig.includeShop"
+                  @click="toggleShopSource">
             <span class="switch-text">
               <b class="small">报名商城</b>
               <em class="small muted">
@@ -327,35 +335,34 @@
             </span>
             <span class="switch" :class="{ on: aiForm.aiConfig.includeShop }" aria-hidden="true"><i></i></span>
           </button>
-          <div v-if="aiForm.aiConfig.includeShop" class="field" style="margin-top: 8px">
+          <div v-if="aiForm.aiConfig.includeShop" class="field">
             <label>商城知识最多引用课程数</label>
-            <input v-model.number="aiForm.aiConfig.shopTopCourses" type="number" min="1" max="12" class="input" />
+            <input v-model.number="aiForm.aiConfig.shopTopCourses" type="number" min="1" max="12" class="input"
+                   :class="{ 'input-error': fieldErrors.shopTopCourses }" :aria-invalid="!!fieldErrors.shopTopCourses" />
+            <div v-if="fieldErrors.shopTopCourses" class="field-error">{{ fieldErrors.shopTopCourses }}</div>
           </div>
-          <div v-if="!(sources.SHOP?.count > 0)" class="small muted" style="margin-top: 6px">
-            当前没有可报课程，先到『报名商城』上架课程后再开启。
-          </div>
+          <div v-if="shopUnavailableText" class="field-note warn">{{ shopUnavailableText }}</div>
         </div>
 
         <div class="ai-section">
           <div class="ai-title">自助报名链接</div>
-          <div class="small muted" style="margin-bottom: 8px">
-            开启后，AI 识别到家长有试听意向时，会在文字回复后自动发一条报名链接；同一家长 24 小时内只发 1 次。
-          </div>
+          <div class="small muted" style="margin-bottom: 8px">{{ linkFrequencyText }}</div>
           <button type="button" class="switch-row" :class="{ on: aiForm.aiConfig.aiLinkEnabled }"
                   role="switch" :aria-checked="aiForm.aiConfig.aiLinkEnabled"
-                  :disabled="!aiForm.aiConfig.includeShop && !aiForm.aiScope.includes('TRIAL')"
-                  @click="aiForm.aiConfig.aiLinkEnabled = !aiForm.aiConfig.aiLinkEnabled">
+                  :aria-disabled="!linkPrerequisitesMet && !aiForm.aiConfig.aiLinkEnabled"
+                  @click="toggleAiLink">
             <span class="switch-text">
               <b class="small">意向识别后自动发送报名链接</b>
               <em class="small muted">链接由系统生成，绑定当前校区与归属顾问；家长提交后自动进入「试听转化」与「线索」。</em>
             </span>
             <span class="switch" :class="{ on: aiForm.aiConfig.aiLinkEnabled }" aria-hidden="true"><i></i></span>
           </button>
+          <div v-if="linkBlockedText" class="field-note warn">{{ linkBlockedText }}</div>
           <template v-if="aiForm.aiConfig.aiLinkEnabled">
             <div class="field-row">
               <div class="field">
                 <label>链接类型</label>
-                <select v-model="aiForm.aiConfig.aiLinkType" class="input">
+                <select v-model="aiForm.aiConfig.aiLinkType" class="select">
                   <option value="TRIAL">试听预约</option>
                   <option value="SHOP">报名商城</option>
                   <option value="BOTH">两者</option>
@@ -363,43 +370,57 @@
               </div>
               <div class="field">
                 <label>有效期（天）</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkExpireDays" type="number" min="1" max="30" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkExpireDays" type="number" min="1" max="30" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkExpireDays }" :aria-invalid="!!fieldErrors.aiLinkExpireDays" />
+                <div v-if="fieldErrors.aiLinkExpireDays" class="field-error">{{ fieldErrors.aiLinkExpireDays }}</div>
               </div>
             </div>
             <div class="field-row">
               <div class="field">
                 <label>使用次数上限</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkMaxUses" type="number" min="1" max="5" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkMaxUses" type="number" min="1" max="5" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkMaxUses }" :aria-invalid="!!fieldErrors.aiLinkMaxUses" />
+                <div v-if="fieldErrors.aiLinkMaxUses" class="field-error">{{ fieldErrors.aiLinkMaxUses }}</div>
               </div>
               <div class="field">
                 <label>同会话冷却（小时）</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkCooldownHours" type="number" min="1" max="168" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkCooldownHours" type="number" min="1" max="168" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkCooldownHours }" :aria-invalid="!!fieldErrors.aiLinkCooldownHours" />
+                <div v-if="fieldErrors.aiLinkCooldownHours" class="field-error">{{ fieldErrors.aiLinkCooldownHours }}</div>
               </div>
             </div>
             <div class="field-row">
               <div class="field">
                 <label>7 天上限</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkMaxPer7Days" type="number" min="1" max="5" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkMaxPer7Days" type="number" min="1" max="5" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkMaxPer7Days }" :aria-invalid="!!fieldErrors.aiLinkMaxPer7Days" />
+                <div v-if="fieldErrors.aiLinkMaxPer7Days" class="field-error">{{ fieldErrors.aiLinkMaxPer7Days }}</div>
               </div>
               <div class="field">
                 <label>30 天上限</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkMaxPer30Days" type="number" min="1" max="10" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkMaxPer30Days" type="number" min="1" max="10" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkMaxPer30Days }" :aria-invalid="!!fieldErrors.aiLinkMaxPer30Days" />
+                <div v-if="fieldErrors.aiLinkMaxPer30Days" class="field-error">{{ fieldErrors.aiLinkMaxPer30Days }}</div>
               </div>
             </div>
             <div class="field-row">
               <div class="field">
                 <label>机构日上限（条）</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkOrgDailyLimit" type="number" min="1" max="200" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkOrgDailyLimit" type="number" min="1" max="200" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkOrgDailyLimit }" :aria-invalid="!!fieldErrors.aiLinkOrgDailyLimit" />
+                <div v-if="fieldErrors.aiLinkOrgDailyLimit" class="field-error">{{ fieldErrors.aiLinkOrgDailyLimit }}</div>
               </div>
               <div class="field">
                 <label>意向阈值（分）</label>
-                <input v-model.number="aiForm.aiConfig.aiLinkIntentScore" type="number" min="50" max="95" class="input" />
+                <input v-model.number="aiForm.aiConfig.aiLinkIntentScore" type="number" min="50" max="95" class="input"
+                       :class="{ 'input-error': fieldErrors.aiLinkIntentScore }" :aria-invalid="!!fieldErrors.aiLinkIntentScore" />
+                <div v-if="fieldErrors.aiLinkIntentScore" class="field-error">{{ fieldErrors.aiLinkIntentScore }}</div>
               </div>
             </div>
             <div class="field-row">
               <div class="field">
-                <label>承接校区策略</label>
-                <select v-model="aiForm.aiConfig.aiLinkOwnerStrategy" class="input">
+                <label>归属顾问策略</label>
+                <select v-model="aiForm.aiConfig.aiLinkOwnerStrategy" class="select">
                   <option value="LEAD_FIRST">线索负责人优先</option>
                   <option value="PHONE_FIRST">同手机号线索优先</option>
                   <option value="KF_DEFAULT">客服默认顾问优先</option>
@@ -407,9 +428,25 @@
                 </select>
               </div>
               <div class="field">
-                <label>默认归属顾问 ID</label>
-                <input v-model="aiForm.aiConfig.aiLinkDefaultOwnerId" class="input"
-                       placeholder="留空则由校区负责人兜底" />
+                <label>默认归属顾问</label>
+                <select v-model="aiForm.aiConfig.aiLinkDefaultOwnerId" class="select"
+                        :class="{ 'input-error': fieldErrors.aiLinkDefaultOwnerId }"
+                        :aria-invalid="!!fieldErrors.aiLinkDefaultOwnerId">
+                  <option value="">留空（按策略兜底，无人则进公海）</option>
+                  <option v-for="m in ownerOptions" :key="m.id" :value="String(m.id)">
+                    {{ m.name }} · {{ roleName(m.role) }}{{ m.campusName ? ' · ' + m.campusName : '' }}
+                  </option>
+                  <option v-if="orphanOwner" :value="aiForm.aiConfig.aiLinkDefaultOwnerId">
+                    已保存顾问 #{{ aiForm.aiConfig.aiLinkDefaultOwnerId }}（当前成员列表不可用）
+                  </option>
+                </select>
+                <div v-if="fieldErrors.aiLinkDefaultOwnerId" class="field-error">{{ fieldErrors.aiLinkDefaultOwnerId }}</div>
+                <div v-if="ownerMembersError" class="field-note warn">
+                  成员列表加载失败：{{ ownerMembersError }}
+                  <button type="button" class="btn-link" :disabled="ownerMembersLoading" @click="loadOwnerMembers">
+                    {{ ownerMembersLoading ? '重试中…' : '重试' }}
+                  </button>
+                </div>
               </div>
             </div>
             <div class="field">
@@ -418,11 +455,11 @@
                      placeholder="我把试听预约链接发您，选个方便的时间就行～" />
             </div>
             <div class="field-row">
-              <button type="button" class="mini-toggle" :class="{ on: aiForm.aiConfig.aiLinkTodo }"
+              <button type="button" class="mini-toggle link-todo-toggle" :class="{ on: aiForm.aiConfig.aiLinkTodo }"
                       @click="aiForm.aiConfig.aiLinkTodo = !aiForm.aiConfig.aiLinkTodo">
                 发送后建 2 小时待办
               </button>
-              <button type="button" class="mini-toggle" :class="{ on: aiForm.aiConfig.aiLinkAfterSendHandoff }"
+              <button type="button" class="mini-toggle link-todo-toggle" :class="{ on: aiForm.aiConfig.aiLinkAfterSendHandoff }"
                       @click="aiForm.aiConfig.aiLinkAfterSendHandoff = !aiForm.aiConfig.aiLinkAfterSendHandoff">
                 发送后追加转人工待办
               </button>
@@ -431,7 +468,11 @@
               链接由系统生成，绑定当前校区与归属顾问；不会引用学员名单、成绩与联系方式。
             </div>
           </template>
-          <div class="small muted" style="margin-top: 6px">
+        </div>
+
+        <div class="ai-section">
+          <div class="ai-title">暂未接入的知识源</div>
+          <div class="small muted">
             P2 知识源（转介绍奖励、积分礼品、续费政策、口碑）暂未接入，后续按需开放。
           </div>
         </div>
@@ -467,7 +508,9 @@
           <div class="field">
             <label>每日 AI 自动回复上限</label>
             <input v-model="aiForm.aiMax" type="number" min="1" max="200" class="input"
+                   :class="{ 'input-error': fieldErrors.aiMax }" :aria-invalid="!!fieldErrors.aiMax"
                    placeholder="留空则使用全局上限" />
+            <div v-if="fieldErrors.aiMax" class="field-error">{{ fieldErrors.aiMax }}</div>
           </div>
         </div>
 
@@ -552,10 +595,26 @@
           </div>
         </div>
 
+        <div v-if="previewWarnings.length" class="warn-panel" role="status">
+          <div class="warn-head">配置提示（{{ previewWarnings.length }}）</div>
+          <ul class="warn-list">
+            <li v-for="(w, i) in previewWarnings" :key="i" :class="{ danger: w.includes('公海') }">
+              <b v-if="w.includes('公海')">公海风险：</b>{{ w }}
+            </li>
+          </ul>
+        </div>
+
         <div class="info-line">知识源实时读取「校区、课程、班级、知识库、学员档案」，资料修改后立即生效。</div>
 
-        <button class="btn btn-primary btn-block" :disabled="aiSaving" @click="saveAi">
-          {{ aiSaving ? '保存中…' : '保存 AI 接待配置' }}
+        <div v-if="validationMessages.length" class="warn-panel danger" role="alert">
+          <div class="warn-head">还有 {{ validationMessages.length }} 项配置需要修改</div>
+          <ul class="warn-list">
+            <li v-for="msg in validationMessages" :key="msg">{{ msg }}</li>
+          </ul>
+        </div>
+
+        <button class="btn btn-primary btn-block" :disabled="aiSaving || hasFieldErrors" @click="saveAi">
+          {{ aiSaving ? '保存中…' : (hasFieldErrors ? '请先修改配置' : '保存 AI 接待配置') }}
         </button>
       </div>
     </Drawer>
@@ -565,7 +624,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { api } from '../../api'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
@@ -634,6 +694,16 @@ const tones = [
   { value: 'CONCISE', label: '简短直接', desc: '一句话说重点' }
 ]
 const sources = ref({})
+const sourcesLoading = ref(false)
+const sourcesLoaded = ref(false)
+const sourcesError = ref('')
+const previewWarnings = ref([])
+const ownerMembers = ref([])
+const ownerMembersLoading = ref(false)
+const ownerMembersError = ref('')
+const aiBaseline = ref('')
+const autoOffShop = ref(false)
+const autoOffLink = ref(false)
 const previewMessages = ref([])
 const previewInput = ref('')
 const previewTyping = ref(false)
@@ -703,8 +773,139 @@ const previewQuestions = computed(() => {
 })
 const sourceLabel = (key) => scopeItems.find((item) => item.key === key)?.label || key
 const sourceCountText = (key) => {
+  if (sourcesError.value) return '，加载失败，暂时无法判断'
   const count = sources.value[key]?.count ?? 0
   return count > 0 ? `，当前可用 ${count} 条` : '，当前暂无可用内容'
+}
+
+const ROLE_NAMES = { BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PLATFORM_ADMIN: '平台管理员', FINANCE: '财务' }
+const roleName = (role) => ROLE_NAMES[role] || role || '成员'
+const toInt = (value) => {
+  if (value === '' || value === null || value === undefined) return null
+  const number = Number(value)
+  return Number.isInteger(number) ? number : null
+}
+const clampNumber = (value, fallback, min, max) => {
+  const number = toInt(value)
+  return number === null ? fallback : Math.min(max, Math.max(min, number))
+}
+
+const shopCount = computed(() => Number(sources.value.SHOP?.count || 0))
+// null 表示知识源还没加载成功：此时不做「空数据」判断，避免接口失败被当成没有课程
+const shopAvailable = computed(() => (sourcesLoaded.value ? shopCount.value > 0 : null))
+const shopUnavailableText = computed(() => {
+  if (sourcesError.value) return ''
+  if (sourcesLoading.value && !sourcesLoaded.value) return '正在加载商城课程，暂时无法判断是否可开启。'
+  if (autoOffShop.value && !aiForm.aiConfig.includeShop) {
+    return '已自动关闭：当前没有可报课程，请先到『报名商城』上架课程。'
+  }
+  if (shopAvailable.value === false) return '当前没有可报课程，开启前请先到『报名商城』上架课程。'
+  return ''
+})
+
+const ownerOptions = computed(() => ownerMembers.value.filter((m) =>
+  ['SALES', 'BOSS'].includes(m.role) && (!m.status || m.status === 'ACTIVE')))
+const ownerIds = computed(() => new Set(ownerOptions.value.map((m) => String(m.id))))
+const orphanOwner = computed(() => {
+  const id = String(aiForm.aiConfig.aiLinkDefaultOwnerId || '')
+  return !!id && ownerMembers.value.length > 0 && !ownerIds.value.has(id)
+})
+
+const linkPrerequisitesMet = computed(() =>
+  !!aiForm.aiConfig.includeShop || aiForm.aiScope.includes('TRIAL'))
+const linkBlockedText = computed(() => {
+  if (linkPrerequisitesMet.value) return ''
+  if (autoOffLink.value && !aiForm.aiConfig.aiLinkEnabled) {
+    return '已自动关闭：需要先开启「报名商城」或勾选「试听政策」。'
+  }
+  return '需先开启「报名商城」或勾选「试听政策」知识源；条件不满足时不能开启，已开启的仍可直接关闭。'
+})
+// 文案跟着配置走：冷却不再写死 24 小时，7 天/30 天与机构日上限一起说明
+const linkFrequencyText = computed(() => {
+  const cooldown = clampNumber(aiForm.aiConfig.aiLinkCooldownHours, 24, 1, 168)
+  const per7 = clampNumber(aiForm.aiConfig.aiLinkMaxPer7Days, 2, 1, 5)
+  const per30 = clampNumber(aiForm.aiConfig.aiLinkMaxPer30Days, 3, 1, 10)
+  const daily = clampNumber(aiForm.aiConfig.aiLinkOrgDailyLimit, 50, 1, 200)
+  return `开启后，AI 识别到家长有试听意向时，会在文字回复后自动发一条报名链接；同一家长 ${cooldown} 小时内最多 1 次，7 天内最多 ${per7} 次、30 天内最多 ${per30} 次，全机构每天最多 ${daily} 条。`
+})
+
+const fieldErrors = computed(() => {
+  const errors = {}
+  const check = (key, label, min, max, active = true) => {
+    if (!active) return
+    const raw = aiForm.aiConfig[key]
+    if (raw === '' || raw === null || raw === undefined) {
+      errors[key] = `${label}需在 ${min}–${max} 之间，不能为空`
+      return
+    }
+    const number = toInt(raw)
+    if (number === null) {
+      errors[key] = `${label}只能填整数`
+      return
+    }
+    if (number < min || number > max) {
+      errors[key] = `${label}需在 ${min}–${max} 之间（当前 ${number}）`
+    }
+  }
+  check('shopTopCourses', '商城课程数', 1, 12, aiForm.aiConfig.includeShop)
+  if (aiForm.aiConfig.aiLinkEnabled) {
+    check('aiLinkExpireDays', '链接有效期', 1, 30)
+    check('aiLinkMaxUses', '使用次数上限', 1, 5)
+    check('aiLinkCooldownHours', '同会话冷却', 1, 168)
+    check('aiLinkMaxPer7Days', '7 天上限', 1, 5)
+    check('aiLinkMaxPer30Days', '30 天上限', 1, 10)
+    check('aiLinkOrgDailyLimit', '机构日上限', 1, 200)
+    check('aiLinkIntentScore', '意向阈值', 50, 95)
+    if (!errors.aiLinkMaxPer7Days && !errors.aiLinkMaxPer30Days
+        && toInt(aiForm.aiConfig.aiLinkMaxPer7Days) > toInt(aiForm.aiConfig.aiLinkMaxPer30Days)) {
+      errors.aiLinkMaxPer7Days = `7 天上限不能大于 30 天上限（${aiForm.aiConfig.aiLinkMaxPer30Days}）`
+    }
+    const owner = String(aiForm.aiConfig.aiLinkDefaultOwnerId || '').trim()
+    if (owner) {
+      if (!/^\d+$/.test(owner)) {
+        errors.aiLinkDefaultOwnerId = '请从成员列表选择归属顾问，不能填非数字内容'
+      } else if (ownerMembers.value.length && !ownerIds.value.has(owner)) {
+        errors.aiLinkDefaultOwnerId = '所选顾问不在当前机构成员列表中，请重新选择'
+      }
+    }
+  }
+  const max = aiForm.aiMax
+  if (max !== '' && max !== null && max !== undefined) {
+    const number = toInt(max)
+    if (number === null) errors.aiMax = '每日回复上限只能填整数'
+    else if (number < 1 || number > 200) errors.aiMax = '每日回复上限需在 1–200 之间'
+  }
+  return errors
+})
+const validationMessages = computed(() => Object.values(fieldErrors.value))
+const hasFieldErrors = computed(() => Object.keys(fieldErrors.value).length > 0)
+
+const numericConfigKeys = new Set(['maxChars', 'segments', 'shopTopCourses', 'aiLinkExpireDays',
+  'aiLinkMaxUses', 'aiLinkCooldownHours', 'aiLinkMaxPer7Days', 'aiLinkMaxPer30Days',
+  'aiLinkOrgDailyLimit', 'aiLinkIntentScore'])
+// 脏状态快照：打开时与保存后各记一次，关闭/遮罩/返回/Esc 前统一拦截
+const snapshotAi = () => {
+  const config = {}
+  Object.keys(aiForm.aiConfig).sort().forEach((key) => {
+    const value = aiForm.aiConfig[key]
+    config[key] = numericConfigKeys.has(key) ? String(value ?? '') : value
+  })
+  return JSON.stringify({
+    enabled: aiForm.aiEnabled,
+    scope: [...aiForm.aiScope].sort(),
+    prompt: aiForm.aiPrompt,
+    max: String(aiForm.aiMax ?? ''),
+    config,
+    handoff: handoffText.value,
+    blocked: blockedText.value
+  })
+}
+const aiDirty = computed(() => !!aiBaseline.value && snapshotAi() !== aiBaseline.value)
+
+const requestCloseAi = () => {
+  if (aiSaving.value) return
+  if (aiDirty.value && !window.confirm('AI 接待配置还有未保存的修改，确定关闭并放弃吗？')) return
+  aiOpen.value = false
 }
 
 const kfAi = (kf) => {
@@ -718,12 +919,68 @@ const kfAi = (kf) => {
   }
 }
 
+const applyAvailability = () => {
+  // 数据为空时不能把开关卡在开启态：自动关闭并保留原因，用户仍可再次点开
+  if (sourcesLoaded.value && shopCount.value === 0 && aiForm.aiConfig.includeShop) {
+    aiForm.aiConfig.includeShop = false
+    autoOffShop.value = true
+  }
+  if (!aiForm.aiConfig.includeShop && !aiForm.aiScope.includes('TRIAL') && aiForm.aiConfig.aiLinkEnabled) {
+    aiForm.aiConfig.aiLinkEnabled = false
+    autoOffLink.value = true
+  }
+}
+
 const loadSources = async () => {
+  if (sourcesLoading.value) return
+  sourcesLoading.value = true
+  sourcesError.value = ''
   try {
     sources.value = await api.wecomAiSources()
+    sourcesLoaded.value = true
+    const wasDirty = aiDirty.value
+    applyAvailability()
+    // 自动纠正不算用户修改：页面刚打开时同步基线，避免一进来就提示未保存
+    if (!wasDirty) aiBaseline.value = snapshotAi()
   } catch (e) {
+    // 失败 ≠ 空数据：保留未知态，给出错误与重试，不要把开关禁掉
     sources.value = {}
+    sourcesLoaded.value = false
+    sourcesError.value = e.message || '知识源加载失败'
+    notify(sourcesError.value)
+  } finally {
+    sourcesLoading.value = false
   }
+}
+
+const loadOwnerMembers = async () => {
+  if (ownerMembersLoading.value) return
+  ownerMembersLoading.value = true
+  ownerMembersError.value = ''
+  try {
+    ownerMembers.value = (await api.members()) || []
+  } catch (e) {
+    ownerMembersError.value = e.message || '成员列表加载失败'
+  } finally {
+    ownerMembersLoading.value = false
+  }
+}
+
+const toggleShopSource = () => {
+  if (!aiForm.aiConfig.includeShop && sourcesLoaded.value && shopCount.value === 0) {
+    autoOffShop.value = true
+    return notify('当前没有可报课程，请先到「报名商城」上架课程')
+  }
+  if (!aiForm.aiConfig.includeShop) autoOffShop.value = false
+  aiForm.aiConfig.includeShop = !aiForm.aiConfig.includeShop
+}
+
+const toggleAiLink = () => {
+  if (!aiForm.aiConfig.aiLinkEnabled && !linkPrerequisitesMet.value) {
+    return notify('请先开启「报名商城」或勾选「试听政策」')
+  }
+  if (!aiForm.aiConfig.aiLinkEnabled) autoOffLink.value = false
+  aiForm.aiConfig.aiLinkEnabled = !aiForm.aiConfig.aiLinkEnabled
 }
 
 const openAi = (kf) => {
@@ -734,6 +991,9 @@ const openAi = (kf) => {
   aiForm.aiPrompt = conf.aiPrompt
   aiForm.aiMax = conf.aiMax
   aiForm.aiConfig = { ...defaultAiConfig(), ...(conf.aiConfig || {}) }
+  // 顾问主键统一成字符串：select 的 option value 是字符串，避免数字/字符串不匹配显示为空
+  aiForm.aiConfig.aiLinkDefaultOwnerId = aiForm.aiConfig.aiLinkDefaultOwnerId == null
+    ? '' : String(aiForm.aiConfig.aiLinkDefaultOwnerId)
   if (!Array.isArray(aiForm.aiConfig.quickQuestions) || !aiForm.aiConfig.quickQuestions.length) {
     aiForm.aiConfig.quickQuestions = [...defaultQuickQuestions]
   }
@@ -741,14 +1001,30 @@ const openAi = (kf) => {
   blockedText.value = (aiForm.aiConfig.blockedTopics || []).join(',')
   quickEditing.value = false
   quickNew.value = ''
+  previewWarnings.value = []
+  autoOffShop.value = false
+  autoOffLink.value = false
+  // 打开时先纠正历史遗留的「条件不满足但链接仍开启」，避免开关卡在 disabled+on
+  if (!aiForm.aiConfig.includeShop && !aiForm.aiScope.includes('TRIAL') && aiForm.aiConfig.aiLinkEnabled) {
+    aiForm.aiConfig.aiLinkEnabled = false
+    autoOffLink.value = true
+  }
+  sourcesError.value = ''
   resetPreview()
+  aiBaseline.value = snapshotAi()
   aiOpen.value = true
   loadSources()
+  if (!ownerMembers.value.length && !ownerMembersError.value) loadOwnerMembers()
 }
 
 const splitList = (text) => String(text || '').split(/[,，、\s]+/).map((v) => v.trim()).filter(Boolean)
 
 const saveAi = async () => {
+  if (hasFieldErrors.value) {
+    notify(`还有 ${validationMessages.value.length} 项配置需要修改`)
+    document.querySelector('.drawer .field-error, .sheet .field-error')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
   aiSaving.value = true
   try {
     const payloadConfig = {
@@ -768,6 +1044,7 @@ const saveAi = async () => {
       aiConfig: payloadConfig
     })
     kfConfigs.value = { ...kfConfigs.value, [saved.openKfId]: saved }
+    aiBaseline.value = snapshotAi()
     notify('AI 接待配置已保存')
     aiOpen.value = false
   } catch (e) {
@@ -790,6 +1067,7 @@ const resetPreview = () => {
   previewMessages.value = []
   previewInput.value = ''
   previewTyping.value = false
+  previewWarnings.value = []
 }
 
 const sendPreview = async () => {
@@ -806,8 +1084,9 @@ const sendPreview = async () => {
       question: text,
       history
     })
-    if (result.warnings?.length) {
-      notify(result.warnings[0])
+    previewWarnings.value = Array.isArray(result.warnings) ? result.warnings : []
+    if (previewWarnings.value.some((w) => w.includes('公海'))) {
+      notify('配置提示：未设置默认归属顾问，新家长可能进入公海')
     }
     await sleep(600)
     const messages = result.messages || []
@@ -1074,10 +1353,38 @@ const copyText = async (text) => {
   }
 }
 
+// 取消试听政策且商城关闭时，链接条件不成立：自动关闭并说明原因，不能停在 disabled+on
+watch(() => [aiForm.aiConfig.includeShop, aiForm.aiScope.includes('TRIAL')], () => {
+  if (!aiOpen.value) return
+  if (aiForm.aiConfig.includeShop || aiForm.aiScope.includes('TRIAL')) {
+    autoOffLink.value = false
+    return
+  }
+  if (aiForm.aiConfig.aiLinkEnabled) {
+    aiForm.aiConfig.aiLinkEnabled = false
+    autoOffLink.value = true
+    notify('已关闭报名链接：需先开启报名商城或勾选试听政策')
+  }
+})
+
+const beforeUnload = (event) => {
+  if (!aiOpen.value || !aiDirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+onBeforeRouteLeave(() => {
+  if (!aiOpen.value || !aiDirty.value) return true
+  return window.confirm('AI 接待配置还有未保存的修改，确定离开吗？')
+})
+
 onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
   clock.value = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
   loadAll()
 })
+
+onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 </script>
 
 <style scoped>
@@ -1163,6 +1470,23 @@ onMounted(() => {
 .quick-chip.editable .x { border: none; background: none; padding: 0; width: 14px; height: 14px; line-height: 12px; border-radius: 50%; color: var(--cinnabar); font-size: 12px; }
 .quick-chip.editable .x:hover { background: #F3D7CF; }
 .chat-input-row { display: flex; gap: 6px; }
+.input-error,
+.input-error:focus { border-color: var(--cinnabar) !important; }
+.field-error { margin-top: 4px; color: var(--cinnabar); font-size: 11.5px; line-height: 1.45; }
+.field-note { font-size: 11.5px; line-height: 1.5; }
+.field-note.warn { color: #8A6410; background: #FBF5E6; border: 1px solid #EFE1BE; border-radius: 8px; padding: 7px 9px; }
+.warn-panel { border: 1px solid #EFE1BE; background: #FBF7EC; border-radius: var(--r-sm); padding: 9px 11px; }
+.warn-panel.danger { border-color: #E7C9BF; background: var(--cinnabar-soft); }
+.warn-head { font-size: 12px; font-weight: 600; color: #8A6410; }
+.warn-panel.danger .warn-head { color: var(--cinnabar); }
+.warn-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--ink-2); line-height: 1.5; }
+.warn-list li.danger { color: var(--cinnabar); font-weight: 600; }
+/* 两个链接待办开关在 390 下不能只有 28px 高 */
+.link-todo-toggle { min-height: 44px; height: auto; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; }
+@media (max-width: 860px) {
+  .link-todo-toggle { flex: 1 1 100%; min-height: 44px; }
+  .ai-section { padding: 12px; }
+}
 @keyframes chatBlink {
   0%, 60%, 100% { opacity: .25; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-2px); }

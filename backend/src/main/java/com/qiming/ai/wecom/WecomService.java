@@ -270,6 +270,9 @@ public class WecomService {
                         ? new LinkedHashMap<>((Map<String, Object>) map) : new LinkedHashMap<>();
                 // 新老字段统一夹紧：越界数值回落默认，非法类型回落到 TRIAL，不报 500
                 kf.setAiConfigJson(objectMapper.writeValueAsString(normalizeAiConfig(config)));
+            } catch (BizException e) {
+                // 归属顾问格式等业务校验要原样返回，不能被下面的通用提示吞掉
+                throw e;
             } catch (Exception e) {
                 throw new BizException("AI 接待策略保存失败");
             }
@@ -1914,8 +1917,16 @@ public class WecomService {
                         ? strategy : "LEAD_FIRST");
         Object owner = config.get("aiLinkDefaultOwnerId");
         String ownerText = owner == null ? "" : String.valueOf(owner).trim();
-        config.put("aiLinkDefaultOwnerId", ownerText.isEmpty() || "null".equalsIgnoreCase(ownerText)
-                ? null : longValue(ownerText));
+        if (ownerText.isEmpty() || "null".equalsIgnoreCase(ownerText)) {
+            config.put("aiLinkDefaultOwnerId", null);
+        } else {
+            Long ownerId = longValue(ownerText);
+            if (ownerId == null || ownerId <= 0) {
+                // 以前会静默清空，导致保存后归属顾问悄悄丢失；这里明确拒绝，让调用方纠正
+                throw new BizException("默认归属顾问格式不正确，请从成员列表重新选择");
+            }
+            config.put("aiLinkDefaultOwnerId", ownerId);
+        }
         String prefix = safeText(config.get("aiLinkPrefix"), "我把试听预约链接发您，选个方便的时间就行～");
         config.put("aiLinkPrefix", prefix.length() > 60 ? prefix.substring(0, 60) : prefix);
         return config;
