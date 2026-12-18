@@ -55,6 +55,7 @@ public class TrialInviteController {
     private final ScopeService scopeService;
     private final CampusService campusService;
     private final LessonConflictService lessonConflictService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
 
     @GetMapping("/trial-invites")
     public Result<List<Map<String, Object>>> list() {
@@ -291,9 +292,14 @@ public class TrialInviteController {
             lead.setCreatedAt(LocalDateTime.now());
             lead.setUpdatedAt(LocalDateTime.now());
             leadMapper.insert(lead);
+            // 邀约链接首次挂负责人：客户已有企微会话时补交接基线
+            readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                    "TRIAL_INVITE", LocalDateTime.now());
         } else {
+            boolean ownerChanged = false;
             if (lead.getOwnerId() == null && invite.getCreatedBy() != null) {
                 lead.setOwnerId(invite.getCreatedBy());
+                ownerChanged = true;
             }
             if (lead.getCampusId() == null) {
                 lead.setCampusId(invite.getCampusId());
@@ -313,6 +319,11 @@ public class TrialInviteController {
             lead.setLastFollowAt(LocalDateTime.now());
             lead.setUpdatedAt(LocalDateTime.now());
             leadMapper.updateById(lead);
+            // 老线索原本没负责人、这次归到邀约顾问名下：补交接基线
+            if (ownerChanged) {
+                readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                        "TRIAL_INVITE", LocalDateTime.now());
+            }
         }
 
         Map<String, Object> result = new LinkedHashMap<>();

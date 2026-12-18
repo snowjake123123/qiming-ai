@@ -34,6 +34,7 @@ import com.qiming.ai.service.LeadFollowupService;
 import com.qiming.ai.service.ParentAccountService;
 import com.qiming.ai.service.ReferralService;
 import com.qiming.ai.service.SettingService;
+import com.qiming.ai.wecom.WecomReadService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -72,6 +73,7 @@ public class LeadController {
     private final ReferralService referralService;
     private final DormantLeadService dormantLeadService;
     private final LeadFollowupService followupService;
+    private final WecomReadService readService;
     private final ObjectMapper objectMapper;
 
     private static final Pattern PHONE_PATTERN = Pattern.compile("^1\\d{10}$");
@@ -505,6 +507,8 @@ public class LeadController {
         leadMapper.updateById(lead);
         logClaim(lead.getId(), me, "CLAIM", "认领进入私海");
         dormantLeadService.clearOnFollow(lead);
+        // 公海认领：负责人从「无」变成当前用户，新负责人只承接最后一条我方回复之后的客户消息
+        readService.onOwnerChanged(UserContext.orgId(), lead.getExternalUserId(), me, "CLAIM", LocalDateTime.now());
         return Result.ok(refreshIntent(lead, "CLAIM", "认领进入私海"));
     }
 
@@ -550,6 +554,7 @@ public class LeadController {
         if (owner == null || !Objects.equals(owner.getOrgId(), UserContext.orgId())) {
             throw new BizException("顾问不存在");
         }
+        Long previousOwner = lead.getOwnerId();
         lead.setOwnerId(ownerId);
         lead.setClaimedAt(LocalDateTime.now());
         // 分配后同样从当天开始计算首响 / 回访，不继承公海或前任顾问的旧日期
@@ -561,6 +566,10 @@ public class LeadController {
         leadMapper.updateById(lead);
         logClaim(lead.getId(), ownerId, "ASSIGN", "分配给 " + owner.getName());
         dormantLeadService.transferWakeTodo(lead.getId(), ownerId);
+        // 只有负责人真的换了才写交接基线；同人重复分配不产生任何水位变化
+        if (!Objects.equals(previousOwner, ownerId)) {
+            readService.onOwnerChanged(UserContext.orgId(), lead.getExternalUserId(), ownerId, "ASSIGN", LocalDateTime.now());
+        }
         Map<String, Object> result = refreshIntent(lead, "ASSIGN", "分配给 " + owner.getName());
         result.put("ownerName", owner.getName());
         return Result.ok(result);
@@ -768,6 +777,7 @@ public class LeadController {
             }
         }
         int lessons = body.totalLessons() == null ? 0 : Math.max(0, body.totalLessons());
+        boolean noOwner = lead.getOwnerId() == null;
         Student student = new Student();
         student.setOrgId(UserContext.orgId());
         student.setCampusId(lead.getCampusId() != null ? lead.getCampusId() : campusService.currentCampusId());
@@ -789,6 +799,11 @@ public class LeadController {
         studentMapper.insert(student);
         parentAccountService.ensure(student);
         referralService.ensureReferralCode(student);
+        // 线索原本没有负责人、转化人成为学员分管人：补一次交接基线，历史消息不算新负责人的未读
+        if (noOwner) {
+            readService.onOwnerChanged(UserContext.orgId(), lead.getExternalUserId(), student.getOwnerId(),
+                    "CONVERT", LocalDateTime.now());
+        }
 
         EduOrder order = enrollmentService.createOrder(new EnrollmentService.OrderDraft(
                 student.getId(), body.courseId(), null, "ENROLL", lessons,

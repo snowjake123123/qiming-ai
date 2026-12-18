@@ -654,6 +654,8 @@ public class WecomService {
                 .stream().collect(Collectors.toMap(com.qiming.ai.entity.Student::getWecomExternalUserId,
                         s -> s, (a, b) -> a));
         // 未读按当前登录人的已读水位实时算：同一客户多条客服会话共用一条个人水位
+        // 负责人变更时基线可能没写成功，首次打开列表按「最后一条我方 OUT」兜底补齐，已有水位的客户不受影响
+        readService.ensureBaseline(orgId, UserContext.userId(), externalIds);
         Map<String, Integer> unread = readService.unreadByCustomer(orgId, UserContext.userId(), externalIds);
         return list.stream().map(c -> {
             Map<String, Object> view = new LinkedHashMap<>();

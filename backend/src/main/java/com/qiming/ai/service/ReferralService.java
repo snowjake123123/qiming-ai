@@ -45,6 +45,7 @@ public class ReferralService {
     private final ScopeService scopeService;
     private final CampusService campusService;
     private final NotificationService notificationService;
+    private final com.qiming.ai.wecom.WecomReadService readService;
 
     public record Draft(Long referrerStudentId, String referrerName, String referrerPhone,
                         String friendName, String friendPhone, String remark, String rewardType) {
@@ -115,6 +116,9 @@ public class ReferralService {
         lead.setCreatedAt(LocalDateTime.now());
         lead.setUpdatedAt(LocalDateTime.now());
         leadMapper.insert(lead);
+        // 转介绍线索首次挂负责人：客户已有企微会话时补交接基线
+        readService.onOwnerChanged(orgId, lead.getExternalUserId(), lead.getOwnerId(), "REFERRAL",
+                LocalDateTime.now());
 
         Referral referral = new Referral();
         referral.setOrgId(orgId);
