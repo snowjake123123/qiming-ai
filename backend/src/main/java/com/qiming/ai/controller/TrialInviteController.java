@@ -284,6 +284,11 @@ public class TrialInviteController {
                 Trial existing = trialMapper.selectById(link.getTrialId());
                 if (existing != null && "BOOKED".equals(existing.getStatus())
                         && Objects.equals(existing.getChildName(), childName)) {
+                    // 改期只允许原预约手机号：避免拿到链接的人改别人孩子的预约
+                    if (!blank(existing.getPhone()) && !existing.getPhone().equals(phone)) {
+                        throw new BizException("该链接已为「" + childName + "」预约，改期请使用原手机号（尾号 "
+                                + phoneTail(existing.getPhone()) + "），或联系老师重新获取链接");
+                    }
                     // 改期也要避开老师冲突，排除当前这条试听本身
                     checkTrialConflict(invite, existing.getId(), date, start, end);
                     existing.setTrialDate(date);
@@ -540,6 +545,11 @@ public class TrialInviteController {
         } catch (Exception e) {
             return "19:00";
         }
+    }
+
+    /** 只暴露手机号后四位，用于改期校验提示 */
+    private String phoneTail(String phone) {
+        return phone == null || phone.length() < 4 ? "" : phone.substring(phone.length() - 4);
     }
 
     private boolean blank(String value) {

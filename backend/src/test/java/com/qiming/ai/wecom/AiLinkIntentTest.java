@@ -2,6 +2,9 @@ package com.qiming.ai.wecom;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,5 +44,28 @@ class AiLinkIntentTest {
         assertTrue(AiLinkIntent.resendRequested("链接打不开"));
         assertTrue(AiLinkIntent.resendRequested("没收到，再发一次"));
         assertFalse(AiLinkIntent.resendRequested("可以先试听吗"));
+    }
+
+    @Test
+    void recentWindowFindsEarlierIntent() {
+        // 前一轮问过试听，最后一句只是闲聊，仍应识别
+        assertTrue(AiLinkIntent.byKeywords(List.of("可以先试听吗", "你们几点下班")));
+        // 弱意向在最近窗口内，且窗口里家长消息 >=2 条
+        assertTrue(AiLinkIntent.byKeywords(List.of("多少钱", "孩子五岁")));
+        assertFalse(AiLinkIntent.byKeywords(List.of("多少钱")));
+    }
+
+    @Test
+    void suppressWordAnywhereInWindowVetoes() {
+        assertFalse(AiLinkIntent.byKeywords(List.of("退费怎么算", "多少钱")));
+        assertFalse(AiLinkIntent.byKeywords(List.of("投诉", "可以先试听吗")));
+    }
+
+    @Test
+    void bothTypeSendsTwoLinks() {
+        assertEquals(List.of("TRIAL", "SHOP"), AiLinkIntent.linkKinds("BOTH"));
+        assertEquals(List.of("SHOP"), AiLinkIntent.linkKinds("shop"));
+        assertEquals(List.of("TRIAL"), AiLinkIntent.linkKinds("TRIAL"));
+        assertEquals(List.of("TRIAL"), AiLinkIntent.linkKinds(null));
     }
 }
