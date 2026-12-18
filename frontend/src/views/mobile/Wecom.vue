@@ -58,6 +58,7 @@
               <span class="ellipsis">{{ c.lastMessage || '暂无消息' }}</span>
               <em v-if="c.replyStatus === 'PENDING'" class="tag conv-tag tag-amber">待回复</em>
               <em v-else-if="c.replyStatus === 'AI_REPLIED'" class="tag conv-tag tag-plain">AI 已回</em>
+              <em v-else-if="c.replyStatus === 'REPLIED'" class="tag conv-tag tag-jade">已回复</em>
               <em class="tag conv-tag" :class="c.leadId ? 'tag-jade' : 'tag-plain'">
                 {{ c.leadId ? '线索 · ' + c.leadName : '未关联线索' }}
               </em>

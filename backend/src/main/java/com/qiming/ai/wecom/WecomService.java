@@ -689,17 +689,14 @@ public class WecomService {
 
     /**
      * 会话消息：默认返回最新的 200 条并按时间正序，长会话打开就能看到最新一条；
-     * 需要往前翻历史时把当前最早一条的 id 作为 beforeId 再取一页
+     * 需要往前翻历史时把当前最早一条的 id 作为 beforeId 再取一页。
+     * 同一客户可能由多个客服号接待（kf_demo_1 / kf_demo_2），这里按 externalUserId 合并返回全部客服号的消息，
+     * openKfId 参数仅为兼容旧前端保留，不再参与过滤，否则会只看到其中一个客服号的历史。
      */
     public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId, Long beforeId) {
         LambdaQueryWrapper<WecomMessage> query = new LambdaQueryWrapper<WecomMessage>()
                 .eq(WecomMessage::getOrgId, orgId)
                 .eq(WecomMessage::getExternalUserId, externalUserId);
-        if (notBlank(openKfId)) {
-            query.and(w -> w.eq(WecomMessage::getOpenKfId, openKfId)
-                    .or().isNull(WecomMessage::getOpenKfId)
-                    .or().eq(WecomMessage::getOpenKfId, ""));
-        }
         if (beforeId != null && beforeId > 0) {
             query.lt(WecomMessage::getId, beforeId);
         }

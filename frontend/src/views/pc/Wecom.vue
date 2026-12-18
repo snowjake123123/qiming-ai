@@ -142,6 +142,7 @@
                   <em class="kf-tag conv-kf">{{ kfLabel(c) }}</em>
                   <em v-if="c.replyStatus === 'PENDING'" class="kf-tag reply-pending">待回复</em>
                   <em v-else-if="c.replyStatus === 'AI_REPLIED'" class="kf-tag reply-ai">AI 已回</em>
+                  <em v-else-if="c.replyStatus === 'REPLIED'" class="kf-tag reply-done">已回复</em>
                   <!-- 线索/学员都未关联时只留一个「未关联」，避免两个同样的状态并排误导 -->
                   <em v-if="c.leadId" class="kf-tag lead-tag">线索 · {{ c.leadName }}</em>
                   <em v-if="c.studentId" class="kf-tag student-tag">学员 · {{ c.studentName }}</em>
@@ -971,10 +972,11 @@ const applyUnread = (externalUserId, unread, total) => {
 
 const latestMessageId = () => messages.value.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0)
 
-// 只有滚动条在底部才算「看到最新消息」，上翻历史时不推进水位
+// 只有消息容器滚到底部才算「看到最新消息」，上翻历史时不推进水位
 const isAtBottom = () => {
   const el = scrollBox.value
-  if (!el) return true
+  // 容器还没渲染 / 会话面板不可见时不能当作在底部，否则会在没看到最新消息时就清未读
+  if (!el) return false
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 12
 }
 
@@ -1014,6 +1016,9 @@ const markAllRead = async () => {
 }
 
 const onMessagesScroll = () => {
+  const el = scrollBox.value
+  // 用户手动上翻（离底部超过 40px）就停止自动贴底，之后不再推进已读
+  if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 40) stopPin()
   if (isAtBottom()) maybeMarkRead()
 }
 
@@ -1259,9 +1264,29 @@ const sendFile = async (event) => {
   }
 }
 
+// 滚到消息容器（不是 window）的真正底部：图片 / 字体 / 骨架屏替换会在异步渲染后继续撑高内容，
+// 短时间内持续贴底，用户手动上翻立即停止，保证 1440 与 390 打开会话都停在最新一条
+let pinTimer = null
+let pinGuardTimer = null
+
+const stopPin = () => {
+  if (pinTimer) { clearInterval(pinTimer); pinTimer = null }
+  if (pinGuardTimer) { clearTimeout(pinGuardTimer); pinGuardTimer = null }
+}
+
 const scrollBottom = async () => {
   await nextTick()
-  if (scrollBox.value) scrollBox.value.scrollTop = scrollBox.value.scrollHeight
+  const el = scrollBox.value
+  if (!el) return
+  const pin = () => {
+    if (scrollBox.value === el) el.scrollTop = el.scrollHeight
+  }
+  pin()
+  await new Promise((resolve) => requestAnimationFrame(() => resolve()))
+  pin()
+  stopPin()
+  pinTimer = setInterval(pin, 80)
+  pinGuardTimer = setTimeout(stopPin, 900)
 }
 
 const previewImage = (path) => {
@@ -1403,6 +1428,7 @@ const onPhoneQueryChange = (event) => {
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
+  stopPin()
   if (readChannel) readChannel.close()
   document.removeEventListener('visibilitychange', onVisibilityRefresh)
   window.removeEventListener('focus', onVisibilityRefresh)
@@ -1446,9 +1472,10 @@ onBeforeUnmount(() => {
 .student-tag { color: #1D6FA8; background: #E5F0FA; }
 .student-tag.off { color: var(--ink-3); background: #F1EFE7; }
 .kf-tag.off { color: var(--ink-3); background: #F1EFE7; }
-/* 会话状态：待回复用告警色，AI 已回用中性色，已回复不额外占位 */
+/* 会话状态：待回复用告警色，AI 已回用中性色，已回复用成功色（NULL 老会话不显示） */
 .reply-pending { color: #B7791F; background: #FDF3E1; }
 .reply-ai { color: var(--ink-3); background: #F1EFE7; }
+.reply-done { color: #1F6B4F; background: #E4F1E9; }
 .read-all { flex: none; font-size: 11px; padding: 0 8px; }
 .list-error-bar { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; border-bottom: 1px solid var(--c-danger); background: var(--c-danger-soft); color: var(--c-danger); font-size: 11.5px; }
 .list-error-bar span { flex: 1; min-width: 0; }
@@ -1617,6 +1644,8 @@ onBeforeUnmount(() => {
   .conv-head { padding: 10px 12px; }
   .conv-list { padding: 4px 8px 12px; }
   .conv-item { padding: 11px 8px; min-height: 68px; }
+  /* 「全部已读」在手机宽度补到 44px 触控高度（全局 .btn-sm 有 30px !important） */
+  .read-all { height: 44px !important; min-height: 44px; padding: 0 12px; }
   /* 手机列表不展示 kf_demo_1 这类内部客服标识，状态由「线索 / 学员 / 未关联」表达 */
   .conv-kf { display: none; }
   /* 会话头在手机上整体收起：返回与操作已移到唯一的手机顶栏 / 更多菜单 */
@@ -1626,17 +1655,17 @@ onBeforeUnmount(() => {
   .messages { padding: 12px 10px; }
   .composer { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); }
 }
-/* 桌面 / 平板：页面占满「视口 - PC 顶栏」的剩余高度，会话区自适应，
-   不再用 100vh - 190/215 的固定扣减，窗口高度或页头换行时输入框仍可见 */
+/* 桌面 / 平板：页面高度锁在「视口 - PC 顶栏」内，滚动交给消息容器。
+   之前是 height:auto + min-height:711px，消息区被内容撑高后自身不可滚动，
+   scrollHeight 恒等于 clientHeight，isAtBottom() 永远为 true，会在没看最新消息时清未读 */
 @media (min-width: 561px) {
   .wecom-page {
-    /* 内容高于视口时允许页面正常滚动，避免为了塞进固定高度把消息区压到 550 以下 */
-    height: auto;
-    min-height: calc(100vh - var(--pc-top-h, 70px));
-    min-height: calc(100dvh - var(--pc-top-h, 70px));
+    height: calc(100vh - var(--pc-top-h, 70px));
+    height: calc(100dvh - var(--pc-top-h, 70px));
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow: visible;
+    overflow: hidden;
     /* 全局 .page 的 48px 底部留白带 !important，这里显式收回，把高度让给消息区 */
     padding-top: 8px !important;
     padding-bottom: 2px !important;
@@ -1647,11 +1676,11 @@ onBeforeUnmount(() => {
   /* 桌面端把副标题让给消息区：标题与状态标签已足够说明模块 */
   .wecom-page .page-sub { display: none; }
   .wecom-page .page-head, .wecom-page .module-tabs { flex: none; }
-  /* 550 消息区 + 会话头/记忆卡/输入区，低于这个高度就让页面滚动而不是压缩消息区 */
-  .wecom-page .chat-shell { flex: 1 0 auto; min-height: 711px; height: auto; }
+  /* 会话区吃掉剩余高度，消息容器弹性收缩，输入框始终留在视口内 */
+  .wecom-page .chat-shell { flex: 1 1 auto; min-height: 0; height: auto; }
   .wecom-page .conv-panel, .wecom-page .chat-panel { height: auto; min-height: 0; }
+  .wecom-page .messages { flex: 1 1 auto; min-height: 0; }
   .wecom-page .chat-head { padding: 6px 14px; }
-  .wecom-page .messages { min-height: 550px; }
   .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
   .wecom-page .memory-card.collapsed { max-height: 45px; }
   .wecom-page .composer { padding: 4px 12px; }
