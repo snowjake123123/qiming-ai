@@ -1,0 +1,27 @@
+{
+  "todoToggles": [
+    {
+      "text": "发送后建 2 小时待办",
+      "width": 315,
+      "height": 44
+    },
+    {
+      "text": "发送后追加转人工待办",
+      "width": 315,
+      "height": 44
+    }
+  ],
+  "linkSectionScroll": {
+    "scrollWidth": 389,
+    "clientWidth": 389
+  },
+  "pageScroll": {
+    "innerWidth": 390,
+    "docScrollWidth": 390
+  },
+  "mobileErrors": [
+    "链接有效期需在 1–30 之间（当前 45）"
+  ],
+  "mobileInputBorder": "rgb(180, 35, 24)",
+  "saveDisabled": true
+}

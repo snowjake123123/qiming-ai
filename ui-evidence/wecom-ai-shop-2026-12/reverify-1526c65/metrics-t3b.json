@@ -1,0 +1,35 @@
+{
+  "A_initial": {
+    "shop": "true",
+    "link": "true",
+    "trialSelected": true
+  },
+  "A_afterUncheck": {
+    "shop": "false",
+    "link": "false",
+    "linkAriaDisabled": "true",
+    "toast": "已关闭报名链接：需先开启报名商城或勾选试听政策",
+    "blockedText": "已自动关闭：需要先开启「报名商城」或勾选「试听政策」。"
+  },
+  "A_clickWhenBlocked": {
+    "link": "false",
+    "toast": "请先开启「报名商城」或勾选「试听政策」"
+  },
+  "B": {
+    "shop": "false",
+    "shopAriaDisabled": "true",
+    "link": "false",
+    "linkAriaDisabled": "true",
+    "shopNote": "已自动关闭：当前没有可报课程，请先到『报名商城』上架课程。",
+    "linkNote": "已自动关闭：需要先开启「报名商城」或勾选「试听政策」。",
+    "shopCountText": "报名商城 已上架课程、适龄、课时、价格与可报班级（来自『报名商城』）；价格受「允许引用价格口径」控制。，当前暂无可用内容"
+  },
+  "B_clickShop": {
+    "shop": "false",
+    "toast": "当前没有可报课程，请先到「报名商城」上架课程"
+  },
+  "B_clickLink": {
+    "link": "false",
+    "toast": "请先开启「报名商城」或勾选「试听政策」"
+  }
+}

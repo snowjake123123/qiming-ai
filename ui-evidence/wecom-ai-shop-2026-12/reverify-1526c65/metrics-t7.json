@@ -1,0 +1,19 @@
+{
+  "orphan": {
+    "selectedValue": "999",
+    "selectedText": " 已保存顾问 #999（当前成员列表不可用） ",
+    "error": "所选顾问不在当前机构成员列表中，请重新选择",
+    "saveDisabled": true,
+    "warningPanel": "还有 1 项配置需要修改所选顾问不在当前机构成员列表中，请重新选择"
+  },
+  "tabFound": 1,
+  "inAppUrl": "http://127.0.0.1:5173/pc/wecom-accounts",
+  "inAppBack": {
+    "dialog": {
+      "type": "confirm",
+      "message": "AI 接待配置还有未保存的修改，确定离开吗？"
+    },
+    "url": "http://127.0.0.1:5173/pc/wecom-accounts",
+    "drawerVisible": true
+  }
+}

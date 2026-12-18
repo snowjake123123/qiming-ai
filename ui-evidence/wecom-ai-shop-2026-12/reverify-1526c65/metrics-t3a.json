@@ -1,0 +1,18 @@
+{
+  "A_initial": {
+    "shop": "true",
+    "link": "true",
+    "trialSelected": true
+  },
+  "A_afterUncheck": {
+    "shop": "false",
+    "link": "false",
+    "linkAriaDisabled": "true",
+    "toast": "已关闭报名链接：需先开启报名商城或勾选试听政策",
+    "blockedText": "已自动关闭：需要先开启「报名商城」或勾选「试听政策」。"
+  },
+  "A_clickWhenBlocked": {
+    "link": "false",
+    "toast": "请先开启「报名商城」或勾选「试听政策」"
+  }
+}

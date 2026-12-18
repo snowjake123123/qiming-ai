@@ -1,0 +1,90 @@
+{
+  "outOfRange": [
+    "商城课程数需在 1–12 之间（当前 99）",
+    "链接有效期需在 1–30 之间（当前 45）",
+    "使用次数上限需在 1–5 之间（当前 9）",
+    "同会话冷却需在 1–168 之间（当前 200）",
+    "7 天上限需在 1–5 之间（当前 9）",
+    "30 天上限需在 1–10 之间（当前 20）",
+    "机构日上限需在 1–200 之间（当前 500）",
+    "意向阈值需在 50–95 之间（当前 10）",
+    "每日回复上限需在 1–200 之间"
+  ],
+  "borders": {
+    "有效期（天）": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "使用次数上限": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "同会话冷却（小时）": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "7 天上限": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "30 天上限": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "机构日上限（条）": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "意向阈值（分）": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "商城知识最多引用课程数": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    },
+    "每日 AI 自动回复上限": {
+      "cls": "input input-error",
+      "borderColor": "rgb(180, 35, 24)",
+      "ariaInvalid": "true"
+    }
+  },
+  "saveDisabled": true,
+  "saveText": "请先修改配置",
+  "validationPanel": "还有 9 项配置需要修改商城课程数需在 1–12 之间（当前 99）链接有效期需在 1–30 之间（当前 45）使用次数上限需在 1–5 之间（当前 9）同会话冷却需在 1–168 之间（当前 200）7 天上限需在 1–5 之间（当前 9）30 天上限需在 1–10 之间（当前 20）机构日上限需在 1–200 之间（当前 500）意向阈值需在 50–95 之间（当前 10）每日回复上限需在 1–200 之间",
+  "sevenOverThirty": "7 天上限不能大于 30 天上限（3）",
+  "sevenOverThirtyOtherErrors": [
+    "7 天上限不能大于 30 天上限（3）"
+  ],
+  "ownerControlTag": "SELECT",
+  "ownerOptions": [
+    "留空（按策略兜底，无人则进公海）",
+    "陈曦 · 校长 · 城东校区",
+    "王婷 · 招生顾问 · 城东校区"
+  ],
+  "ownerFreeTextInputs": 0,
+  "ownerErrorAfterValidPick": 0,
+  "freqDefault": "开启后，AI 识别到家长有试听意向时，会在文字回复后自动发一条报名链接；同一家长 24 小时内最多 1 次，7 天内最多 5 次、30 天内最多 3 次，全机构每天最多 50 条。",
+  "v7After": "4",
+  "v30After": "8",
+  "v7After30": "4",
+  "freqChanged": "开启后，AI 识别到家长有试听意向时，会在文字回复后自动发一条报名链接；同一家长 48 小时内最多 1 次，7 天内最多 4 次、30 天内最多 8 次，全机构每天最多 120 条。",
+  "p2SectionTitle": "暂未接入的知识源",
+  "ownerStrategyLabel": [
+    "归属顾问策略",
+    "默认归属顾问"
+  ],
+  "oldCampusStrategyLabelCount": 0,
+  "drawerScrollWidth": {
+    "scrollWidth": 559,
+    "clientWidth": 559
+  }
+}

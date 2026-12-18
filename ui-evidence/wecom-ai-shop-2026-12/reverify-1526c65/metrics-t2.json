@@ -1,0 +1,61 @@
+{
+  "dialogs": [
+    {
+      "type": "confirm",
+      "message": "AI 接待配置还有未保存的修改，确定关闭并放弃吗？",
+      "action": "accept"
+    }
+  ],
+  "closeBtn": {
+    "drawerVisible": true,
+    "dialog": {
+      "type": "confirm",
+      "message": "AI 接待配置还有未保存的修改，确定关闭并放弃吗？",
+      "action": "dismiss"
+    }
+  },
+  "mask": {
+    "drawerVisible": true,
+    "dialog": {
+      "type": "confirm",
+      "message": "AI 接待配置还有未保存的修改，确定关闭并放弃吗？",
+      "action": "dismiss"
+    }
+  },
+  "esc": {
+    "drawerVisible": true,
+    "dialog": {
+      "type": "confirm",
+      "message": "AI 接待配置还有未保存的修改，确定关闭并放弃吗？",
+      "action": "dismiss"
+    }
+  },
+  "back": {
+    "drawerVisible": true,
+    "dialog": {
+      "type": "beforeunload",
+      "message": "",
+      "action": "dismiss"
+    },
+    "url": "http://127.0.0.1:5173/pc/wecom-accounts"
+  },
+  "refresh": {
+    "dialog": {
+      "type": "beforeunload",
+      "message": "",
+      "action": "dismiss"
+    },
+    "url": "http://127.0.0.1:5173/pc/wecom-accounts",
+    "drawerVisible": true
+  },
+  "acceptClose": {
+    "drawerVisible": false,
+    "dialog": {
+      "type": "confirm",
+      "message": "AI 接待配置还有未保存的修改，确定关闭并放弃吗？",
+      "action": "accept"
+    }
+  },
+  "personaAfterDiscard": "课程顾问老师",
+  "personaAfterCancel": "城东校区资深课程顾问"
+}
