@@ -299,9 +299,34 @@ CREATE TABLE IF NOT EXISTS mkt_content (
   status VARCHAR(16) NOT NULL DEFAULT 'QUEUE' COMMENT 'QUEUE/PRODUCING/PUBLISHED',
   publish_date DATE,
   publish_url VARCHAR(300),
+  video_url VARCHAR(300),
+  cover_url VARCHAR(300),
   views INT DEFAULT 0,
   likes INT DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mkt_clone_video (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  org_id BIGINT NOT NULL,
+  campus_id BIGINT,
+  user_id BIGINT,
+  title VARCHAR(128) NOT NULL,
+  template_code VARCHAR(32) NOT NULL,
+  template_name VARCHAR(64),
+  script TEXT,
+  presenter_name VARCHAR(64),
+  photo_url VARCHAR(300) NOT NULL,
+  audio_url VARCHAR(300),
+  video_url VARCHAR(300),
+  cover_url VARCHAR(300),
+  duration_seconds INT DEFAULT 0,
+  engine VARCHAR(16) DEFAULT 'local' COMMENT 'omni/local',
+  provider_task_id VARCHAR(128),
+  status VARCHAR(16) DEFAULT 'PENDING' COMMENT 'PENDING/GENERATING/DONE/FAILED',
+  error_msg VARCHAR(500),
+  created_at DATETIME,
+  finished_at DATETIME
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS crm_renewal (

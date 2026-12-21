@@ -64,6 +64,21 @@ qiming:
       retention-days: ${REPORT_PDF_RETENTION_DAYS:7}
   # 供豆包拉取录音的公网地址（不带结尾斜杠）
   public-base-url: ${PUBLIC_BASE_URL:https://www.doudouteng.com/qiming}
+  # 内容工厂 · 克隆人视频：使用服务器上的 ffmpeg 合成竖屏口播视频
+  clone-video:
+    ffmpeg: ${CLONE_VIDEO_FFMPEG:/opt/qiming-ai/bin/ffmpeg}
+    font: ${CLONE_VIDEO_FONT:}
+    concurrency: ${CLONE_VIDEO_CONCURRENCY:2}
+    # 火山引擎 OmniHuman 2.0 口型同步：单图 + 音频驱动数字人口播，密钥走环境变量
+    omni:
+      access-key: ${VOLC_ACCESS_KEY_ID:}
+      secret-key: ${VOLC_SECRET_ACCESS_KEY:}
+      host: ${OMNI_HUMAN_HOST:https://visual.volcengineapi.com}
+      region: ${OMNI_HUMAN_REGION:cn-north-1}
+      service: ${OMNI_HUMAN_SERVICE:cv}
+      req-key: ${OMNI_HUMAN_REQ_KEY:realman_avatar_picture_omni20_cvtob}
+      poll-seconds: ${OMNI_HUMAN_POLL_SECONDS:10}
+      timeout-minutes: ${OMNI_HUMAN_TIMEOUT_MINUTES:30}
   # 课件在线化：页图只下发带水印的图片，短时播放凭证默认 90 分钟
   courseware:
     play-token-minutes: ${COURSEWARE_PLAY_MINUTES:90}

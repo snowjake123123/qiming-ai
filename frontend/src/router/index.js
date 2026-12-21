@@ -74,7 +74,7 @@ const routes = [
       { path: 'growth', component: () => import('../views/pc/Growth.vue'), meta: { title: '成长档案', sub: '学期能力变化可视化', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'lessons', component: () => import('../views/pc/Lessons.vue'), meta: { title: 'AI 助教备课', sub: '教学目标、流程与分层任务', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'assessment', component: () => import('../views/pc/Assessment.vue'), meta: { title: '新生潜能测评', sub: '六维雷达与 AI 解读', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
-      { path: 'marketing', component: () => import('../views/pc/Marketing.vue'), meta: { title: '内容工厂', sub: '口播脚本与发布队列', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
+      { path: 'marketing', component: () => import('../views/pc/Marketing.vue'), meta: { title: '内容工厂', sub: '口播脚本、克隆人视频与发布队列', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       // alias：历史上外部入口/收藏用 /pc/data-import 访问该页，需与 /pc/import 共用同一组件与 roles，
       // 否则会被最后的 catch-all 吞掉并静默跳登录页；写成别名后同样命中下面的 roles 守卫
       { path: 'import', alias: 'data-import', component: () => import('../views/pc/Import.vue'), meta: { title: '数据导入', sub: '学员 / 班级 / 员工账号批量建档', roles: ['BOSS', 'PLATFORM_ADMIN'] } },

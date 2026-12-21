@@ -23,6 +23,9 @@ public class MktContent {
     private String status;
     private LocalDate publishDate;
     private String publishUrl;
+    /** 克隆人视频成片地址（可选），入队后可直接在队列里预览 */
+    private String videoUrl;
+    private String coverUrl;
     private Integer views;
     private Integer likes;
     private LocalDateTime createdAt;

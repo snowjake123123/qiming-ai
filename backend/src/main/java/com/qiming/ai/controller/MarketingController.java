@@ -91,6 +91,20 @@ public class MarketingController {
         content.setContentType(Objects.toString(body.get("contentType"), "VIDEO"));
         content.setPlatform(Objects.toString(body.get("platform"), "抖音"));
         content.setScript(Objects.toString(body.get("script"), ""));
+        String videoUrl = Objects.toString(body.get("videoUrl"), "").trim();
+        if (!videoUrl.isEmpty()) {
+            if (!videoUrl.startsWith("/api/files/" + content.getOrgId() + "/")) {
+                throw new BizException("视频地址不合法");
+            }
+            content.setVideoUrl(videoUrl);
+        }
+        String coverUrl = Objects.toString(body.get("coverUrl"), "").trim();
+        if (!coverUrl.isEmpty()) {
+            if (!coverUrl.startsWith("/api/files/" + content.getOrgId() + "/")) {
+                throw new BizException("封面地址不合法");
+            }
+            content.setCoverUrl(coverUrl);
+        }
         content.setStatus("QUEUE");
         content.setViews(0);
         content.setLikes(0);

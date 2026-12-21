@@ -268,6 +268,12 @@ export const api = {
   aiMarketingScript: (payload) => http.post('/ai/marketing-script', payload),
   saveContent: (payload) => http.post('/marketing/contents', payload),
   updateContentStatus: (id, status, publishUrl) => http.put(`/marketing/contents/${id}/status`, { status, publishUrl }),
+  cloneVideoTemplates: () => http.get('/marketing/clone-videos/templates'),
+  cloneVideoOptions: () => http.get('/marketing/clone-videos/options'),
+  cloneVideos: () => http.get('/marketing/clone-videos'),
+  cloneVideo: (id) => http.get(`/marketing/clone-videos/${id}`),
+  createCloneVideo: (payload) => http.post('/marketing/clone-videos', payload),
+  deleteCloneVideo: (id) => http.delete(`/marketing/clone-videos/${id}`),
 
   renewals: (params) => http.get('/renewals', { params }),
   updateRenewal: (id, payload) => http.put(`/renewals/${id}`, payload),
