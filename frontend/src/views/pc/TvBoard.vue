@@ -351,6 +351,10 @@ const railLoop = computed(() => (railRows.value.length > 6
 
 const trendOption = computed(() => {
   const trend = data.value.trend || {}
+  const calm = document.documentElement.getAttribute('data-theme') === 'calm'
+  const palette = calm
+    ? { legend: '#C7D8F7', axis: '#2C4470', axisLabel: '#9DB4DC', name: '#86A3D3', grid: 'rgba(140, 170, 255, .10)', bar1: '#5B8CFF', bar2: '#F5B84B', bar3: '#A78BFA' }
+    : { legend: '#B9D6CF', axis: '#2C4744', axisLabel: '#9DB8B3', name: '#7EA39B', grid: 'rgba(255, 255, 255, .08)', bar1: '#38D6C8', bar2: '#F5B84B', bar3: '#7C9CFF' }
   return {
     backgroundColor: 'transparent',
     animationDuration: 700,
@@ -360,35 +364,35 @@ const trendOption = computed(() => {
       top: 4,
       itemWidth: 14,
       itemHeight: 8,
-      textStyle: { color: '#B9D6CF', fontSize: 14 }
+      textStyle: { color: palette.legend, fontSize: 14 }
     },
     xAxis: {
       type: 'category',
       data: trend.days || [],
-      axisLine: { lineStyle: { color: '#2C4744' } },
+      axisLine: { lineStyle: { color: palette.axis } },
       axisTick: { show: false },
-      axisLabel: { color: '#9DB8B3', fontSize: 14 }
+      axisLabel: { color: palette.axisLabel, fontSize: 14 }
     },
     yAxis: [
       {
         type: 'value',
         name: '数量',
-        nameTextStyle: { color: '#7EA39B', fontSize: 13 },
-        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, .08)' } },
-        axisLabel: { color: '#9DB8B3', fontSize: 13 }
+        nameTextStyle: { color: palette.name, fontSize: 13 },
+        splitLine: { lineStyle: { color: palette.grid } },
+        axisLabel: { color: palette.axisLabel, fontSize: 13 }
       },
       {
         type: 'value',
         name: '实收（元）',
-        nameTextStyle: { color: '#7EA39B', fontSize: 13 },
+        nameTextStyle: { color: palette.name, fontSize: 13 },
         splitLine: { show: false },
-        axisLabel: { color: '#9DB8B3', fontSize: 13 }
+        axisLabel: { color: palette.axisLabel, fontSize: 13 }
       }
     ],
     series: [
-      { name: '线索', type: 'bar', barMaxWidth: 26, data: trend.leads || [], itemStyle: { color: '#38D6C8' } },
-      { name: '试听', type: 'bar', barMaxWidth: 26, data: trend.trials || [], itemStyle: { color: '#F5B84B' } },
-      { name: '报名', type: 'bar', barMaxWidth: 26, data: trend.enrolls || [], itemStyle: { color: '#7C9CFF' } },
+      { name: '线索', type: 'bar', barMaxWidth: 26, data: trend.leads || [], itemStyle: { color: palette.bar1 } },
+      { name: '试听', type: 'bar', barMaxWidth: 26, data: trend.trials || [], itemStyle: { color: palette.bar2 } },
+      { name: '报名', type: 'bar', barMaxWidth: 26, data: trend.enrolls || [], itemStyle: { color: palette.bar3 } },
       {
         name: '实收',
         type: 'line',
@@ -597,7 +601,7 @@ onBeforeUnmount(() => {
   color: #E9F2EF;
   font-family: var(--sans);
   background:
-    radial-gradient(60% 60% at 8% 0%, rgba(23, 82, 74, 0.78) 0%, rgba(10, 32, 36, 0.96) 52%, #061318 100%);
+    radial-gradient(60% 60% at 8% 0%, #174A44 0%, #0A2024 52%, #061318 100%);
 }
 
 .tv-head { display: flex; align-items: center; justify-content: space-between; gap: clamp(12px, 1.2vw, 32px); flex-wrap: wrap; }
@@ -805,11 +809,101 @@ onBeforeUnmount(() => {
 .share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .share-actions .tool { min-height: 38px; }
 .share-actions .danger { border-color: rgba(214, 108, 78, .7); color: #F0B4A0; }
+
+/* 全局主题通用类（[data-theme] .brand/.seal、calm 的 .panel/h1/h2/.empty）会误伤大屏深色舞台，
+   这里用 .tv 作用域显式还原，保证两套主题都能正常显示 */
+.tv .brand { padding: 0 !important; border: 0 !important; }
+.tv .seal {
+  width: clamp(38px, 3vw, 74px) !important;
+  height: clamp(38px, 3vw, 74px) !important;
+  border: 2px solid var(--seal-border) !important;
+  border-radius: clamp(8px, 0.6vw, 14px) !important;
+  background: transparent !important;
+  color: #F0A47F !important;
+  font-family: var(--kai) !important;
+  font-size: clamp(14px, 1.05vw, 28px) !important;
+  letter-spacing: 2px !important;
+  transform: none !important;
+}
+.tv .brand-text h1 { color: #F6FBF7 !important; }
+.tv .block-title { color: #DCF3EC !important; }
+.tv .brand-text p { color: #93B5AD !important; }
+.tv .panel { background: linear-gradient(150deg, rgba(20, 74, 67, 0.46), rgba(7, 25, 29, 0.62)) !important; border-color: rgba(93, 214, 192, 0.16) !important; }
+.tv .empty { color: #6F958D !important; }
+
+/* Calm 蓝模式：大屏切到深海蓝舞台，避免蓝主题里仍是松绿旧色 */
+[data-theme="calm"] .tv { background: radial-gradient(60% 60% at 8% 0%, #1B3C7A 0%, #0A162E 52%, #060D1C 100%) !important; }
+[data-theme="calm"] .tv .brand-text h1 { color: #F4F8FF !important; }
+[data-theme="calm"] .tv .block-title { color: #DDE8FF !important; }
+[data-theme="calm"] .tv .brand-text p { color: #8FA9D8 !important; }
+[data-theme="calm"] .tv .dot { background: #5B8CFF; }
+[data-theme="calm"] .tv .seal { border-color: rgba(126, 166, 255, 0.75) !important; color: #9FC0FF !important; }
+[data-theme="calm"] .tv .clock b { color: #EAF1FF; }
+[data-theme="calm"] .tv .clock span { color: #8FA9D8; }
+[data-theme="calm"] .tv .panel { background: linear-gradient(150deg, rgba(28, 59, 112, 0.5), rgba(7, 15, 30, 0.68)) !important; border-color: rgba(112, 156, 255, 0.18) !important; }
+[data-theme="calm"] .tv .tool { border-color: rgba(112, 156, 255, 0.34); background: rgba(24, 48, 92, 0.5); color: #D6E4FF; }
+[data-theme="calm"] .tv .tool:hover { border-color: #7EA6FF; background: rgba(39, 76, 148, 0.6); }
+[data-theme="calm"] .tv .tool.primary { background: #2C5BE0; border-color: #2C5BE0; color: #fff; }
+[data-theme="calm"] .tv .tool:focus-visible { outline-color: #9FC0FF; }
+[data-theme="calm"] .tv .tab { color: #9BB4E0; }
+[data-theme="calm"] .tv .tab:hover { color: #E6F0FF; }
+[data-theme="calm"] .tv .tab.on { background: linear-gradient(120deg, #6C95FF, #2C5BE0); color: #fff; }
+[data-theme="calm"] .tv .tabs { border-bottom-color: rgba(112, 156, 255, 0.18); }
+[data-theme="calm"] .tv .tabs-tip,
+[data-theme="calm"] .tv .tv-foot,
+[data-theme="calm"] .tv .rail-foot { color: #7F9BC8; }
+[data-theme="calm"] .tv .kpi { background: linear-gradient(160deg, rgba(24, 52, 102, 0.4), rgba(6, 14, 28, 0.55)); border-color: rgba(112, 156, 255, 0.16); }
+[data-theme="calm"] .tv .kpi.money { background: linear-gradient(160deg, rgba(120, 63, 34, 0.35), rgba(18, 20, 28, 0.55)); border-color: rgba(255, 178, 122, 0.35); }
+[data-theme="calm"] .tv .kpi-label,
+[data-theme="calm"] .tv .risk-label { color: #9EB8E2; }
+[data-theme="calm"] .tv .kpi-value,
+[data-theme="calm"] .tv .risk-value { color: #F3F8FF; }
+[data-theme="calm"] .tv .kpi-value small,
+[data-theme="calm"] .tv .risk-value small { color: #8FA9D8; }
+[data-theme="calm"] .tv .kpi-hint,
+[data-theme="calm"] .tv .risk-hint,
+[data-theme="calm"] .tv .block-title em { color: #7F9BC8; }
+[data-theme="calm"] .tv .risk { background: rgba(8, 20, 42, 0.55); border-left-color: #3B6FE8; }
+[data-theme="calm"] .tv .risk.warn { border-left-color: #E2835B; }
+[data-theme="calm"] .tv .risk-empty { border-color: rgba(126, 155, 200, 0.3); }
+[data-theme="calm"] .tv .tt,
+[data-theme="calm"] .tv .lesson-row,
+[data-theme="calm"] .tv .rank-row,
+[data-theme="calm"] .tv .rail-row { background: rgba(8, 22, 46, 0.5); }
+[data-theme="calm"] .tv .tt { color: #9BB4E0; }
+[data-theme="calm"] .tv .tt b { color: #EAF1FF; }
+[data-theme="calm"] .tv .lesson-head { border-bottom-color: rgba(112, 156, 255, 0.14); color: #7F9BC8; }
+[data-theme="calm"] .tv .lesson-row { border-left-color: rgba(91, 140, 255, 0.55); }
+[data-theme="calm"] .tv .l-time b,
+[data-theme="calm"] .tv .l-main b,
+[data-theme="calm"] .tv .rk-name,
+[data-theme="calm"] .tv .rail-main b { color: #EDF3FF; }
+[data-theme="calm"] .tv .l-time em,
+[data-theme="calm"] .tv .l-main em,
+[data-theme="calm"] .tv .l-check em,
+[data-theme="calm"] .tv .rail-main em { color: #7F9BC8; }
+[data-theme="calm"] .tv .l-teacher { color: #C5D6F5; }
+[data-theme="calm"] .tv .l-check b.ok { color: #62E0B8; }
+[data-theme="calm"] .tv .l-check b.warn { color: #F0A16F; }
+[data-theme="calm"] .tv .rk { background: rgba(112, 156, 255, 0.16); color: #9FC0FF; }
+[data-theme="calm"] .tv .rk.channel { background: rgba(167, 139, 250, 0.18); color: #C4B5FD; }
+[data-theme="calm"] .tv .rank-row:first-of-type .rk { background: #F2C15C; color: #3A2A06; }
+[data-theme="calm"] .tv .rk-bar { background: rgba(255, 255, 255, 0.09); }
+[data-theme="calm"] .tv .rk-bar i { background: linear-gradient(90deg, #3B6FE8, #78A6FF); }
+[data-theme="calm"] .tv .rk-val { color: #DCE8FF; }
+[data-theme="calm"] .tv .rail-val { color: #9FC0FF; }
+[data-theme="calm"] .tv .mask { background: rgba(4, 10, 24, 0.72); color: #A9C0E8; }
+[data-theme="calm"] .tv .empty { color: #7F9BC8 !important; }
+[data-theme="calm"] .tv .notice { background: rgba(44, 91, 224, 0.28); color: #CFE0FF; }
+[data-theme="calm"] .tv .error { background: rgba(180, 35, 24, 0.26); color: #FFC3B4; }
+[data-theme="calm"] .tv .share-panel { background: #0B1B36; border-color: rgba(112, 156, 255, 0.25); }
 </style>
 
 <style>
-/* 大屏挂载时隐藏后台页头与侧栏，避免页面 H1 与屏内标题重叠 */
+/* 大屏挂载时隐藏后台顶栏、侧栏与页面主体，避免与屏内标题重叠 */
+body.tv-kiosk .topbar,
 body.tv-kiosk .side,
-body.tv-kiosk .top { display: none !important; }
+body.tv-kiosk .top,
+body.tv-kiosk .shell-body { display: none !important; }
 body.tv-kiosk .main { margin-left: 0 !important; padding: 0 !important; }
 </style>

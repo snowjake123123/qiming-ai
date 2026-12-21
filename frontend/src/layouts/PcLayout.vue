@@ -4,98 +4,38 @@
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <!-- 全局提示的屏幕阅读器播报区（视觉隐藏但仍可被朗读） -->
     <div class="sr-only" role="status" aria-live="polite">{{ liveText }}</div>
-    <aside class="side">
-      <div class="brand">
-        <div class="seal">启明</div>
-        <div>
-          <b>启明AI</b>
-          <span>{{ auth.user?.orgName || '教育机构' }}</span>
-        </div>
-      </div>
-      <div class="nav-search">
-        <input v-model.trim="menuKeyword" class="input" placeholder="搜索菜单，如 学员 / 审批" />
-      </div>
-      <nav class="nav">
-        <template v-for="(group, gi) in searchGroups" :key="group.title">
-          <button type="button" class="nav-group nav-toggle"
-                  :aria-expanded="String(isGroupOpen(group))"
-                  :aria-controls="'side-nav-group-' + gi"
-                  :aria-label="`${isGroupOpen(group) ? '收起' : '展开'}${group.title}分组`"
-                  @click="toggleGroup(group)">
-            <span>{{ group.title }}</span>
-            <span class="nav-caret" aria-hidden="true">{{ isGroupOpen(group) ? '▾' : '▸' }}</span>
-          </button>
-          <div v-show="isGroupOpen(group)" :id="'side-nav-group-' + gi" class="nav-items">
-            <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
-                         :class="{ on: route.path === item.path }"
-                         :aria-label="item.label
-                           + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
-                           + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
-              <Icon :name="item.icon" :size="17" />
-              <span>{{ item.label }}</span>
-              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
-              <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
-                {{ wecomUnread > 99 ? '99+' : wecomUnread }}
-              </i>
-            </router-link>
-          </div>
-        </template>
-        <div v-if="!searchGroups.length" class="small muted" style="padding: 10px 14px">没有匹配的菜单</div>
-      </nav>
 
-      <div class="side-foot">
-        <div class="quota">
-          <div class="row">
-            <span class="small muted">AI 积分余额</span>
-            <span class="spacer"></span>
-            <span class="small mono">{{ quota.remaining ?? '--' }} / {{ quota.capacity ?? quota.total ?? '--' }}</span>
-          </div>
-          <div class="progress" style="margin-top: 6px">
-            <i :style="{ width: usedPercent + '%', background: 'var(--cinnabar)' }"></i>
-          </div>
-          <div class="small muted" style="margin-top: 4px">
-            {{ quota.packageName || '套餐' }} · 模型：{{ quota.modelConfigured ? quota.model : '未配置' }}
-          </div>
-          <div v-if="quota.alertLevel && quota.alertLevel !== 'NORMAL'" class="small" style="margin-top: 4px; color: var(--seal-accent)">
-            {{ quota.alertLevel === 'EMPTY' ? '积分已用完，AI 功能暂停' : '积分不足，请及时充值' }}
-          </div>
-        </div>
-        <router-link to="/m/home" class="btn btn-sm btn-block" style="margin-bottom: 8px">
-          <Icon name="user" :size="14" /> 切换到手机端
-        </router-link>
-        <div class="user-row">
-          <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
-          <div class="meta">
-            <b>{{ auth.user?.name }}</b>
-            <span>{{ roleName(auth.user?.role) }} · {{ auth.user?.title }}</span>
-          </div>
-          <button class="btn btn-sm btn-ghost" title="修改密码" @click="pwdOpen = true">改密</button>
-          <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
-            <Icon name="logout" :size="15" />
-          </button>
-        </div>
-      </div>
-    </aside>
-
-    <div id="main-content" class="main" tabindex="-1">
-      <header class="top">
+    <header class="topbar">
+      <div class="topbar-left">
         <button class="menu-btn" aria-label="打开菜单" @click="menuOpen = true">
           <i></i><i></i><i></i>
         </button>
-        <div class="top-title">
-          <h1 class="crumb">{{ route.meta.title }}</h1>
-          <div class="muted small top-sub">{{ route.meta.sub }}</div>
-        </div>
-        <div class="row">
-          <router-link v-if="canSeeTodos" to="/pc/todos" class="top-action" title="待办">
-            <Icon name="bell" :size="16" /><span class="top-action-text">待办</span>
-            <i v-if="todoPending > 0" class="top-action-badge" aria-hidden="true">{{ todoPending > 99 ? '99+' : todoPending }}</i>
-          </router-link>
-          <router-link v-if="canSeeMessages" to="/pc/message-center" class="top-action" title="消息">
-            <Icon name="chat" :size="16" /><span class="top-action-text">消息</span>
-            <i v-if="messageUnread > 0" class="top-action-badge" aria-hidden="true">{{ messageUnread > 99 ? '99+' : messageUnread }}</i>
-          </router-link>
-          <span class="tag tag-plain today">{{ today }}</span>
+        <router-link to="/pc/dashboard" class="brand topbar-brand" aria-label="启明AI 工作台">
+          <div class="seal">启明</div>
+          <div class="brand-copy">
+            <b>启明AI</b>
+            <span>{{ auth.user?.orgName || '教育机构' }}</span>
+          </div>
+        </router-link>
+        <nav class="board-tabs" aria-label="业务板块">
+          <button v-for="group in visibleGroups" :key="group.title" type="button" class="board-tab"
+                  :class="{ on: group.title === activeBoardTitle }"
+                  :aria-current="group.title === activeBoardTitle ? 'page' : undefined"
+                  @click="goBoard(group)">
+            {{ group.title }}
+          </button>
+        </nav>
+      </div>
+      <div class="row topbar-actions">
+        <router-link v-if="canSeeTodos" to="/pc/todos" class="top-action" title="待办">
+          <Icon name="bell" :size="16" /><span class="top-action-text">待办</span>
+          <i v-if="todoPending > 0" class="top-action-badge" aria-hidden="true">{{ todoPending > 99 ? '99+' : todoPending }}</i>
+        </router-link>
+        <router-link v-if="canSeeMessages" to="/pc/message-center" class="top-action" title="消息">
+          <Icon name="chat" :size="16" /><span class="top-action-text">消息</span>
+          <i v-if="messageUnread > 0" class="top-action-badge" aria-hidden="true">{{ messageUnread > 99 ? '99+' : messageUnread }}</i>
+        </router-link>
+        <span class="tag tag-plain today">{{ today }}</span>
         <select v-if="campusSwitcher && campuses.length > 1" v-model="campusId" class="campus-select"
                 title="切换校区，数据按校区过滤" @change="changeCampus">
           <option v-if="canViewAllReports" value="">全部校区</option>
@@ -104,24 +44,89 @@
         <span v-if="auth.user?.platformAdmin && activeOrgName" class="tag tag-cinnabar org-tag">
           当前企业：{{ activeOrgName }}
         </span>
-          <router-link v-if="wecomManage" to="/pc/wecom" class="status-pill" :class="wecomTone">
-            <i></i>{{ wecomText }}
-          </router-link>
-          <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on"
-                       :aria-label="wecomUnread > 0 ? `处理家长企微消息，${wecomUnread} 条未读` : '处理家长企微消息'">
-            <i></i>处理家长企微消息
-            <em v-if="wecomUnread > 0" class="pill-badge">{{ wecomUnread > 99 ? '99+' : wecomUnread }}</em>
-          </router-link>
-          <button type="button" class="top-action theme-toggle"
-                  :title="`当前主题：${themeName}，点击切换为${nextThemeName}`"
-                  :aria-label="`当前主题：${themeName}，点击切换为${nextThemeName}`"
-                  @click="toggleTheme">
-            <Icon name="theme" :size="16" />
-            <span class="top-action-text">{{ theme === LEGACY ? '经典松绿' : 'Calm' }}</span>
-          </button>
+        <router-link v-if="wecomManage" to="/pc/wecom" class="status-pill" :class="wecomTone">
+          <i></i>{{ wecomText }}
+        </router-link>
+        <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on"
+                     :aria-label="wecomUnread > 0 ? `处理家长企微消息，${wecomUnread} 条未读` : '处理家长企微消息'">
+          <i></i>处理家长企微消息
+          <em v-if="wecomUnread > 0" class="pill-badge">{{ wecomUnread > 99 ? '99+' : wecomUnread }}</em>
+        </router-link>
+        <button type="button" class="top-action theme-toggle"
+                :title="`当前主题：${themeName}，点击切换为${nextThemeName}`"
+                :aria-label="`当前主题：${themeName}，点击切换为${nextThemeName}`"
+                @click="toggleTheme">
+          <Icon name="theme" :size="16" />
+          <span class="top-action-text">{{ theme === LEGACY ? '经典松绿' : 'Calm' }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="shell-body">
+      <aside class="side">
+        <div class="side-board">
+          <span class="side-eyebrow">当前板块</span>
+          <b>{{ activeBoard.title || '业务菜单' }}</b>
         </div>
-      </header>
-      <router-view />
+        <div class="nav-search">
+          <input v-model.trim="menuKeyword" class="input" placeholder="搜索全部菜单，如 学员 / 审批" />
+        </div>
+        <nav class="nav" aria-label="当前板块菜单">
+          <div v-if="menuKeyword" class="nav-result-label">搜索结果 · {{ sideItems.length }} 项</div>
+          <router-link v-for="item in sideItems" :key="item.path" :to="item.path" class="nav-item"
+                       :class="{ on: route.path === item.path }" @click="menuKeyword = ''"
+                       :aria-label="item.label
+                         + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
+                         + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
+            <Icon :name="item.icon" :size="17" />
+            <span>{{ item.label }}</span>
+            <em v-if="menuKeyword && item.boardTitle" class="nav-board-tag">{{ item.boardTitle }}</em>
+            <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
+            <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
+              {{ wecomUnread > 99 ? '99+' : wecomUnread }}
+            </i>
+          </router-link>
+          <div v-if="!sideItems.length" class="small muted nav-empty">没有匹配的菜单</div>
+        </nav>
+
+        <div class="side-foot">
+          <div class="quota">
+            <div class="row">
+              <span class="small muted">AI 积分余额</span>
+              <span class="spacer"></span>
+              <span class="small mono">{{ quota.remaining ?? '--' }} / {{ quota.capacity ?? quota.total ?? '--' }}</span>
+            </div>
+            <div class="progress" style="margin-top: 6px">
+              <i :style="{ width: usedPercent + '%', background: 'var(--cinnabar)' }"></i>
+            </div>
+            <div class="small muted" style="margin-top: 4px">
+              {{ quota.packageName || '套餐' }} · 模型：{{ quota.modelConfigured ? quota.model : '未配置' }}
+            </div>
+            <div v-if="quota.alertLevel && quota.alertLevel !== 'NORMAL'" class="small" style="margin-top: 4px; color: var(--seal-accent)">
+              {{ quota.alertLevel === 'EMPTY' ? '积分已用完，AI 功能暂停' : '积分不足，请及时充值' }}
+            </div>
+          </div>
+          <router-link to="/m/home" class="btn btn-sm btn-block" style="margin-bottom: 8px">
+            <Icon name="user" :size="14" /> 切换到手机端
+          </router-link>
+          <div class="user-row">
+            <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
+            <div class="meta">
+              <b>{{ auth.user?.name }}</b>
+              <span>{{ roleName(auth.user?.role) }} · {{ auth.user?.title }}</span>
+            </div>
+            <button class="btn btn-sm btn-ghost" title="修改密码" @click="pwdOpen = true">改密</button>
+            <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
+              <Icon name="logout" :size="15" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div id="main-content" class="main" tabindex="-1">
+        <h1 class="sr-only">{{ route.meta.title }}</h1>
+        <router-view />
+      </div>
     </div>
 
     <Teleport to="body">
@@ -139,31 +144,37 @@
               <Icon name="close" :size="15" />
             </button>
           </div>
-          <nav class="nav">
-            <template v-for="(group, gi) in searchGroups" :key="group.title">
-              <button type="button" class="nav-group nav-toggle"
-                      :aria-expanded="String(isGroupOpen(group))"
-                      :aria-controls="'drawer-nav-group-' + gi"
-                      :aria-label="`${isGroupOpen(group) ? '收起' : '展开'}${group.title}分组`"
-                      @click="toggleGroup(group)">
-                <span>{{ group.title }}</span>
-                <span class="nav-caret" aria-hidden="true">{{ isGroupOpen(group) ? '▾' : '▸' }}</span>
-              </button>
-              <div v-show="isGroupOpen(group)" :id="'drawer-nav-group-' + gi" class="nav-items">
-                <router-link v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item"
-                             :class="{ on: route.path === item.path }" @click="menuOpen = false"
-                             :aria-label="item.label
-                               + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
-                               + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
-                  <Icon :name="item.icon" :size="17" />
-                  <span>{{ item.label }}</span>
-                  <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
-                  <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
-                    {{ wecomUnread > 99 ? '99+' : wecomUnread }}
-                  </i>
-                </router-link>
-              </div>
-            </template>
+          <div class="drawer-board-tabs" role="tablist" aria-label="业务板块">
+            <button v-for="group in visibleGroups" :key="group.title" type="button" class="drawer-board-tab"
+                    :class="{ on: group.title === activeBoardTitle }" role="tab"
+                    :aria-selected="group.title === activeBoardTitle"
+                    @click="selectDrawerBoard(group)">
+              {{ group.title }}
+            </button>
+          </div>
+          <div class="nav-search drawer-search">
+            <input v-model.trim="menuKeyword" class="input" placeholder="搜索全部菜单，如 学员 / 审批" />
+          </div>
+          <div class="drawer-board-name">
+            <span>{{ menuKeyword ? '搜索结果' : '当前板块' }}</span>
+            <b>{{ menuKeyword ? sideItems.length + ' 项' : (activeBoard.title || '业务菜单') }}</b>
+          </div>
+          <nav class="nav" aria-label="当前板块菜单">
+            <router-link v-for="item in sideItems" :key="item.path" :to="item.path" class="nav-item"
+                         :class="{ on: route.path === item.path }"
+                         @click="menuOpen = false; menuKeyword = ''"
+                         :aria-label="item.label
+                           + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
+                           + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
+              <Icon :name="item.icon" :size="17" />
+              <span>{{ item.label }}</span>
+              <em v-if="menuKeyword && item.boardTitle" class="nav-board-tag">{{ item.boardTitle }}</em>
+              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
+              <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
+                {{ wecomUnread > 99 ? '99+' : wecomUnread }}
+              </i>
+            </router-link>
+            <div v-if="!sideItems.length" class="small muted nav-empty">没有匹配的菜单</div>
           </nav>
           <div class="side-foot">
             <div class="quota">
@@ -250,26 +261,9 @@ const campusId = ref(localStorage.getItem('qm_campus_id') || '')
 // 跨校区看数：没有该动作时校区下拉不提供「全部校区」，默认锁定在本人校区（与报表数据范围同口径）
 const canViewAllReports = computed(() => (auth.user?.actions || []).includes('report.viewAll'))
 
-// 菜单搜索与分组折叠：默认只展开当前页面所在分组，减少菜单噪音
+// 顶部板块 + 左侧当前板块菜单：搜索时跨板块展示匹配项
 const menuKeyword = ref('')
-const openGroups = ref(JSON.parse(localStorage.getItem('qm_menu_groups') || '{}'))
-const isGroupOpen = (group) => {
-  if (menuKeyword.value) return true
-  const saved = openGroups.value[group.title]
-  if (saved !== undefined) return saved
-  return group.items.some((item) => item.path === route.path)
-}
-const toggleGroup = (group) => {
-  openGroups.value = { ...openGroups.value, [group.title]: !isGroupOpen(group) }
-  localStorage.setItem('qm_menu_groups', JSON.stringify(openGroups.value))
-}
-const searchGroups = computed(() => {
-  const keyword = menuKeyword.value.toLowerCase()
-  if (!keyword) return visibleGroups.value
-  return visibleGroups.value
-    .map((group) => ({ ...group, items: group.items.filter((item) => item.label.toLowerCase().includes(keyword)) }))
-    .filter((group) => group.items.length)
-})
+const activeBoardTitle = ref('')
 const campusSwitcher = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
 
 // 左侧菜单按业务过程（引流 → 线索 → 试听 → 物料 → 数据）排列，再进入内容与教务
@@ -281,9 +275,7 @@ const navGroups = [
       { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
       { path: '/pc/month-close', label: '月结锁定', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] },
       { path: '/pc/pay-reconcile', label: '支付对账', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
-      { path: '/pc/message-center', label: '消息', icon: 'chat', roles: ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] },
-      { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/todos', label: '待办', icon: 'bell', roles: ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] }
+      { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] }
     ]
   },
   {
@@ -379,6 +371,51 @@ const visibleGroups = computed(() => navGroups
     })
   }))
   .filter((group) => group.items.length > 0))
+
+// 隐藏子页面（不在菜单里但属于某个板块）也要让顶部板块高亮正确
+const boardAliases = {
+  '/pc/wecom-accounts': '招生与营销',
+  '/pc/courseware-review': '教学教务',
+  '/pc/courseware-logs': '教学教务',
+  '/pc/student-changes': '教学教务',
+  '/pc/materials': '教学教务',
+  '/pc/renewals': '财务与经营',
+  '/pc/purchase': '财务与经营'
+}
+const activeBoard = computed(() => visibleGroups.value.find((group) => group.title === activeBoardTitle.value)
+  || visibleGroups.value[0] || { title: '', items: [] })
+// 默认只渲染当前板块的菜单；搜索时跨板块展示匹配项，并标出所属板块
+const sideItems = computed(() => {
+  const keyword = menuKeyword.value.trim().toLowerCase()
+  if (!keyword) return activeBoard.value.items
+  const matched = []
+  visibleGroups.value.forEach((group) => {
+    const groupMatch = group.title.toLowerCase().includes(keyword)
+    group.items.forEach((item) => {
+      if (groupMatch || item.label.toLowerCase().includes(keyword)) {
+        matched.push({ ...item, boardTitle: group.title })
+      }
+    })
+  })
+  return matched
+})
+const goBoard = (group) => {
+  menuKeyword.value = ''
+  activeBoardTitle.value = group.title
+  const first = group.items[0]?.path
+  if (first && route.path !== first) router.push(first)
+}
+const selectDrawerBoard = (group) => {
+  menuKeyword.value = ''
+  activeBoardTitle.value = group.title
+}
+const boardTitleForPath = (path) => {
+  const direct = visibleGroups.value.find((group) => group.items.some((item) => item.path === path))
+  if (direct) return direct.title
+  const alias = boardAliases[path]
+  if (alias && visibleGroups.value.some((group) => group.title === alias)) return alias
+  return ''
+}
 const activeOrgName = computed(() => {
   if (!auth.user?.platformAdmin) return ''
   return auth.user?.orgName || ''
@@ -496,9 +533,18 @@ const logout = () => {
   router.push('/login')
 }
 
-watch(() => route.path, () => {
+// 路由变化时同步顶部板块高亮：菜单内页面直接归属；隐藏子页按别名归属；顶部待办/消息等不切板块
+watch([() => route.path, () => visibleGroups.value.map((group) => group.title).join('|')], ([path]) => {
   menuOpen.value = false
-})
+  const title = boardTitleForPath(path)
+  if (title) {
+    activeBoardTitle.value = title
+    return
+  }
+  if (!visibleGroups.value.some((group) => group.title === activeBoardTitle.value)) {
+    activeBoardTitle.value = visibleGroups.value[0]?.title || ''
+  }
+}, { immediate: true })
 
 // 角色与权限：普通角色读取自己那份配置来隐藏菜单；校长 / 平台管理员不读也不隐藏
 const loadPermissionMenus = async () => {
@@ -606,28 +652,42 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.shell { display: flex; min-height: 100vh; }
-.side { width: 232px; flex: none; background: var(--pine-deep); color: var(--sidebar-text); padding: 22px 16px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+.shell { display: flex; flex-direction: column; min-height: 100vh; }
+.topbar { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; row-gap: 8px; min-height: 58px; padding: 8px 20px; background: var(--c-surface); border-bottom: 1px solid var(--c-border); }
+.topbar-left { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1 1 560px; }
+.topbar-brand { flex: none; padding: 0 !important; border: 0 !important; gap: 9px !important; }
+.topbar .brand { padding: 0 !important; border: 0 !important; margin: 0 !important; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 4px 18px; border-bottom: 1px solid rgba(255,255,255,.09); }
 .seal { width: 38px; height: 38px; border: 1.4px solid var(--seal-border); color: var(--seal-accent); border-radius: var(--r-sm); display: grid; place-items: center; font-family: var(--kai); font-size: 15px; letter-spacing: 2px; transform: rotate(-4deg); }
 .brand b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 2px; color: var(--on-dark); }
 .brand span { font-size: 10.5px; color: var(--sidebar-muted); }
-.nav { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
-/* 分组标题改为按钮：颜色 / 字号 / 字间距与按钮基础复位统一在 global.css 的 .nav-group 中定义 */
-.nav-group { padding: 12px 11px 5px; }
-/* 分组内的菜单项容器，保持与 .nav 一致的纵向节奏 */
-.nav-items { display: flex; flex-direction: column; gap: 2px; }
-.nav-search { padding: 12px 8px 2px; }
-.nav-search .input { height: 32px; font-size: 12.5px; background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .14); color: var(--sidebar-text); }
+.brand-copy { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.topbar .brand b { font-family: var(--kai); font-size: 16px; letter-spacing: 1px; color: var(--c-text); }
+.topbar .brand-copy span { font-size: 10.5px; color: var(--c-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.board-tabs { display: flex; align-items: center; gap: 3px; padding: 3px; border-radius: 10px; background: var(--c-surface-2); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.board-tabs::-webkit-scrollbar { display: none; }
+.board-tab { border: 0; background: transparent; padding: 6px 11px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--c-text-2); white-space: nowrap; cursor: pointer; transition: background .16s, color .16s; }
+.board-tab:hover { color: var(--c-text); background: var(--c-surface); }
+.board-tab.on { background: var(--c-surface); color: var(--c-accent); font-weight: 600; box-shadow: var(--shadow-1); }
+.board-tab:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
+.topbar-actions { flex-wrap: wrap; justify-content: flex-end; min-width: 0; row-gap: 8px; align-items: center; }
+.shell-body { display: flex; flex: 1; min-height: 0; }
+.side { width: 240px; flex: none; background: var(--pine-deep); color: var(--sidebar-text); padding: 16px 14px 18px; display: flex; flex-direction: column; position: sticky; top: 58px; height: calc(100vh - 58px); align-self: flex-start; }
+.side-board { padding: 2px 6px 12px; border-bottom: 1px solid var(--sidebar-border); margin-bottom: 4px; }
+.side-eyebrow { display: block; font-size: 10px; letter-spacing: .08em; color: var(--sidebar-muted); margin-bottom: 3px; }
+.side-board b { display: block; font-family: var(--kai); font-size: 18px; letter-spacing: 1px; color: var(--sidebar-text); line-height: 1.4; }
+.nav { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; flex: 1; overflow-y: auto; }
+.nav-search { padding: 10px 2px 6px; }
+.nav-search .input { height: 32px; font-size: 12px; background: var(--sidebar-input-bg); border-color: var(--sidebar-input-border); color: var(--sidebar-text); }
 .nav-search .input::placeholder { color: var(--sidebar-muted); }
-.nav-toggle { cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none; }
-.nav-toggle:hover { color: var(--sidebar-hover-text); }
-.nav-toggle:focus-visible { outline: 2px solid var(--sidebar-muted); outline-offset: 2px; border-radius: 6px; }
-.nav-caret { font-size: 10px; opacity: .6; }
+.nav-result-label { padding: 6px 8px 8px; font-size: 10.5px; color: var(--sidebar-muted); }
+.nav-empty { padding: 12px 10px; color: var(--sidebar-muted) !important; }
 .nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: var(--r-sm); font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
 .nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .nav-item.on { background: var(--pine-hover); color: #fff; font-weight: 600; }
+.nav-board-tag { margin-left: auto; font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--sidebar-input-bg); color: var(--sidebar-muted); white-space: nowrap; max-width: 72px; overflow: hidden; text-overflow: ellipsis; }
 .nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
+.nav-item .nav-board-tag + .nav-dot { margin-left: 4px; }
 /* 招生顾问顶栏的企微未读数：跟在文案后面，不改变 pill 高度 */
 .pill-badge { font-style: normal; background: var(--cinnabar); color: #fff; font-size: 10px; line-height: 15px; border-radius: 999px; padding: 0 5px; }
 .side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
@@ -641,13 +701,7 @@ onBeforeUnmount(() => {
 .user-row .meta span { font-size: 10.5px; color: var(--sidebar-muted); display: block; }
 .user-row .btn { color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 30px 12px; border-bottom: 1px solid var(--line); background: rgba(245,242,233,.86); backdrop-filter: blur(6px); position: sticky; top: 0; z-index: 20; flex-wrap: wrap; row-gap: 8px; }
-/* 右侧工具组在窄屏换行，避免整行把文档撑出横向滚动 */
-.top .row { flex-wrap: wrap; justify-content: flex-end; min-width: 0; row-gap: 8px; }
-.top-title { flex: 1 1 220px; min-width: 0; }
 .org-tag { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 页面主标题：h1 需清零浏览器默认外边距，字号沿用原 crumb 设定 */
-.crumb { margin: 0; font-family: var(--kai); font-size: 19px; font-weight: 600; line-height: 1.6; color: var(--pine-deep); letter-spacing: 1px; }
 .status-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); white-space: nowrap; transition: .16s; }
 .status-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .status-pill.pill-on { border-color: #CFE0D6; background: #F7FBF8; color: var(--pine); }
@@ -656,7 +710,7 @@ onBeforeUnmount(() => {
 .status-pill.pill-warn i { background: var(--amber); }
 .status-pill.pill-off i { background: var(--ink-3); }
 .status-pill:hover { border-color: var(--pine); }
-/* 顶栏固定入口：待办 / 消息，替代原侧边栏菜单项 */
+/* 顶栏固定入口：待办 / 消息（唯一入口，不再重复出现在左侧菜单） */
 .top-action { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: .16s; }
 .top-action:hover { border-color: var(--pine); color: var(--pine-deep); background: #F7FBF8; }
 /* 顶栏换肤按钮沿用 top-action 的尺寸与 hover，仅补齐 button 的字体与焦点样式 */
@@ -670,20 +724,32 @@ onBeforeUnmount(() => {
 .nav-panel { width: min(310px, 86vw); height: 100%; background: var(--pine-deep); padding: 18px 16px 22px; display: flex; flex-direction: column; overflow-y: auto; }
 .nav-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(255,255,255,.09); padding-bottom: 14px; }
 .nav-close { color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
-.top-title { min-width: 0; }
+.drawer-board-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding: 12px 0 2px; }
+.drawer-board-tab { border: 0; border-radius: 8px; padding: 6px 10px; background: var(--sidebar-input-bg); color: var(--sidebar-item); font-size: 12px; cursor: pointer; }
+.drawer-board-tab.on { background: var(--sidebar-active-bg); color: var(--sidebar-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--sidebar-btn-border); }
+.drawer-search { padding: 6px 0 2px; }
+.drawer-board-name { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 4px 4px; font-size: 10.5px; color: var(--sidebar-muted); }
+.drawer-board-name b { font-family: var(--kai); font-size: 16px; color: var(--sidebar-text); }
+.nav-panel .nav { margin-top: 4px; }
+@media (max-width: 1180px) {
+  .topbar-left { flex: 1 1 100%; }
+  .topbar-actions { width: 100%; justify-content: flex-start; }
+}
 @media (max-width: 980px) {
   .top-action-text { display: none; }
   .top-action { padding: 0 9px; }
   .side { display: none; }
   .menu-btn { display: inline-flex; }
-  .top { padding: 12px 16px 10px; gap: 10px; }
-  .top-sub { display: none; }
-  .top .row { flex-wrap: nowrap; min-width: 0; }
+  .topbar { padding: 8px 14px; gap: 10px; flex-wrap: nowrap; }
+  .topbar-left { flex: 1 1 auto; flex-wrap: nowrap; gap: 10px; }
+  .board-tabs { display: none; }
+  .topbar-actions { width: auto; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
   .org-tag { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (max-width: 700px) {
-  .today, .status-pill { display: none; }
-  .crumb { font-size: 17px; }
-  .top { padding: 10px 12px 8px; }
+  .today, .status-pill, .org-tag { display: none; }
+  .topbar { padding: 8px 12px; }
+  .topbar .brand-copy span { display: none; }
+  .campus-select { max-width: 110px; }
 }
 </style>

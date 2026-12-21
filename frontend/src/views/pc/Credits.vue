@@ -104,7 +104,7 @@
               <button v-if="canAdjust && plan.code !== overview.packageCode" class="btn btn-sm" :disabled="saving"
                       @click="activate(plan)">开通</button>
               <span v-else-if="plan.code === overview.packageCode" class="tag tag-jade">当前套餐</span>
-              <span v-else class="tag tag-plain">未开通</span>
+              <span v-else-if="!isIncludedLowerPlan(plan)" class="tag tag-plain">未开通</span>
             </div>
           </div>
           <div class="feature-list" style="margin-top: 12px">
@@ -298,6 +298,13 @@ const currentOrgName = computed(() => isPlatformAdmin.value
   ? (selectedOrg.value?.name || '')
   : (auth.user?.orgName || ''))
 const targetOrgId = () => (isPlatformAdmin.value ? selectedOrg.value?.id : undefined)
+// 已开通更高版本套餐时，低版本套餐属于已包含能力，不再显示「未开通」
+const PLAN_LEVEL = { BASIC: 1, STANDARD: 2, FLAGSHIP: 3 }
+const isIncludedLowerPlan = (plan) => {
+  const currentLevel = PLAN_LEVEL[overview.value.packageCode] || 0
+  const planLevel = PLAN_LEVEL[plan?.code] || 0
+  return currentLevel > 0 && planLevel > 0 && planLevel < currentLevel
+}
 
 const filteredOrgs = computed(() => {
   const keyword = orgKeyword.value.trim().toLowerCase()

@@ -106,7 +106,7 @@ function Deploy-Frontend {
     throw "未找到 frontend/dist/index.html，请先构建前端（去掉 -SkipBuild）。"
   }
   # 必须在 dist 目录内打包，否则会把 dist\ 前缀带进压缩包导致线上目录错位
-  Invoke-Step '打包前端静态资源' 'tar' @('-czf', $DistTar, 'assets', 'index.html', '404.html', 'boot-guard.js') $DistDir
+  Invoke-Step '打包前端静态资源' 'tar' @('-czf', $DistTar, 'assets', 'index.html', '404.html', 'boot-guard.js', 'theme-boot.js', 'favicon.svg') $DistDir
   $remoteTar = "root@${FeHost}:/opt/qiming-ai/qiming-dist.tar.gz"
   Invoke-Step '上传前端资源包' 'scp' ($SshCommon + @($DistTar, $remoteTar)) $Root
   $extract = 'cd /opt/qiming-ai/frontend && tar -xzf ../qiming-dist.tar.gz && ls -1 assets/index-*.js | tail -5'

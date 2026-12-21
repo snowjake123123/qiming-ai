@@ -29,12 +29,25 @@ public class WecomReadSchemaMigration implements ApplicationRunner {
         boolean fresh = !tableExists(READ_TABLE);
         if (fresh) {
             createReadTable();
-            seedExistingWatermarks();
         }
         // 唯一索引是并发 upsert 的兜底：缺索引会写出重复水位，必须补齐，补不上就让启动失败
         ensureUniqueIndex();
         // 会话状态字段：缺失时 /api/wecom/conversations 会整体 500，必须建成功
         ensureReplyStatusColumn();
+        // schema.sql 在 H2 下会先建好空表，所以不能只看 fresh：表在但还没有任何水位时也要播种，
+        // 否则老库升级后每个人的历史消息会全部变成未读红点
+        if (fresh || tableIsEmpty(READ_TABLE)) {
+            seedExistingWatermarks();
+        }
+    }
+
+    private boolean tableIsEmpty(String table) {
+        try {
+            Long count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Long.class);
+            return count == null || count == 0;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void createReadTable() {

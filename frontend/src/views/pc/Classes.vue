@@ -245,7 +245,7 @@
                 <span class="avatar" :style="{ background: s.avatarColor || '#DCE9E0' }">{{ s.name?.slice(0, 1) }}</span>
                 <div class="roster-meta">
                   <b class="small">{{ s.name }}</b>
-                  <span class="small muted">剩余 {{ Math.max(0, (s.totalLessons || 0) - (s.usedLessons || 0)) }} 课时</span>
+                  <span class="small muted">剩余 {{ s.remainingLessons ?? Math.max(0, (s.totalLessons || 0) - (s.usedLessons || 0)) }} 课时</span>
                 </div>
                 <span class="tag" :class="s.status === 'ACTIVE' ? 'tag-jade' : 'tag-plain'">
                   {{ s.status === 'ACTIVE' ? '在读' : '停课' }}

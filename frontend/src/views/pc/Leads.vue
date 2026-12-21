@@ -238,7 +238,7 @@
           <div v-if="aiLoading" class="loading-inline"><span class="dot-pulse"></span>AI 正在分析家长的沟通风格与决策习惯…</div>
           <template v-else-if="aiProfile">
             <div class="radar-box">
-              <svg class="radar" viewBox="0 0 300 244" role="img" aria-label="家长画像六维雷达">
+              <svg class="radar" viewBox="0 0 300 260" role="img" aria-label="家长画像六维雷达">
                 <polygon v-for="(ring, i) in radarRings" :key="'r' + i" :points="ring" class="radar-ring" />
                 <line v-for="(axis, i) in radarAxes" :key="'a' + i" :x1="radarCenter.x" :y1="radarCenter.y"
                       :x2="axis[0]" :y2="axis[1]" class="radar-axis" />
@@ -246,7 +246,7 @@
                 <circle v-for="(p, i) in radarPoints" :key="'p' + i" :cx="p[0]" :cy="p[1]" r="3" class="radar-dot" />
                 <text v-for="(label, i) in radarLabels" :key="'l' + i" :x="label.x" :y="label.y"
                       :text-anchor="label.anchor" class="radar-label">{{ label.name }}</text>
-                <text v-for="(label, i) in radarLabels" :key="'s' + i" :x="label.x" :y="label.y + 12"
+                <text v-for="(label, i) in radarLabels" :key="'s' + i" :x="label.x" :y="label.scoreY"
                       :text-anchor="label.anchor" class="radar-score">{{ label.score }}</text>
               </svg>
               <div class="radar-side">
@@ -964,8 +964,8 @@ const sparkPoints = (values) => {
 }
 
 // 家长画像六维雷达（同家长端成长雷达的画法）
-const radarCenter = { x: 150, y: 122 }
-const radarRadius = 72
+const radarCenter = { x: 150, y: 126 }
+const radarRadius = 66
 const radarDims = computed(() => aiProfile.value?.dims || [])
 const radarAngle = (index) => -Math.PI / 2 + (index * 2 * Math.PI) / Math.max(1, radarDims.value.length)
 const radarPoint = (index, scale) => {
@@ -983,7 +983,16 @@ const radarLabels = computed(() => radarDims.value.map((dim, index) => {
   let anchor = 'middle'
   if (x > radarCenter.x + 10) anchor = 'start'
   else if (x < radarCenter.x - 10) anchor = 'end'
-  return { name: dim.label, score: dim.score, x: x.toFixed(1), y: (y + 4).toFixed(1), anchor }
+  // y 必须是数字再计算，避免字符串拼接导致分数画到维度名称同一行
+  const labelY = y + 4
+  return {
+    name: dim.label,
+    score: dim.score,
+    x: x.toFixed(1),
+    y: labelY.toFixed(1),
+    scoreY: (labelY + 16).toFixed(1),
+    anchor
+  }
 }))
 
 const scoreClass = (score) => (score >= 80 ? 'score-a' : score >= 65 ? 'score-b' : 'score-c')
