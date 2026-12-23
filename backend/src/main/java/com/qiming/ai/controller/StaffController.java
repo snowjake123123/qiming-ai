@@ -9,6 +9,7 @@ import com.qiming.ai.common.Result;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.ActionPermissionService;
+import com.qiming.ai.service.PermissionService;
 import com.qiming.ai.entity.Campus;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.SysUserMapper;
@@ -26,8 +27,8 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
- * 员工与岗位：校长 / 平台管理员维护本机构的人员，人员必须归属到某个校区。
- * 企业原有人员统一在总部，各校区在「系统设置 → 员工与岗位」里维护自己的校长、招生顾问与老师。
+ * 角色与员工：校长 / 平台管理员维护本机构的人员并分配角色（内置角色 + 「角色与权限」新建的自定义角色），
+ * 人员必须归属到某个校区。企业原有人员统一在总部，各校区在「角色与员工」里维护自己的员工。
  */
 @RestController
 @RequestMapping("/api")
@@ -41,10 +42,12 @@ public class StaffController {
     private final CampusService campusService;
     private final ScopeService scopeService;
     private final ActionPermissionService actionPermissionService;
+    private final PermissionService permissionService;
     private final HandoverService handoverService;
 
     public record StaffRequest(String name, String username, String password, String role, String title,
-                               String phone, Long campusId, String status) {
+                               String phone, Long campusId, String status,
+                               String wecomUserId, String wecomQrUrl) {
     }
 
     @GetMapping("/staff")
@@ -93,7 +96,7 @@ public class StaffController {
         }).toList());
         result.put("currentCampusId", CampusContext.get());
         result.put("defaultCampusId", campusService.defaultCampusId(orgId));
-        result.put("roles", roleOptions());
+        result.put("roles", roleOptions(orgId));
         result.put("summary", summary(orgId, campuses));
         return Result.ok(result);
     }
@@ -117,7 +120,7 @@ public class StaffController {
         if (userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username)) > 0) {
             throw new BizException("账号已被占用：" + username);
         }
-        String role = normalizeRole(request.role());
+        String role = normalizeRole(orgId, request.role());
         Long locked = lockedCampusId(orgId);
         Long campusId = resolveCampus(orgId, locked != null ? locked : request.campusId(), null);
 
@@ -130,8 +133,10 @@ public class StaffController {
                 request.password() == null || request.password().isBlank() ? "123456" : request.password(),
                 username + "-salt"));
         user.setRole(role);
-        user.setTitle(request.title() == null || request.title().isBlank() ? roleTitle(role) : request.title().trim());
+        user.setTitle(request.title() == null || request.title().isBlank() ? roleTitle(orgId, role) : request.title().trim());
         user.setPhone(request.phone());
+        user.setWecomUserId(request.wecomUserId() == null ? "" : request.wecomUserId().trim());
+        user.setWecomQrUrl(request.wecomQrUrl() == null ? "" : request.wecomQrUrl().trim());
         user.setStatus("ACTIVE");
         user.setCreatedAt(LocalDateTime.now());
         userMapper.insert(user);
@@ -151,9 +156,9 @@ public class StaffController {
             user.setName(request.name().trim());
         }
         if (request.role() != null && !request.role().isBlank()) {
-            String role = normalizeRole(request.role());
+            String role = normalizeRole(orgId, request.role());
             if (self && !role.equals(user.getRole())) {
-                throw new BizException("不能修改自己的岗位，请让其他校长或平台管理员操作");
+                throw new BizException("不能修改自己的角色，请让其他校长或平台管理员操作");
             }
             user.setRole(role);
         }
@@ -162,6 +167,20 @@ public class StaffController {
         }
         if (request.phone() != null) {
             user.setPhone(request.phone());
+        }
+        if (request.wecomUserId() != null) {
+            String wecomUserId = request.wecomUserId().trim();
+            if (wecomUserId.length() > 64) {
+                throw new BizException("企业微信成员账号最多 64 个字符");
+            }
+            user.setWecomUserId(wecomUserId);
+        }
+        if (request.wecomQrUrl() != null) {
+            String wecomQrUrl = request.wecomQrUrl().trim();
+            if (wecomQrUrl.length() > 500) {
+                throw new BizException("名片二维码地址最多 500 个字符");
+            }
+            user.setWecomQrUrl(wecomQrUrl);
         }
         if (request.status() != null && !request.status().isBlank()) {
             String status = "ACTIVE".equalsIgnoreCase(request.status()) ? "ACTIVE" : "DISABLED";
@@ -261,13 +280,19 @@ public class StaffController {
         return summary;
     }
 
-    private List<Map<String, Object>> roleOptions() {
+    private List<Map<String, Object>> roleOptions(Long orgId) {
         List<Map<String, Object>> roles = new ArrayList<>();
         roles.add(roleOption("BOSS", "校长", "查看全机构与各校区数据、分配线索、维护校区与员工"));
         roles.add(roleOption("SALES", "招生顾问", "线索公海认领跟进、渠道活码、营销数据与转化"));
         roles.add(roleOption("TEACHER", "老师", "只看自己带的班级与学员，备课、打卡、课后反馈"));
         // 财务：报表与月结只读，赠课撤销 / 合同变更按后端白名单参与审批
         roles.add(roleOption("FINANCE", "财务", "查看报表与月结快照、参与赠课撤销与合同变更审批"));
+        for (Map<String, Object> custom : permissionService.customRoles(orgId)) {
+            String code = String.valueOf(custom.get("code"));
+            String name = String.valueOf(custom.getOrDefault("name", code));
+            Object count = custom.get("menuCount");
+            roles.add(roleOption(code, name, "自定义角色 · 可见 " + (count == null ? 0 : count) + " 个菜单（在「系统设置 · 角色与权限」维护）"));
+        }
         return roles;
     }
 
@@ -285,9 +310,11 @@ public class StaffController {
         view.put("name", user.getName());
         view.put("username", user.getUsername());
         view.put("role", user.getRole());
-        view.put("roleName", roleTitle(user.getRole()));
+        view.put("roleName", permissionService.labelFor(user.getOrgId(), user.getRole()));
         view.put("title", user.getTitle());
         view.put("phone", user.getPhone());
+        view.put("wecomUserId", user.getWecomUserId() == null ? "" : user.getWecomUserId());
+        view.put("wecomQrUrl", user.getWecomQrUrl() == null ? "" : user.getWecomQrUrl());
         view.put("status", user.getStatus() == null ? "ACTIVE" : user.getStatus());
         view.put("campusId", user.getCampusId());
         view.put("campusName", user.getCampusId() == null ? "总部"
@@ -339,22 +366,17 @@ public class StaffController {
         return campusId;
     }
 
-    private String normalizeRole(String role) {
+    private String normalizeRole(Long orgId, String role) {
         String value = role == null ? "" : role.trim().toUpperCase();
-        if (!ROLES.contains(value)) {
-            throw new BizException("岗位不合法，可选：校长、招生顾问、老师、财务");
+        if (value.isEmpty() || !permissionService.roleExists(orgId, value)) {
+            throw new BizException("角色不合法，可选：校长、招生顾问、老师、财务或已创建的自定义角色");
         }
         return value;
     }
 
-    private String roleTitle(String role) {
-        return switch (role == null ? "" : role) {
-            case "BOSS" -> "校长";
-            case "TEACHER" -> "老师";
-            case "SALES" -> "招生顾问";
-            case "FINANCE" -> "财务";
-            default -> "员工";
-        };
+    private String roleTitle(Long orgId, String role) {
+        String label = permissionService.labelFor(orgId, role);
+        return label == null || label.isBlank() ? "员工" : label;
     }
 
     /**
@@ -390,7 +412,8 @@ public class StaffController {
         if (actionPermissionService.passThroughLegacy()) {
             return;
         }
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()
+                && !scopeService.hasMenu("/pc/staff")) {
             throw actionPermissionService.legacyDenied("维护员工");
         }
     }

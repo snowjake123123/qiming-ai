@@ -46,6 +46,7 @@ public class CoursewareSchemaMigration implements ApplicationRunner {
                     + "owner_id BIGINT,"
                     + "status VARCHAR(20),"
                     + "content_json TEXT,"
+                    + "meta_json TEXT,"
                     + "dir_ref VARCHAR(240),"
                     + "source_name VARCHAR(200),"
                     + "note VARCHAR(500),"
@@ -86,12 +87,26 @@ public class CoursewareSchemaMigration implements ApplicationRunner {
                     + "ip VARCHAR(60),"
                     + "device VARCHAR(200),"
                     + "created_at DATETIME)");
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS courseware_annotation ("
+                    + "id BIGINT PRIMARY KEY AUTO_INCREMENT,"
+                    + "org_id BIGINT NOT NULL,"
+                    + "courseware_id BIGINT,"
+                    + "version_id BIGINT NOT NULL,"
+                    + "user_id BIGINT NOT NULL,"
+                    + "pages_json TEXT,"
+                    + "updated_at DATETIME)");
+            try {
+                jdbcTemplate.execute("ALTER TABLE courseware_version ADD COLUMN IF NOT EXISTS meta_json TEXT");
+            } catch (Exception ignored) {
+                // 旧库已有该列
+            }
             try {
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cw_org ON courseware (org_id, status)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwv_courseware ON courseware_version (courseware_id, owner_type, owner_id)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwv_status ON courseware_version (status)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwg_courseware ON courseware_grant (courseware_id)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwl_courseware ON courseware_access_log (org_id, courseware_id, created_at)");
+                jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cwa_version_user ON courseware_annotation (version_id, user_id)");
             } catch (Exception ignored) {
                 // 索引已存在
             }

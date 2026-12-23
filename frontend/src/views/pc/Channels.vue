@@ -13,7 +13,7 @@
 
     <div class="info-line" style="margin-bottom: 14px">
       每个渠道生成一张「扫码落地页」：家长扫码先看到专属顾问信息和顾问二维码，可加企微或直接留电话。
-      打开即记录扫码，留资自动进入线索公海并归属本渠道；企微未配置也能先投物料、收电话线索。
+      打开即记录扫码，留资自动进入线索公海并归属本渠道；新建/编辑时可绑定具体微信客服账号，不绑定则跟随企微对接配置里的默认客服。
     </div>
 
     <div class="grid grid-2">
@@ -38,7 +38,7 @@
         </div>
 
         <div class="small muted" style="margin-top: 8px">
-          投放成本 ￥{{ Number(channel.cost || 0).toFixed(2) }} · 今日扫码 {{ channel.scanToday || 0 }} 人 · 校区：{{ channel.campusName || '总部' }} · 负责人：{{ channel.ownerName || '未指定' }} · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
+          投放成本 ￥{{ Number(channel.cost || 0).toFixed(2) }} · 今日扫码 {{ channel.scanToday || 0 }} 人 · 校区：{{ channel.campusName || '总部' }} · 客服：{{ channel.kfName || '默认客服' }} · 负责人：{{ channel.ownerName || '未指定' }} · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
         </div>
 
         <div class="row" style="margin-top: 12px; flex-wrap: wrap">
@@ -78,6 +78,16 @@
             <input v-model="form.cost" class="input" type="number" min="0" step="0.01" placeholder="用于渠道 ROI 报表" />
           </div>
         </div>
+        <div class="field">
+          <label>绑定微信客服账号</label>
+          <select v-model="form.openKfId" class="select">
+            <option value="">跟随默认客服（企微对接配置里的默认客服号）</option>
+            <option v-for="k in kfOptions" :key="k.openKfId" :value="k.openKfId">{{ k.name }}</option>
+          </select>
+          <div class="small muted" style="margin-top: 6px">
+            渠道的「顾问企微码」会绑定到该客服账号，家长扫码添加后进入对应客服的会话；不选则使用企微对接配置里的默认客服。修改绑定后会自动重新生成顾问码。
+          </div>
+        </div>
         <div v-if="editing" class="info-line">
           修改渠道码后旧二维码会失效，需要重新生成并更换投放物料；只改名称不影响已有二维码。
         </div>
@@ -97,7 +107,7 @@
         <div class="row">
           <div>
             <b style="font-size: 15px">{{ material.name }}</b>
-            <div class="small muted mono">渠道码 {{ material.code }} · {{ material.campusName || '总部' }}</div>
+            <div class="small muted mono">渠道码 {{ material.code }} · {{ material.campusName || '总部' }} · 客服 {{ material.kfName || '默认客服' }}</div>
           </div>
           <span class="spacer"></span>
           <span class="tag tag-jade">扫码自动统计</span>
@@ -165,7 +175,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../../api'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
@@ -173,6 +183,7 @@ import Toast from '../../components/Toast.vue'
 
 const channels = ref([])
 const members = ref([])
+const kfAccounts = ref([])
 const formOpen = ref(false)
 const editing = ref(null)
 const saving = ref(false)
@@ -182,7 +193,15 @@ const confirmState = ref(null)
 const confirmBusy = ref(false)
 const materialOpen = ref(false)
 const material = ref(null)
-const form = reactive({ name: '', code: '', ownerId: null, cost: '' })
+const form = reactive({ name: '', code: '', ownerId: null, cost: '', openKfId: '' })
+
+const kfOptions = computed(() => {
+  const list = [...kfAccounts.value]
+  if (form.openKfId && !list.some((k) => k.openKfId === form.openKfId)) {
+    list.push({ openKfId: form.openKfId, name: '当前绑定客服' })
+  }
+  return list
+})
 
 const notify = (text) => {
   toast.value = text
@@ -199,7 +218,7 @@ const load = async () => {
 
 const openCreate = () => {
   editing.value = null
-  Object.assign(form, { name: '', code: '', ownerId: null, cost: '' })
+  Object.assign(form, { name: '', code: '', ownerId: null, cost: '', openKfId: '' })
   formOpen.value = true
 }
 
@@ -214,7 +233,8 @@ const openEdit = (channel) => {
     name: channel.name,
     code: channel.code,
     ownerId: channel.ownerId ?? null,
-    cost: channel.cost ?? ''
+    cost: channel.cost ?? '',
+    openKfId: channel.openKfId ?? ''
   })
   formOpen.value = true
 }
@@ -324,6 +344,9 @@ onMounted(async () => {
   try {
     members.value = await api.members()
   } catch (e) { /* 无权限时忽略 */ }
+  try {
+    kfAccounts.value = (await api.wecomKfAccounts()) || []
+  } catch (e) { /* 未配置企微或读取失败时仍可选择默认客服 */ }
 })
 </script>
 

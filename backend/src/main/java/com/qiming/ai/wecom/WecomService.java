@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.LoginUser;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Campus;
@@ -53,6 +54,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -80,11 +87,38 @@ import java.util.stream.Collectors;
 public class WecomService {
 
     private static final String API = "https://qyapi.weixin.qq.com/cgi-bin";
+    /** 微信客服：家长每发一条消息后，同一客服账号最多连续发送 5 条消息 */
+    private static final int WECOM_TURN_MESSAGE_LIMIT = 5;
+    /** AI 自动回复每轮预留 1 条额度给人工回复或提醒推送，避免被 AI 用满 */
+    private static final int AUTO_REPLY_RESERVE = 1;
+    /** 企微接口限流：所有 POST 调用全局每秒最多 8 次，避免并发同步/发送触发 45009 */
+    private static final int API_MAX_CALLS_PER_SECOND = 8;
+    private final Object apiRateLock = new Object();
+    private long apiWindowStart = 0L;
+    private int apiWindowCount = 0;
 
     /** 会话状态：待回复 / AI 已回 / 已回复 */
     public static final String REPLY_PENDING = "PENDING";
     public static final String REPLY_AI = "AI_REPLIED";
     public static final String REPLY_DONE = "REPLIED";
+
+    /** 微信客服版本：WECOM 联合版（企业微信内使用）/ STANDALONE 独立版（kf.weixin.qq.com） */
+    public static final String MODE_WECOM = "WECOM";
+    public static final String MODE_STANDALONE = "STANDALONE";
+    /** 平台内转人工状态：AI 自动接待 / 待认领 / 人工接待中 / 人工已结束 */
+    public static final String HANDOFF_AI = "AI";
+    public static final String HANDOFF_QUEUED = "QUEUED";
+    public static final String HANDOFF_HUMAN = "HUMAN";
+    public static final String HANDOFF_CLOSED = "CLOSED";
+    /** 可接待的员工角色：招生顾问、校长、老师 */
+    private static final List<String> AGENT_ROLES = List.of("SALES", "BOSS", "TEACHER");
+    /** 平台转人工自动分配策略：按当前人工接待中会话数最少（默认） / 轮询 */
+    public static final String STRATEGY_LEAST_ACTIVE = "LEAST_ACTIVE";
+    public static final String STRATEGY_ROUND_ROBIN = "ROUND_ROBIN";
+    /** 名片引导语默认模板：{staffName} 会替换为员工姓名 */
+    private static final String DEFAULT_CARD_GUIDE_TEXT = "这边安排 {staffName} 老师的企业微信跟您对接，点下面名片或扫码添加就行～";
+    /** 多坐席自动分配的串行锁：保证轮询游标与最少接待中统计在并发回调下不重复分配 */
+    private final Object handoffAssignLock = new Object();
 
     private final WecomConfigMapper configMapper;
     private final WecomConversationMapper conversationMapper;
@@ -120,6 +154,104 @@ public class WecomService {
             .connectTimeout(Duration.ofSeconds(10))
             .build();
     private final Map<String, CachedToken> tokenCache = new ConcurrentHashMap<>();
+    /** 企微接待人员列表缓存：转人工分配前实时性要求高，TTL 60 秒，收到 servicer_status_change 事件立即失效 */
+    private final Map<String, CachedServicers> servicerCache = new ConcurrentHashMap<>();
+    private static final long SERVICER_CACHE_TTL_MILLIS = 60_000L;
+    /** 链接卡片封面临时素材缓存：企微临时素材 3 天有效，这里按机构缓存 48 小时 */
+    private final Map<Long, ThumbCache> linkThumbCache = new ConcurrentHashMap<>();
+    /** 家长图片识别结果缓存：同一条图片消息在多轮自动回复中不重复调用视觉模型 */
+    private final Map<String, String> imageDescCache = new ConcurrentHashMap<>();
+    /** 同一会话自动回复串行化：避免企微回调重试与手动同步并发导致重复发消息/重复转接 */
+    private final Object[] replyLocks = createLocks(64);
+    /** 同一客服账号同步串行化：避免并发拉取到同一批消息重复入库 */
+    private final Object[] syncLocks = createLocks(32);
+    /** 企微回调异步同步线程池：先快速应答 success，避免企微 5 秒超时重试 */
+    private final java.util.concurrent.ExecutorService callbackExecutor = java.util.concurrent.Executors.newFixedThreadPool(4, r -> {
+        Thread thread = new Thread(r, "wecom-callback-sync");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private static Object[] createLocks(int size) {
+        Object[] locks = new Object[size];
+        for (int i = 0; i < size; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void shutdownCallbackExecutor() {
+        callbackExecutor.shutdownNow();
+    }
+
+    private record ThumbCache(String mediaId, LocalDateTime expireAt) {
+    }
+
+    private record CachedServicers(List<Map<String, Object>> items, long expireAt) {
+    }
+
+    /** 联合版自动分配结果：是否已处理、是否转为平台内人工、分配到的平台员工 id */
+    private record WecomHandoffResult(boolean handled, boolean platformHandoff, Long agentId) {
+        static WecomHandoffResult none() {
+            return new WecomHandoffResult(false, false, null);
+        }
+    }
+
+    private record ServicerCandidate(String wecomUserId, SysUser staff) {
+    }
+
+    private record ServiceStateInfo(int state, String servicerUserId) {
+    }
+
+    private record TransAttempt(boolean success, String msgCode, ServiceStateInfo stateAfter, String error) {
+    }
+
+    /** 每轮自动回复可发送条数预算 + 拟人化延迟上下文（家长消息长度、上一条回复长度） */
+    private static final class ReplyBudget {
+        private int remaining;
+        private final String parentContext;
+        private String lastReply;
+        private int sentCount;
+
+        ReplyBudget(int remaining, String parentContext) {
+            this.remaining = Math.max(0, remaining);
+            this.parentContext = parentContext == null ? "" : parentContext;
+        }
+
+        int remaining() {
+            return remaining;
+        }
+
+        boolean take() {
+            if (remaining <= 0) {
+                return false;
+            }
+            remaining--;
+            return true;
+        }
+
+        void refund() {
+            remaining++;
+        }
+
+        String parentContext() {
+            return parentContext;
+        }
+
+        String lastReply() {
+            return lastReply;
+        }
+
+        int sentCount() {
+            return sentCount;
+        }
+
+        void markSent(String reply) {
+            lastReply = reply;
+            sentCount++;
+        }
+    }
 
     @Value("${qiming.wecom.corp-id:}")
     private String defaultCorpId;
@@ -150,6 +282,11 @@ public class WecomService {
             config.setOpenKfId(defaultOpenKfId);
             config.setToken(defaultToken);
             config.setEncodingAesKey(defaultAesKey);
+            config.setMode(MODE_WECOM);
+            config.setHandoffStrategy(STRATEGY_LEAST_ACTIVE);
+            config.setHandoffPrompt(1);
+            config.setCardOnHandoff(0);
+            config.setCardQrFallback(1);
             config.setEnabled(1);
         }
         if (config != null) {
@@ -177,20 +314,51 @@ public class WecomService {
         return config;
     }
 
+    /** 微信客服版本：库表为空时按联合版兜底，兼容升级前的老配置 */
+    public String mode(WecomConfig config) {
+        return config != null && MODE_STANDALONE.equalsIgnoreCase(safe(config.getMode()))
+                ? MODE_STANDALONE : MODE_WECOM;
+    }
+
+    private boolean standalone(WecomConfig config) {
+        return MODE_STANDALONE.equals(mode(config));
+    }
+
+    /** 当前版本实际使用的 Secret：联合版用应用 Secret，独立版用独立版 Secret，两边互不覆盖 */
+    private String effectiveSecret(WecomConfig config) {
+        if (config == null) {
+            return "";
+        }
+        return standalone(config) ? safe(config.getStandaloneSecret()) : safe(config.getSecret());
+    }
+
     public Map<String, Object> configView(Long orgId, String callbackUrl) {
         WecomConfig config = config(orgId);
         Map<String, Object> view = new LinkedHashMap<>();
-        boolean configured = config != null && notBlank(config.getCorpId()) && notBlank(config.getSecret());
+        boolean configured = config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config));
         view.put("configured", configured);
+        view.put("mode", mode(config));
+        view.put("platformHandoff", MODE_STANDALONE.equals(mode(config)));
+        view.put("handoffStrategy", config == null || !notBlank(config.getHandoffStrategy())
+                ? STRATEGY_LEAST_ACTIVE : config.getHandoffStrategy());
+        view.put("handoffPrompt", config == null || config.getHandoffPrompt() == null ? 1 : config.getHandoffPrompt());
+        view.put("cardOnHandoff", config == null || config.getCardOnHandoff() == null ? 0 : config.getCardOnHandoff());
+        view.put("cardGuideText", config == null ? "" : safe(config.getCardGuideText()));
+        view.put("cardQrFallback", config == null || config.getCardQrFallback() == null ? 1 : config.getCardQrFallback());
         view.put("corpId", config == null ? "" : safe(config.getCorpId()));
         view.put("secret", config == null || config.getSecret() == null ? "" : mask(config.getSecret()));
+        view.put("standaloneSecret", config == null || config.getStandaloneSecret() == null
+                ? "" : mask(config.getStandaloneSecret()));
         view.put("appSecret", config == null || config.getAppSecret() == null ? "" : mask(config.getAppSecret()));
         view.put("openKfId", config == null ? "" : safe(config.getOpenKfId()));
         view.put("token", config == null ? "" : safe(config.getToken()));
         view.put("encodingAesKey", config == null || config.getEncodingAesKey() == null
                 ? "" : mask(config.getEncodingAesKey()));
         view.put("agentId", config == null ? "" : safe(config.getAgentId()));
-        view.put("callbackUrl", callbackUrl);
+        String customCallback = config == null || config.getCallbackUrl() == null ? "" : config.getCallbackUrl().trim();
+        view.put("callbackUrl", notBlank(customCallback) ? customCallback : callbackUrl);
+        view.put("defaultCallbackUrl", callbackUrl);
+        view.put("customCallbackUrl", customCallback);
         view.put("callbackReady", config != null && notBlank(config.getToken())
                 && notBlank(config.getEncodingAesKey()));
         view.put("lastSyncAt", config == null ? null : config.getLastSyncAt());
@@ -198,6 +366,8 @@ public class WecomService {
         view.put("autoReply", config == null ? 1 : (config.getAutoReply() == null ? 1 : config.getAutoReply()));
         view.put("autoReplyPrompt", config == null ? "" : safe(config.getAutoReplyPrompt()));
         view.put("autoReplyMax", config == null || config.getAutoReplyMax() == null ? 15 : config.getAutoReplyMax());
+        view.put("humanDelay", config == null || config.getHumanDelay() == null ? 1 : config.getHumanDelay());
+        view.put("aiSuggest", config == null || config.getAiSuggest() == null ? 1 : config.getAiSuggest());
         view.put("welcomeMessage", config == null ? "" : safe(config.getWelcomeMessage()));
         view.put("kfList", kfViews(orgId));
         return view;
@@ -208,7 +378,7 @@ public class WecomService {
      */
     public boolean chatReady(Long orgId) {
         WecomConfig config = config(orgId);
-        return config != null && notBlank(config.getCorpId()) && notBlank(config.getSecret())
+        return config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config))
                 && notBlank(config.getOpenKfId());
     }
 
@@ -223,8 +393,10 @@ public class WecomService {
             view.put("aiEnabled", kf.getAiEnabled() == null ? 1 : kf.getAiEnabled());
             view.put("aiPrompt", safe(kf.getAiPrompt()));
             view.put("aiMax", kf.getAiMax());
-            view.put("aiScope", notBlank(kf.getAiScope()) ? kf.getAiScope() : defaultScope());
+            // 区分 null（历史/新建未配置，使用默认知识源）与空串（用户明确取消全部知识源）
+            view.put("aiScope", kf.getAiScope() == null ? defaultScope() : kf.getAiScope());
             view.put("aiConfig", aiPolicy(kf));
+            view.put("handoffAgentId", kf.getHandoffAgentId());
             return view;
         }).toList();
     }
@@ -263,6 +435,27 @@ public class WecomService {
         if (body.get("aiScope") != null) {
             kf.setAiScope(Objects.toString(body.get("aiScope")));
         }
+        boolean clearHandoffAgent = false;
+        if (body.containsKey("handoffAgentId")) {
+            // 独立版按 open_kfid 路由默认接待坐席：传空或 null 表示清空，回到自动分配
+            Object rawAgent = body.get("handoffAgentId");
+            String text = rawAgent == null ? "" : Objects.toString(rawAgent, "").trim();
+            if (text.isEmpty() || "null".equalsIgnoreCase(text)) {
+                kf.setHandoffAgentId(null);
+                clearHandoffAgent = true;
+            } else {
+                try {
+                    Long agentId = Long.valueOf(text);
+                    SysUser agent = userMapper.selectById(agentId);
+                    if (!agentEligible(agent, orgId)) {
+                        throw new BizException("默认接待坐席必须是本机构在职的招生顾问、校长或老师");
+                    }
+                    kf.setHandoffAgentId(agentId);
+                } catch (NumberFormatException e) {
+                    throw new BizException("默认接待坐席参数不正确");
+                }
+            }
+        }
         if (body.get("aiConfig") != null) {
             try {
                 Object rawConfig = body.get("aiConfig");
@@ -281,6 +474,12 @@ public class WecomService {
             kfMapper.insert(kf);
         } else {
             kfMapper.updateById(kf);
+            if (clearHandoffAgent) {
+                // updateById 默认忽略 null 字段，清空默认接待坐席需要用显式 update
+                kfMapper.update(null, new LambdaUpdateWrapper<WecomKf>()
+                        .eq(WecomKf::getId, kf.getId())
+                        .set(WecomKf::getHandoffAgentId, null));
+            }
         }
         return kfViews(orgId).stream()
                 .filter(item -> openKfId.equals(item.get("openKfId")))
@@ -370,6 +569,11 @@ public class WecomService {
      */
     public Map<String, Object> servicersResult(Long orgId, String openKfId) {
         Map<String, Object> result = new LinkedHashMap<>();
+        if (standalone(config(orgId))) {
+            result.put("items", List.of());
+            result.put("message", "当前为微信客服独立版，没有企微「接待人员」接口；转人工请使用平台内坐席认领 / 分配");
+            return result;
+        }
         try {
             result.put("items", servicers(orgId, openKfId));
             result.put("message", "");
@@ -386,6 +590,11 @@ public class WecomService {
      */
     public Map<String, Object> membersResult(Long orgId) {
         Map<String, Object> result = new LinkedHashMap<>();
+        if (standalone(config(orgId))) {
+            result.put("items", List.of());
+            result.put("message", "当前为微信客服独立版，无需读取企业微信通讯录；接待坐席直接在本平台员工中选择");
+            return result;
+        }
         try {
             result.put("items", members(orgId));
             result.put("message", "");
@@ -406,15 +615,29 @@ public class WecomService {
     }
 
     public List<Map<String, Object>> servicers(Long orgId, String openKfId) {
+        return servicers(orgId, openKfId, false);
+    }
+
+    private List<Map<String, Object>> servicers(Long orgId, String openKfId, boolean forceRefresh) {
         WecomConfig config = requireConfig(orgId);
         String token = accessToken(config);
-        ObjectNode body = objectMapper.createObjectNode();
-        body.put("open_kfid", openKfId);
-        body.put("offset", 0);
-        body.put("limit", 100);
+        String kfId = notBlank(openKfId) ? openKfId.trim() : config.getOpenKfId();
+        if (!notBlank(kfId)) {
+            throw new BizException("缺少客服账号 ID（open_kfid）");
+        }
+        String cacheKey = servicerCacheKey(orgId, kfId);
+        if (!forceRefresh) {
+            CachedServicers cached = servicerCache.get(cacheKey);
+            if (cached != null && cached.expireAt() > System.currentTimeMillis()) {
+                return cached.items();
+            }
+        }
+        // 企微「获取接待人员列表」是 GET + query 参数（open_kfid），不是 POST JSON
+        String url = API + "/kf/servicer/list?access_token=" + encode(token)
+                + "&open_kfid=" + encode(kfId);
         JsonNode data;
         try {
-            data = callPost(token, "/kf/servicer/list", body);
+            data = request(url, null);
         } catch (BizException e) {
             if (isForbidden(e)) {
                 throw new BizException(502, "当前企业微信未开放「接待人员」接口（48002）。"
@@ -425,14 +648,48 @@ public class WecomService {
         }
         List<Map<String, Object>> list = new ArrayList<>();
         for (JsonNode node : data.path("servicer_list")) {
+            String userId = node.path("userid").asText("");
             Map<String, Object> view = new LinkedHashMap<>();
-            String userId = node.path("userid").asText();
+            if (!notBlank(userId)) {
+                // 按部门接待时返回 department_id，没有具体 userid
+                long deptId = node.path("department_id").asLong(0);
+                if (deptId <= 0) {
+                    continue;
+                }
+                view.put("userId", "dept:" + deptId);
+                view.put("status", node.path("status").asInt(1));
+                view.put("name", "部门 #" + deptId);
+                list.add(view);
+                continue;
+            }
             view.put("userId", userId);
+            // 注意：servicer/list 的 status：0 接待中，1 停止接待
             view.put("status", node.path("status").asInt(0));
             view.put("name", memberName(token, userId));
             list.add(view);
         }
+        servicerCache.put(cacheKey, new CachedServicers(List.copyOf(list), System.currentTimeMillis() + SERVICER_CACHE_TTL_MILLIS));
         return list;
+    }
+
+    private String servicerCacheKey(Long orgId, String openKfId) {
+        return orgId + ":" + safe(openKfId);
+    }
+
+    private void invalidateServicerCache(Long orgId, String openKfId) {
+        if (notBlank(openKfId)) {
+            servicerCache.remove(servicerCacheKey(orgId, openKfId.trim()));
+        } else {
+            invalidateServicerCacheOrg(orgId);
+        }
+    }
+
+    private void invalidateServicerCacheOrg(Long orgId) {
+        if (orgId == null) {
+            return;
+        }
+        String prefix = orgId + ":";
+        servicerCache.keySet().removeIf(key -> key.startsWith(prefix));
     }
 
     public void addServicer(Long orgId, String openKfId, List<String> userIds) {
@@ -447,6 +704,7 @@ public class WecomService {
         userIds.forEach(arr::add);
         try {
             callPost(token, "/kf/servicer/add", body);
+            invalidateServicerCache(orgId, openKfId);
         } catch (BizException e) {
             if (isForbidden(e)) {
                 throw new BizException(502, "当前企业微信未开放接待人员接口，请在企微后台手动添加成员 "
@@ -468,6 +726,7 @@ public class WecomService {
         userIds.forEach(arr::add);
         try {
             callPost(token, "/kf/servicer/del", body);
+            invalidateServicerCache(orgId, openKfId);
         } catch (BizException e) {
             if (isForbidden(e)) {
                 throw new BizException(502, "当前企业微信未开放接待人员接口，请在企微后台手动移除");
@@ -513,6 +772,10 @@ public class WecomService {
 
     public Map<String, Object> serviceState(Long orgId, String openKfId, String externalUserId) {
         WecomConfig config = requireConfig(orgId);
+        if (standalone(config)) {
+            // 独立版没有企微 service_state 接口，直接返回本平台内转人工状态
+            return platformState(orgId, externalUserId, openKfId);
+        }
         String token = accessToken(config);
         ObjectNode body = objectMapper.createObjectNode();
         body.put("open_kfid", openKfId);
@@ -532,13 +795,409 @@ public class WecomService {
             throw new BizException("请选择要转接的接待人员");
         }
         WecomConfig config = requireConfig(orgId);
+        if (standalone(config)) {
+            // 独立版无企微转接接口：把传入值按本平台坐席 ID 处理，走平台内分配
+            Long agentId;
+            try {
+                agentId = Long.valueOf(servicerUserId.trim());
+            } catch (NumberFormatException e) {
+                throw new BizException("独立版请选择本平台坐席进行分配");
+            }
+            assignHandoff(orgId, externalUserId, openKfId, agentId);
+            return;
+        }
         String token = accessToken(config);
         ObjectNode body = objectMapper.createObjectNode();
         body.put("open_kfid", openKfId);
         body.put("external_userid", externalUserId);
         body.put("service_state", 3);
         body.put("servicer_userid", servicerUserId);
-        callPost(token, "/kf/service_state/trans", body);
+        JsonNode data = callPost(token, "/kf/service_state/trans", body);
+        // 平台主动 trans 不会推送 session_status_change 事件，成功后在本地同步人工接待状态
+        WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
+        if (conversation == null) {
+            conversation = findConversation(orgId, externalUserId, "");
+        }
+        SysUser staff = mapServicerToStaff(orgId, servicerUserId, "");
+        if (conversation != null) {
+            applyWecomHumanAssigned(conversation, servicerUserId, staff == null ? null : staff.getId());
+        }
+        sendHandoffPrompt(token, orgId, config, openKfId, externalUserId, data.path("msg_code").asText(""), 3);
+    }
+
+    /** 查询会话当前接待状态；接口不可用时返回 null，不阻断自动回复 */
+    private Integer serviceStateValue(String token, String openKfId, String externalUserId) {
+        if (!notBlank(openKfId) || !notBlank(externalUserId)) {
+            return null;
+        }
+        try {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("open_kfid", openKfId);
+            body.put("external_userid", externalUserId);
+            JsonNode data = callPost(token, "/kf/service_state/get", body);
+            return data.path("service_state").asInt(0);
+        } catch (Exception e) {
+            log.debug("wecom service state skipped external={} kf={}: {}", externalUserId, openKfId, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 联合版自动转人工（按修正方案）：
+     * 1. 实时拉取接待人员列表，候选 = status==0（接待中）且个人账号且能映射到本机构在职员工；
+     * 2. 线索负责人在候选内优先；否则按 handoffStrategy（轮询 / 人工接待中会话数最少）选择；
+     * 3. 候选为空：有接待人员 → 转待接入池 state=2；完全没配接待人员 → 平台内转人工（不调用 trans(2)）；
+     * 4. trans(state=3, servicer_userid) 成功后立刻在本地写 handoff_status=HUMAN、assigned_agent_id、
+     *    handoff_servicer_userid；失败后重查 service_state 分类处理，再尝试下一个候选；
+     * 5. trans 返回的 msg_code 在开启配置时给家长发送转接提示。
+     */
+    private WecomHandoffResult autoTransferToHuman(String token, Long orgId, String openKfId,
+                                                   String externalUserId, WecomConversation conversation,
+                                                   Lead boundLead, String parentMessage) {
+        if (!notBlank(openKfId) || !notBlank(externalUserId)) {
+            return WecomHandoffResult.none();
+        }
+        List<Map<String, Object>> list;
+        try {
+            list = servicers(orgId, openKfId, true);
+        } catch (Exception e) {
+            // 接待人员接口未开通（48002）或临时失败时，无法判断是否有企微接待人员；
+            // 为避免会话卡在无人处理的状态，统一降级为平台内转人工（平台坐席可通过 API 回复）
+            log.warn("wecom auto handoff servicer list failed org={} kf={}, fallback to platform handoff: {}",
+                    orgId, openKfId, e.getMessage());
+            Long agentId = platformHandoff(orgId, conversation, openKfId, externalUserId, boundLead,
+                    parentMessage, "联合版接待人员接口不可用，转平台内人工");
+            return new WecomHandoffResult(true, true, agentId);
+        }
+        // 机构没有配置任何接待人员：默认走平台内转人工，绝不调用 trans(2) 进入无法用 API 回复的待接入池
+        if (list.isEmpty()) {
+            Long agentId = platformHandoff(orgId, conversation, openKfId, externalUserId, boundLead,
+                    parentMessage, "联合版无接待人员，转平台内人工");
+            return new WecomHandoffResult(true, true, agentId);
+        }
+        // 候选池：只保留「接待中（status=0）」的个人接待人员，且能映射到本机构在职员工
+        List<ServicerCandidate> candidates = new ArrayList<>();
+        for (Map<String, Object> item : list) {
+            String userId = Objects.toString(item.get("userId"), "");
+            if (!notBlank(userId) || userId.startsWith("dept:")) {
+                continue;
+            }
+            if (statusInt(item.get("status")) != 0) {
+                continue;
+            }
+            SysUser staff = mapServicerToStaff(orgId, userId, Objects.toString(item.get("name"), ""));
+            if (staff == null) {
+                log.warn("wecom servicer unmapped to active staff, skipped org={} kf={} servicer={}",
+                        orgId, openKfId, userId);
+                continue;
+            }
+            candidates.add(new ServicerCandidate(userId, staff));
+        }
+        WecomConfig config = config(orgId);
+        Long ownerId = boundLead == null ? null : boundLead.getOwnerId();
+        synchronized (handoffAssignLock) {
+            List<ServicerCandidate> remaining = new ArrayList<>(candidates);
+            // 1) 线索负责人优先（必须同时在候选池里）
+            if (ownerId != null) {
+                ServicerCandidate ownerCandidate = null;
+                for (ServicerCandidate candidate : remaining) {
+                    if (Objects.equals(candidate.staff().getId(), ownerId)) {
+                        ownerCandidate = candidate;
+                        break;
+                    }
+                }
+                if (ownerCandidate != null) {
+                    remaining.remove(ownerCandidate);
+                    WecomHandoffResult ownerResult = tryAssignServicer(token, orgId, config, conversation,
+                            openKfId, externalUserId, ownerCandidate, false);
+                    if (ownerResult != null) {
+                        return ownerResult;
+                    }
+                }
+            }
+            // 2) 按配置策略（轮询 / 当前人工接待中会话数最少）依次尝试候选
+            while (!remaining.isEmpty()) {
+                List<SysUser> staffPool = remaining.stream().map(ServicerCandidate::staff).toList();
+                Long chosenId = pickHandoffAgent(orgId, staffPool, false, true);
+                ServicerCandidate chosen = remaining.stream()
+                        .filter(candidate -> Objects.equals(candidate.staff().getId(), chosenId))
+                        .findFirst().orElse(remaining.get(0));
+                remaining.remove(chosen);
+                WecomHandoffResult result = tryAssignServicer(token, orgId, config, conversation,
+                        openKfId, externalUserId, chosen, true);
+                if (result != null) {
+                    return result;
+                }
+            }
+            // 3) 候选为空或全部 trans 失败：有接待人员时转入待接入池等待企微接待人员接入
+            boolean poolOk = transferToPool(token, orgId, openKfId, externalUserId, conversation);
+            return new WecomHandoffResult(poolOk, false, null);
+        }
+    }
+
+    /**
+     * 尝试把会话 trans 到指定接待人员；成功写入本地状态并返回结果；
+     * 失败时重查 service_state：状态已是 3 同步已有接待人员并返回，状态 4 会话已结束返回 null 不再重试，
+     * 其它情况返回 null 交给调用方尝试下一个候选。
+     */
+    private WecomHandoffResult tryAssignServicer(String token, Long orgId, WecomConfig config,
+                                                 WecomConversation conversation, String openKfId,
+                                                 String externalUserId, ServicerCandidate candidate,
+                                                 boolean updateCursor) {
+        // 联合版：send_msg 在 trans 转人工后会被企微限制（95018），且不支持 business_card，
+        // 因此在转人工前先发送引导语 + 员工二维码（仅 cardOnHandoff 开启时）
+        boolean autoCardSent = maybeAutoSendCardBeforeWecomHandoff(orgId, conversation, openKfId,
+                externalUserId, candidate.staff().getId());
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("open_kfid", openKfId);
+        body.put("external_userid", externalUserId);
+        body.put("service_state", 3);
+        body.put("servicer_userid", candidate.wecomUserId());
+        JsonNode data;
+        try {
+            data = callPost(token, "/kf/service_state/trans", body);
+        } catch (Exception e) {
+            ServiceStateInfo state = fetchServiceState(token, openKfId, externalUserId);
+            int code = state == null ? -1 : state.state();
+            if (code == 3) {
+                // 已被其它接待人员抢先接入：直接同步实际接待人员，不再盲目重试
+                String actualServicer = notBlank(state.servicerUserId()) ? state.servicerUserId() : candidate.wecomUserId();
+                SysUser actualStaff = mapServicerToStaff(orgId, actualServicer, "");
+                Long actualAgentId = actualStaff == null ? null : actualStaff.getId();
+                if (actualAgentId != null && updateCursor) {
+                    saveHandoffCursor(orgId, actualAgentId);
+                }
+                applyWecomHumanAssigned(conversation, actualServicer, actualAgentId);
+                log.info("wecom auto handoff already taken org={} kf={} external={} servicer={} agent={}",
+                        orgId, openKfId, externalUserId, actualServicer, actualAgentId);
+                if (autoCardSent) {
+                    touchReplyStatus(conversation.getId(), REPLY_PENDING);
+                }
+                return new WecomHandoffResult(true, false, actualAgentId);
+            }
+            if (code == 4) {
+                log.warn("wecom auto handoff skipped, session already ended org={} kf={} external={}",
+                        orgId, openKfId, externalUserId);
+                clearWecomHumanHandoff(conversation.getId(), conversation);
+                return new WecomHandoffResult(false, false, null);
+            }
+            log.warn("wecom auto handoff trans failed org={} kf={} external={} servicer={} state={}: {}",
+                    orgId, openKfId, externalUserId, candidate.wecomUserId(), code, e.getMessage());
+            return null;
+        }
+        if (updateCursor) {
+            saveHandoffCursor(orgId, candidate.staff().getId());
+        }
+        applyWecomHumanAssigned(conversation, candidate.wecomUserId(), candidate.staff().getId());
+        String msgCode = data.path("msg_code").asText("");
+        sendHandoffPrompt(token, orgId, config, openKfId, externalUserId, msgCode, 3);
+        log.info("wecom auto handoff transferred org={} kf={} external={} servicer={} agent={}",
+                orgId, openKfId, externalUserId, candidate.wecomUserId(), candidate.staff().getId());
+        if (autoCardSent) {
+            touchReplyStatus(conversation.getId(), REPLY_PENDING);
+        }
+        return new WecomHandoffResult(true, false, candidate.staff().getId());
+    }
+
+    /** 转入待接入池（只在机构确实配置了接待人员但当前无人可派时使用） */
+    private boolean transferToPool(String token, Long orgId, String openKfId,
+                                   String externalUserId, WecomConversation conversation) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("open_kfid", openKfId);
+        body.put("external_userid", externalUserId);
+        body.put("service_state", 2);
+        try {
+            JsonNode data = callPost(token, "/kf/service_state/trans", body);
+            WecomConfig config = config(orgId);
+            sendHandoffPrompt(token, orgId, config, openKfId, externalUserId,
+                    data.path("msg_code").asText(""), 2);
+            log.info("wecom auto handoff transferred to pool org={} kf={} external={}",
+                    orgId, openKfId, externalUserId);
+            return true;
+        } catch (Exception e) {
+            ServiceStateInfo state = fetchServiceState(token, openKfId, externalUserId);
+            if (state != null && state.state() == 3) {
+                String servicer = state.servicerUserId();
+                SysUser staff = mapServicerToStaff(orgId, servicer, "");
+                Long agentId = staff == null ? null : staff.getId();
+                applyWecomHumanAssigned(conversation, servicer, agentId);
+                log.info("wecom auto handoff pool fallback found human org={} kf={} external={} servicer={}",
+                        orgId, openKfId, externalUserId, servicer);
+                return true;
+            }
+            log.warn("wecom auto handoff transfer pool failed org={} kf={} external={}: {}",
+                    orgId, openKfId, externalUserId, e.getMessage());
+            return false;
+        }
+    }
+
+    private ServiceStateInfo fetchServiceState(String token, String openKfId, String externalUserId) {
+        if (!notBlank(openKfId) || !notBlank(externalUserId)) {
+            return null;
+        }
+        try {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("open_kfid", openKfId);
+            body.put("external_userid", externalUserId);
+            JsonNode data = callPost(token, "/kf/service_state/get", body);
+            return new ServiceStateInfo(data.path("service_state").asInt(0),
+                    data.path("servicer_userid").asText(""));
+        } catch (Exception e) {
+            log.debug("wecom service state get failed external={} kf={}: {}", externalUserId, openKfId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 联合版 trans 成功后立刻在本地写入人工接待状态（企微不会再推送事件，必须本地先落地） */
+    private void applyWecomHumanAssigned(WecomConversation conversation, String servicerUserId, Long agentId) {
+        if (conversation == null || conversation.getId() == null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversation.getId())
+                .set(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                .set(WecomConversation::getAssignedAgentId, agentId)
+                .set(WecomConversation::getHandoffServicerUserId, servicerUserId)
+                .set(WecomConversation::getHandoffAt,
+                        conversation.getHandoffAt() == null ? now : conversation.getHandoffAt())
+                .set(WecomConversation::getClaimedAt, now)
+                .set(WecomConversation::getClosedAt, null));
+        conversation.setHandoffStatus(HANDOFF_HUMAN);
+        conversation.setAssignedAgentId(agentId);
+        conversation.setHandoffServicerUserId(servicerUserId);
+        conversation.setHandoffAt(conversation.getHandoffAt() == null ? now : conversation.getHandoffAt());
+        conversation.setClaimedAt(now);
+        conversation.setClosedAt(null);
+    }
+
+    /** 清掉联合版企微侧人工接待状态，恢复 AI（不引入新的状态枚举，保持 HANDOFF_AI 原值） */
+    private void clearWecomHumanHandoff(Long conversationId, WecomConversation conversation) {
+        if (conversationId == null) {
+            return;
+        }
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversationId)
+                .set(WecomConversation::getHandoffStatus, HANDOFF_AI)
+                .set(WecomConversation::getAssignedAgentId, null)
+                .set(WecomConversation::getHandoffServicerUserId, null)
+                .set(WecomConversation::getHandoffAt, null)
+                .set(WecomConversation::getClaimedAt, null)
+                .set(WecomConversation::getClosedAt, null)
+                .set(WecomConversation::getHandoffNote, ""));
+        if (conversation != null) {
+            conversation.setHandoffStatus(HANDOFF_AI);
+            conversation.setAssignedAgentId(null);
+            conversation.setHandoffServicerUserId(null);
+            conversation.setHandoffAt(null);
+            conversation.setClaimedAt(null);
+            conversation.setClosedAt(null);
+            conversation.setHandoffNote("");
+        }
+    }
+
+    /** 依据企微接待人员 userid 映射到本机构在职员工：wecom_userid 精确匹配优先，姓名唯一匹配兜底并记 warning */
+    private SysUser mapServicerToStaff(Long orgId, String servicerUserId, String fallbackName) {
+        if (!notBlank(servicerUserId)) {
+            return null;
+        }
+        String uid = servicerUserId.trim();
+        List<SysUser> byUserId = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getWecomUserId, uid));
+        List<SysUser> matched = byUserId.stream().filter(user -> agentEligible(user, orgId)).toList();
+        if (matched.size() == 1) {
+            return matched.get(0);
+        }
+        if (matched.size() > 1) {
+            log.warn("wecom servicer wecom_userid duplicated org={} servicer={} count={}",
+                    orgId, uid, matched.size());
+            return matched.get(0);
+        }
+        if (!notBlank(fallbackName)) {
+            return null;
+        }
+        String name = fallbackName.trim();
+        if (name.isEmpty() || name.equals(uid) || name.startsWith("部门")) {
+            return null;
+        }
+        List<SysUser> named = activeAgents(orgId, "SALES");
+        List<SysUser> pool = new ArrayList<>(named);
+        pool.addAll(activeAgents(orgId, "BOSS"));
+        pool.addAll(activeAgents(orgId, "TEACHER"));
+        List<SysUser> sameName = pool.stream()
+                .filter(user -> name.equals(safe(user.getName()).trim()))
+                .toList();
+        if (sameName.size() == 1) {
+            log.warn("wecom servicer mapped by name fallback org={} servicer={} name={} staff={}",
+                    orgId, uid, name, sameName.get(0).getId());
+            return sameName.get(0);
+        }
+        if (sameName.size() > 1) {
+            log.warn("wecom servicer name ambiguous, skipped org={} servicer={} name={}",
+                    orgId, uid, name);
+        }
+        return null;
+    }
+
+    /** 把选中的平台员工写回轮询游标（只对策略选择成功时调用，负责人优先不改游标） */
+    private void saveHandoffCursor(Long orgId, Long chosenAgentId) {
+        if (orgId == null || chosenAgentId == null) {
+            return;
+        }
+        configMapper.update(null, new LambdaUpdateWrapper<WecomConfig>()
+                .eq(WecomConfig::getOrgId, orgId)
+                .set(WecomConfig::getHandoffLastAgentId, chosenAgentId));
+    }
+
+    /** 联合版 trans 返回 msg_code 时给家长发送转接提示语；失败只记日志不阻断转接 */
+    private void sendHandoffPrompt(String token, Long orgId, WecomConfig config, String openKfId,
+                                   String externalUserId, String msgCode, int targetState) {
+        try {
+            if (config == null || config.getHandoffPrompt() == null || config.getHandoffPrompt() == 0) {
+                return;
+            }
+            if (!notBlank(msgCode)) {
+                // trans 重复设置状态时企微可能不返回 msg_code，属于正常情况，跳过即可
+                log.info("wecom handoff prompt skipped, msg_code empty org={} kf={} external={} state={}",
+                        orgId, openKfId, externalUserId, targetState);
+                return;
+            }
+            String text = targetState == 3 ? "已为您转接老师，请稍候～" : "已为您转接人工客服，请稍候～";
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("code", msgCode);
+            body.put("msgtype", "text");
+            body.putObject("text").put("content", text);
+            JsonNode data = callPost(token, "/kf/send_msg_on_event", body);
+            WecomMessage message = new WecomMessage();
+            message.setOrgId(orgId);
+            message.setExternalUserId(externalUserId);
+            message.setOpenKfId(openKfId);
+            message.setDirection("OUT");
+            message.setMsgType("text");
+            message.setContent(text);
+            String msgId = data.path("msgid").asText("");
+            message.setMsgId(msgId.isBlank() ? "handoff-" + UUID.randomUUID() : msgId);
+            message.setAutoReply(0);
+            message.setSendTime(LocalDateTime.now());
+            message.setCreatedAt(LocalDateTime.now());
+            messageMapper.insert(message);
+            touchConversation(orgId, externalUserId, openKfId, text, message.getSendTime(), false);
+        } catch (Exception e) {
+            log.warn("wecom handoff prompt send failed org={} kf={} external={}: {}",
+                    orgId, openKfId, externalUserId, e.getMessage());
+        }
+    }
+
+    private int statusInt(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (Exception e) {
+            return 1;
+        }
     }
 
     private String stateText(int state) {
@@ -552,6 +1211,1073 @@ public class WecomService {
         };
     }
 
+    // ---------------- 独立版：平台内转人工闭环 ----------------
+
+    /** 独立版平台坐席列表：本机构在职的招生顾问 / 校长 / 老师 */
+    public List<Map<String, Object>> agents(Long orgId) {
+        List<SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .in(SysUser::getRole, AGENT_ROLES)
+                .orderByAsc(SysUser::getId));
+        return users.stream().filter(user -> agentEligible(user, orgId)).map(user -> {
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("id", user.getId());
+            view.put("name", safe(user.getName()));
+            view.put("role", safe(user.getRole()));
+            view.put("roleLabel", roleLabel(user.getRole()));
+            return view;
+        }).toList();
+    }
+
+    /** 认领会话：当前登录坐席接管该会话，AI 暂停，状态变为人工接待中 */
+    public Map<String, Object> claimHandoff(Long orgId, String externalUserId, String openKfId) {
+        WecomConfig config = requireChatConfig(orgId);
+        SysUser me = currentAgent(orgId);
+        WecomConversation conversation = requireHandoffConversation(orgId, externalUserId, openKfId, config);
+        ensurePlatformManagedHandoff(conversation);
+        String status = currentHandoff(conversation);
+        if (HANDOFF_HUMAN.equals(status) && conversation.getAssignedAgentId() != null
+                && !conversation.getAssignedAgentId().equals(me.getId())) {
+            SysUser other = userMapper.selectById(conversation.getAssignedAgentId());
+            throw new BizException("该会话已由 " + (other == null ? "其他坐席" : safe(other.getName()))
+                    + " 接待，可用「转交」改派");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversation.getId())
+                .set(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                .set(WecomConversation::getAssignedAgentId, me.getId())
+                .set(WecomConversation::getHandoffAt,
+                        conversation.getHandoffAt() == null ? now : conversation.getHandoffAt())
+                .set(WecomConversation::getClaimedAt, now)
+                .set(WecomConversation::getClosedAt, null)
+                .set(WecomConversation::getReplyStatus, REPLY_PENDING));
+        log.info("wecom platform handoff claimed org={} external={} kf={} agent={}",
+                orgId, externalUserId, openKfId, me.getId());
+        return handoffView(orgId, conversationMapper.selectById(conversation.getId()));
+    }
+
+    /** 分配 / 转交：agentId 为空时转入待认领队列；指定坐席时直接进入人工接待 */
+    @Transactional
+    public Map<String, Object> assignHandoff(Long orgId, String externalUserId, String openKfId, Long agentId) {
+        WecomConfig config = requireChatConfig(orgId);
+        WecomConversation conversation = requireHandoffConversation(orgId, externalUserId, openKfId, config);
+        ensurePlatformManagedHandoff(conversation);
+        LocalDateTime now = LocalDateTime.now();
+        String status;
+        Long assignee = null;
+        if (agentId == null) {
+            status = HANDOFF_QUEUED;
+        } else {
+            SysUser target = userMapper.selectById(agentId);
+            if (!agentEligible(target, orgId)) {
+                throw new BizException("请选择本机构在职的招生顾问、校长或老师");
+            }
+            status = HANDOFF_HUMAN;
+            assignee = target.getId();
+        }
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversation.getId())
+                .set(WecomConversation::getHandoffStatus, status)
+                .set(WecomConversation::getAssignedAgentId, assignee)
+                .set(WecomConversation::getHandoffAt,
+                        conversation.getHandoffAt() == null ? now : conversation.getHandoffAt())
+                .set(WecomConversation::getClaimedAt, assignee == null ? null : now)
+                .set(WecomConversation::getClosedAt, null)
+                .set(WecomConversation::getReplyStatus, REPLY_PENDING));
+        log.info("wecom platform handoff assigned org={} external={} kf={} agent={} status={}",
+                orgId, externalUserId, openKfId, assignee, status);
+        return handoffView(orgId, conversationMapper.selectById(conversation.getId()));
+    }
+
+    /** 结束人工接待：会话保留在人工已结束状态，AI 继续暂停，直到手动交回 AI */
+    @Transactional
+    public Map<String, Object> closeHandoff(Long orgId, String externalUserId, String openKfId) {
+        WecomConfig config = requireChatConfig(orgId);
+        WecomConversation conversation = requireHandoffConversation(orgId, externalUserId, openKfId, config);
+        ensurePlatformManagedHandoff(conversation);
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversation.getId())
+                .set(WecomConversation::getHandoffStatus, HANDOFF_CLOSED)
+                .set(WecomConversation::getClosedAt, LocalDateTime.now())
+                .set(WecomConversation::getReplyStatus, REPLY_DONE));
+        log.info("wecom platform handoff closed org={} external={} kf={}",
+                orgId, externalUserId, openKfId);
+        return handoffView(orgId, conversationMapper.selectById(conversation.getId()));
+    }
+
+    /** 交回 AI：清空人工接待信息，后续家长消息重新由 AI 自动回复 */
+    @Transactional
+    public Map<String, Object> resumeHandoff(Long orgId, String externalUserId, String openKfId) {
+        WecomConfig config = requireChatConfig(orgId);
+        WecomConversation conversation = requireHandoffConversation(orgId, externalUserId, openKfId, config);
+        ensurePlatformManagedHandoff(conversation);
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversation.getId())
+                .set(WecomConversation::getHandoffStatus, HANDOFF_AI)
+                .set(WecomConversation::getAssignedAgentId, null)
+                .set(WecomConversation::getHandoffServicerUserId, null)
+                .set(WecomConversation::getHandoffAt, null)
+                .set(WecomConversation::getClaimedAt, null)
+                .set(WecomConversation::getClosedAt, null)
+                .set(WecomConversation::getHandoffNote, ""));
+        log.info("wecom platform handoff resumed AI org={} external={} kf={}",
+                orgId, externalUserId, openKfId);
+        return handoffView(orgId, conversationMapper.selectById(conversation.getId()));
+    }
+
+    /**
+     * 独立版平台内转人工：AI 暂停，优先分配给线索负责人，其次在职招生顾问 / 校长；
+     * 都没有时进入待认领队列，由平台坐席认领。返回分配到的坐席 id，未分配返回 null。
+     */
+    private Long platformHandoff(Long orgId, WecomConversation conversation, String openKfId,
+                                 String externalUserId, Lead boundLead, String parentMessage, String reason) {
+        if (conversation == null) {
+            conversation = findConversation(orgId, externalUserId, openKfId);
+        }
+        if (conversation == null || conversation.getId() == null) {
+            return null;
+        }
+        Long agentId = resolveHandoffAgent(orgId, openKfId, boundLead);
+        LocalDateTime now = LocalDateTime.now();
+        String brief = parentMessage == null ? "" : parentMessage.trim();
+        if (brief.length() > 400) {
+            brief = brief.substring(0, 400);
+        }
+        String status = agentId != null ? HANDOFF_HUMAN : HANDOFF_QUEUED;
+        conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                .eq(WecomConversation::getId, conversation.getId())
+                .set(WecomConversation::getHandoffStatus, status)
+                .set(WecomConversation::getAssignedAgentId, agentId)
+                .set(WecomConversation::getHandoffAt, now)
+                .set(WecomConversation::getClaimedAt, agentId != null ? now : null)
+                .set(WecomConversation::getClosedAt, null)
+                .set(WecomConversation::getHandoffNote, brief)
+                .set(WecomConversation::getReplyStatus, REPLY_PENDING));
+        log.info("wecom platform handoff org={} external={} kf={} agent={} reason={}",
+                orgId, externalUserId, openKfId, agentId, reason);
+        maybeAutoSendCardAfterHandoff(orgId, conversation, openKfId, externalUserId, agentId);
+        return agentId;
+    }
+
+    /**
+     * 联合版转人工前自动发员工二维码：企微 trans(state=3) 之后接口不再允许 send_msg（95018），
+     * 且联合版不支持 business_card，所以在 trans 之前（会话仍由 AI 接待、可发消息）发送引导语 + 员工二维码；
+     * 独立版仍走转人工成功后的名片优先流程。返回本轮是否已发送或已存在二维码/名片。
+     */
+    private boolean maybeAutoSendCardBeforeWecomHandoff(Long orgId, WecomConversation conversation,
+                                                        String openKfId, String externalUserId, Long agentId) {
+        if (conversation == null || conversation.getId() == null || agentId == null) {
+            return false;
+        }
+        WecomConfig config = config(orgId);
+        if (config == null || standalone(config)
+                || config.getCardOnHandoff() == null || config.getCardOnHandoff() != 1) {
+            return false;
+        }
+        try {
+            WecomMessage lastIn = latestInbound(orgId, externalUserId, openKfId);
+            LocalDateTime lastInAt = lastIn == null ? null : messageTime(lastIn);
+            if (lastInAt == null || !lastInAt.isAfter(LocalDateTime.now().minusHours(48))) {
+                return false;
+            }
+            // 同一轮家长消息已经发过名片/二维码时不再重复发送，避免多候选重试重复发二维码
+            if (cardOrQrSentSinceLastIn(orgId, externalUserId, openKfId, lastInAt)) {
+                return true;
+            }
+            WecomConversation fresh = conversationMapper.selectById(conversation.getId());
+            if (fresh == null) {
+                return false;
+            }
+            sendCardLocked(orgId, config, fresh, openKfId, externalUserId, agentId, "AUTO", true, true);
+            return true;
+        } catch (Exception e) {
+            log.warn("wecom auto qr on handoff skipped org={} external={} agent={}: {}",
+                    orgId, externalUserId, agentId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** 本轮家长消息之后是否已成功发过名片或员工二维码 */
+    private boolean cardOrQrSentSinceLastIn(Long orgId, String externalUserId, String openKfId, LocalDateTime since) {
+        if (since == null) {
+            return false;
+        }
+        List<WecomMessage> outs = messageMapper.selectList(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "OUT")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .ge(WecomMessage::getSendTime, since));
+        for (WecomMessage message : outs) {
+            if ("business_card".equals(message.getMsgType())) {
+                return true;
+            }
+            if ("image".equals(message.getMsgType())
+                    && safe(message.getContent()).startsWith("[企业微信二维码]")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 转人工成功后按配置自动发顾问企微名片（独立版发名片，联合版平台内兜底转人工时直接发员工二维码）；
+     * 引导语 + 名片/二维码发送失败不影响转人工本身，保留日志与待人工回复状态。
+     */
+    private void maybeAutoSendCardAfterHandoff(Long orgId, WecomConversation conversation, String openKfId,
+                                               String externalUserId, Long agentId) {
+        if (conversation == null || conversation.getId() == null || agentId == null) {
+            return;
+        }
+        WecomConfig cardConfig = config(orgId);
+        if (cardConfig == null || cardConfig.getCardOnHandoff() == null || cardConfig.getCardOnHandoff() != 1) {
+            return;
+        }
+        try {
+            WecomConversation fresh = conversationMapper.selectById(conversation.getId());
+            if (fresh != null) {
+                sendCardLocked(orgId, cardConfig, fresh, openKfId, externalUserId,
+                        agentId, "AUTO", true, true);
+            }
+        } catch (Exception e) {
+            log.warn("wecom auto business card on handoff skipped org={} external={} agent={}: {}",
+                    orgId, externalUserId, agentId, e.getMessage());
+        } finally {
+            // 名片属于接待前置动作，发完后会话继续保留「待人工回复」状态
+            touchReplyStatus(conversation.getId(), REPLY_PENDING);
+        }
+    }
+
+    /**
+     * 自动分配规则：客服账号指定默认坐席（按 open_kfid 路由多客服分流）
+     * → 线索负责人（须为本机构可接待员工）→ 在职招生顾问 → 校长；找不到进入待认领队列
+     */
+    private Long resolveHandoffAgent(Long orgId, String openKfId, Lead boundLead) {
+        if (notBlank(openKfId)) {
+            WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
+                    .eq(WecomKf::getOrgId, orgId)
+                    .eq(WecomKf::getOpenKfId, openKfId)
+                    .last("limit 1"));
+            if (kf != null && kf.getHandoffAgentId() != null) {
+                SysUser routed = userMapper.selectById(kf.getHandoffAgentId());
+                if (agentEligible(routed, orgId)) {
+                    return routed.getId();
+                }
+            }
+        }
+        if (boundLead != null && boundLead.getOwnerId() != null) {
+            SysUser owner = userMapper.selectById(boundLead.getOwnerId());
+            if (agentEligible(owner, orgId)) {
+                return owner.getId();
+            }
+        }
+        List<SysUser> pool = activeAgents(orgId, "SALES");
+        if (pool.isEmpty()) {
+            pool = activeAgents(orgId, "BOSS");
+        }
+        if (pool.isEmpty()) {
+            return null;
+        }
+        return pickHandoffAgent(orgId, pool, true, false);
+    }
+
+    /** 本机构在职可接待的指定角色员工，按 id 升序 */
+    private List<SysUser> activeAgents(Long orgId, String role) {
+        List<SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getRole, role)
+                .orderByAsc(SysUser::getId));
+        return users.stream().filter(user -> agentEligible(user, orgId)).toList();
+    }
+
+    /**
+     * 多坐席自动分配：按配置的策略从候选顾问中选一个
+     * - ROUND_ROBIN：从上次分配到的坐席下一位开始轮流分配
+     * - LEAST_ACTIVE：优先当前「人工接待中」会话数最少的坐席，数量相同时按轮询顺序打破平局
+     * 选中的坐席会写回 wecom_config.handoff_last_agent_id 作为下次轮询游标。
+     */
+    private Long pickHandoffAgent(Long orgId, List<SysUser> candidates, boolean updateCursor,
+                                  boolean byServicerUserid) {
+        synchronized (handoffAssignLock) {
+            WecomConfig fresh = configMapper.selectOne(new LambdaQueryWrapper<WecomConfig>()
+                    .eq(WecomConfig::getOrgId, orgId).last("limit 1"));
+            String strategy = fresh != null && notBlank(fresh.getHandoffStrategy())
+                    ? fresh.getHandoffStrategy() : STRATEGY_LEAST_ACTIVE;
+            Long lastId = fresh == null ? null : fresh.getHandoffLastAgentId();
+            List<SysUser> rotated = rotateAfter(candidates, lastId);
+            Long chosen;
+            if (STRATEGY_ROUND_ROBIN.equalsIgnoreCase(strategy)) {
+                chosen = rotated.get(0).getId();
+            } else {
+                Map<Long, Long> activeCounts = new HashMap<>();
+                for (SysUser user : candidates) {
+                    long count;
+                    if (byServicerUserid) {
+                        // 联合版：按企微 servicer userid 跨客服账号汇总人工接待中会话数（未映射员工的会话也计入其 userid）
+                        String servicerUserId = safe(user.getWecomUserId()).trim();
+                        count = servicerUserId.isEmpty() ? 0L : conversationMapper.selectCount(
+                                new LambdaQueryWrapper<WecomConversation>()
+                                        .eq(WecomConversation::getOrgId, orgId)
+                                        .eq(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                                        .eq(WecomConversation::getHandoffServicerUserId, servicerUserId));
+                    } else {
+                        count = conversationMapper.selectCount(new LambdaQueryWrapper<WecomConversation>()
+                                .eq(WecomConversation::getOrgId, orgId)
+                                .eq(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                                .eq(WecomConversation::getAssignedAgentId, user.getId()));
+                    }
+                    activeCounts.put(user.getId(), count);
+                }
+                Long min = null;
+                chosen = rotated.get(0).getId();
+                // rotated 已按「上次坐席的下一位」排好序，数量相同时天然按轮询顺序打破平局
+                for (SysUser user : rotated) {
+                    long count = activeCounts.getOrDefault(user.getId(), 0L);
+                    if (min == null || count < min) {
+                        min = count;
+                        chosen = user.getId();
+                    }
+                }
+            }
+            if (updateCursor) {
+                if (fresh != null && fresh.getId() != null) {
+                    configMapper.update(null, new LambdaUpdateWrapper<WecomConfig>()
+                            .eq(WecomConfig::getId, fresh.getId())
+                            .set(WecomConfig::getHandoffLastAgentId, chosen));
+                } else {
+                    configMapper.update(null, new LambdaUpdateWrapper<WecomConfig>()
+                            .eq(WecomConfig::getOrgId, orgId)
+                            .set(WecomConfig::getHandoffLastAgentId, chosen));
+                }
+            }
+            return chosen;
+        }
+    }
+
+    /** 把候选列表旋转为「上次分配坐席的下一位排在最前」，上次坐席不在列表时从第一个开始 */
+    private List<SysUser> rotateAfter(List<SysUser> candidates, Long lastId) {
+        if (candidates.size() <= 1 || lastId == null) {
+            return candidates;
+        }
+        int start = 0;
+        for (int i = 0; i < candidates.size(); i++) {
+            if (lastId.equals(candidates.get(i).getId())) {
+                start = (i + 1) % candidates.size();
+                break;
+            }
+        }
+        List<SysUser> rotated = new ArrayList<>(candidates.size());
+        rotated.addAll(candidates.subList(start, candidates.size()));
+        rotated.addAll(candidates.subList(0, start));
+        return rotated;
+    }
+
+    private boolean agentEligible(SysUser user, Long orgId) {
+        if (user == null || !Objects.equals(user.getOrgId(), orgId)) {
+            return false;
+        }
+        if (!AGENT_ROLES.contains(safe(user.getRole()))) {
+            return false;
+        }
+        String status = user.getStatus();
+        return status == null || status.isBlank() || "ACTIVE".equalsIgnoreCase(status);
+    }
+
+    private SysUser currentAgent(Long orgId) {
+        Long userId = UserContext.userId();
+        SysUser me = userId == null ? null : userMapper.selectById(userId);
+        if (!agentEligible(me, orgId)) {
+            throw new BizException("当前账号不是本机构可接待的坐席");
+        }
+        return me;
+    }
+
+    /**
+     * 平台内转人工接口允许两种模式调用：
+     * 独立版全量使用；联合版在「没有配置接待人员」时默认使用平台内转人工。
+     * 联合版会话若正由企微接待人员接待（handoff_servicer_userid 有值），禁止平台侧认领/转交/结束，避免和企微客户端抢会话。
+     */
+    private void ensurePlatformManagedHandoff(WecomConversation conversation) {
+        if (conversation != null && notBlank(conversation.getHandoffServicerUserId())) {
+            throw new BizException("该会话正由企业微信接待人员接待，请在企微客户端操作");
+        }
+    }
+
+    private WecomConversation requireHandoffConversation(Long orgId, String externalUserId,
+                                                         String openKfId, WecomConfig config) {
+        if (!notBlank(externalUserId)) {
+            throw new BizException("请选择会话");
+        }
+        String kfId = notBlank(openKfId) ? openKfId.trim() : safe(config.getOpenKfId());
+        WecomConversation conversation = findConversation(orgId, externalUserId, kfId);
+        if (conversation == null && notBlank(kfId)) {
+            conversation = findConversation(orgId, externalUserId, "");
+        }
+        if (conversation == null) {
+            throw new BizException("会话不存在或已失效，请先同步消息");
+        }
+        return conversation;
+    }
+
+    /** 独立版会话接待状态：沿用企微 service_state 的语义，方便兼容旧接口调用 */
+    private Map<String, Object> platformState(Long orgId, String externalUserId, String openKfId) {
+        WecomConfig config = config(orgId);
+        String kfId = notBlank(openKfId) ? openKfId : (config == null ? "" : safe(config.getOpenKfId()));
+        WecomConversation conversation = findConversation(orgId, externalUserId, kfId);
+        String status = currentHandoff(conversation);
+        int state = switch (status) {
+            case HANDOFF_QUEUED -> 2;
+            case HANDOFF_HUMAN -> 3;
+            case HANDOFF_CLOSED -> 4;
+            default -> 1;
+        };
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("serviceState", state);
+        view.put("handoffStatus", status);
+        view.put("assignedAgentId", conversation == null ? null : conversation.getAssignedAgentId());
+        view.put("servicerUserId", conversation == null || conversation.getAssignedAgentId() == null
+                ? "" : String.valueOf(conversation.getAssignedAgentId()));
+        view.put("servicerName", conversation == null ? "" : agentName(conversation.getAssignedAgentId()));
+        view.put("stateText", switch (status) {
+            case HANDOFF_QUEUED -> "待平台坐席认领";
+            case HANDOFF_HUMAN -> "由平台坐席接待";
+            case HANDOFF_CLOSED -> "人工接待已结束";
+            default -> "由 AI 接待";
+        });
+        return view;
+    }
+
+    /** 坐席在待认领 / 已结束会话里直接回复时自动认领，把会话转为人工接待中 */
+    private void claimOnManualReply(Long orgId, WecomConversation conversation) {
+        try {
+            if (conversation == null || conversation.getId() == null) {
+                return;
+            }
+            if (notBlank(conversation.getHandoffServicerUserId())) {
+                // 企微接待人员接待的会话不允许平台自动认领
+                return;
+            }
+            String status = currentHandoff(conversation);
+            if (!HANDOFF_QUEUED.equals(status) && !HANDOFF_CLOSED.equals(status)) {
+                return;
+            }
+            Long userId = UserContext.userId();
+            SysUser me = userId == null ? null : userMapper.selectById(userId);
+            if (!agentEligible(me, orgId)) {
+                return;
+            }
+            LocalDateTime now = LocalDateTime.now();
+            conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                    .eq(WecomConversation::getId, conversation.getId())
+                    .set(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                    .set(WecomConversation::getAssignedAgentId, me.getId())
+                    .set(WecomConversation::getHandoffAt,
+                            conversation.getHandoffAt() == null ? now : conversation.getHandoffAt())
+                    .set(WecomConversation::getClaimedAt, now)
+                    .set(WecomConversation::getClosedAt, null));
+            conversation.setHandoffStatus(HANDOFF_HUMAN);
+            conversation.setAssignedAgentId(me.getId());
+            conversation.setClaimedAt(now);
+            log.info("wecom platform handoff auto claimed on reply org={} external={} agent={}",
+                    orgId, conversation.getExternalUserId(), me.getId());
+        } catch (Exception e) {
+            log.warn("wecom manual reply auto claim failed: {}", e.getMessage());
+        }
+    }
+
+    private Map<String, Object> handoffView(Long orgId, WecomConversation conversation) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        String status = currentHandoff(conversation);
+        view.put("handoffStatus", status);
+        view.put("assignedAgentId", conversation == null ? null : conversation.getAssignedAgentId());
+        view.put("assignedAgentName", conversation == null ? "" : agentName(conversation.getAssignedAgentId()));
+        view.put("handoffAt", conversation == null ? null : conversation.getHandoffAt());
+        view.put("claimedAt", conversation == null ? null : conversation.getClaimedAt());
+        view.put("handoffNote", conversation == null ? "" : safe(conversation.getHandoffNote()));
+        view.put("handoffServicerUserId", conversation == null ? "" : safe(conversation.getHandoffServicerUserId()));
+        view.put("replyStatus", conversation == null ? null : conversation.getReplyStatus());
+        return view;
+    }
+
+    /** 是否平台内人工接待：状态不是 AI 且没有企微接待人员 userid（联合版接待人员接待的会话由企微客户端操作） */
+    private boolean isPlatformManagedHandoff(WecomConversation conversation) {
+        return conversation != null
+                && notBlank(conversation.getHandoffStatus())
+                && !HANDOFF_AI.equals(conversation.getHandoffStatus())
+                && !notBlank(conversation.getHandoffServicerUserId());
+    }
+
+    private String currentHandoff(WecomConversation conversation) {
+        if (conversation == null || !notBlank(conversation.getHandoffStatus())) {
+            return HANDOFF_AI;
+        }
+        return conversation.getHandoffStatus();
+    }
+
+    private String agentName(Long agentId) {
+        if (agentId == null) {
+            return "";
+        }
+        SysUser user = userMapper.selectById(agentId);
+        return user == null ? "" : safe(user.getName());
+    }
+
+    private String roleLabel(String role) {
+        return switch (safe(role)) {
+            case "BOSS" -> "校长";
+            case "SALES" -> "招生顾问";
+            case "TEACHER" -> "老师";
+            case "PLATFORM_ADMIN" -> "平台管理员";
+            case "FINANCE" -> "财务";
+            default -> safe(role);
+        };
+    }
+
+    // ---------------- 微信客服（联合版 / 独立版）：企业微信名片 / 员工二维码 ----------------
+
+    /** 发送前的页面校验与可选员工：48 小时窗口、48 小时名片冷却、5 条额度、员工配置 */
+    public Map<String, Object> cardOptions(Long orgId, String externalUserId, String openKfId, Long staffId) {
+        WecomConfig config = requireConfig(orgId);
+        String kfId = notBlank(openKfId) ? openKfId.trim() : safe(config.getOpenKfId());
+        if (!notBlank(kfId)) {
+            throw new BizException("尚未配置客服账号 ID（open_kfid）");
+        }
+        WecomConversation conversation = requireCardConversation(orgId, externalUserId, kfId);
+        if (notBlank(conversation.getOpenKfId())) {
+            kfId = conversation.getOpenKfId();
+        }
+        LocalDateTime now = LocalDateTime.now();
+        WecomMessage lastIn = latestInbound(orgId, externalUserId, kfId);
+        LocalDateTime lastInAt = lastIn == null ? null : messageTime(lastIn);
+        boolean withinWindow = lastInAt != null && lastInAt.isAfter(now.minusHours(48));
+        LocalDateTime windowExpireAt = lastInAt == null ? null : lastInAt.plusHours(48);
+        LocalDateTime lastCardAt = lastBusinessCardAt(orgId, externalUserId);
+        boolean cardAvailable = lastCardAt == null || !lastCardAt.isAfter(now.minusHours(48));
+        LocalDateTime cardCooldownUntil = cardAvailable || lastCardAt == null ? null : lastCardAt.plusHours(48);
+        int used = withinWindow ? usedQuotaSince(orgId, externalUserId, kfId, lastInAt) : 0;
+        int remaining = withinWindow ? Math.max(0, WECOM_TURN_MESSAGE_LIMIT - used) : 0;
+        boolean qrFallback = config.getCardQrFallback() == null || config.getCardQrFallback() != 0;
+        boolean cardSupported = standalone(config);
+        SysUser staff = resolveCardAgent(orgId, kfId, conversation,
+                boundLead(orgId, externalUserId), staffId);
+        boolean staffCard = staff != null && notBlank(staff.getWecomUserId());
+        boolean staffQr = staff != null && notBlank(staff.getWecomQrUrl());
+        boolean canSendCard = cardSupported && withinWindow && remaining >= 1 && cardAvailable && staffCard;
+        boolean canSendQr = withinWindow && remaining >= 1 && staffQr;
+        boolean canSendAuto = canSendCard || (qrFallback && canSendQr);
+        String recommendedMode = canSendCard ? "CARD" : (canSendQr ? "QR" : "");
+        String blockReason = "";
+        if (!withinWindow) {
+            blockReason = "家长 48 小时内未主动发消息，暂不能发送名片或二维码";
+        } else if (remaining < 1) {
+            blockReason = "本轮 5 条消息额度已用完，需家长再发一条消息后才能继续发送";
+        } else if (staff == null) {
+            blockReason = "没有可用的接待员工，请先在「角色与员工」填写企业微信成员账号或上传名片二维码";
+        } else if (!cardSupported && !staffQr) {
+            blockReason = "联合版微信客服不支持企业微信名片消息，请先在「角色与员工」为员工上传名片二维码";
+        } else if (!staffCard && !staffQr) {
+            blockReason = "该员工未配置企业微信成员账号或名片二维码，请先在「角色与员工」补充";
+        } else if (!canSendAuto && canSendQr) {
+            blockReason = cardSupported
+                    ? "48 小时内已发送过企业微信名片或未配置成员账号，自动发送不可用，可点击「仅发员工二维码」"
+                    : "当前为联合版微信客服且已关闭二维码兜底，自动发送不可用，可点击「仅发员工二维码」";
+        } else if (!canSendAuto && !canSendQr) {
+            blockReason = cardSupported ? "48 小时内已发送过企业微信名片，需间隔 48 小时后才能再次发送"
+                    : "当前无法发送员工二维码";
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("businessCardSupported", cardSupported);
+        view.put("withinWindow", withinWindow);
+        view.put("windowExpireAt", windowExpireAt);
+        view.put("cardAvailable", cardAvailable);
+        view.put("lastCardAt", lastCardAt);
+        view.put("cardCooldownUntil", cardCooldownUntil);
+        view.put("usedQuota", used);
+        view.put("remainingQuota", remaining);
+        view.put("quotaLimit", WECOM_TURN_MESSAGE_LIMIT);
+        view.put("qrFallbackEnabled", qrFallback);
+        view.put("guideText", staff == null ? "" : cardGuideText(config, staff));
+        view.put("staff", staff == null ? null : cardStaffView(staff));
+        view.put("staffOptions", cardStaffOptions(orgId));
+        view.put("canSendCard", canSendCard);
+        view.put("canSendQr", canSendQr);
+        view.put("canSendAuto", canSendAuto);
+        view.put("recommendedMode", recommendedMode);
+        view.put("blockReason", blockReason);
+        return view;
+    }
+
+    /** 手动发送企业微信名片（AUTO 名片优先，不可用/失败时按配置走员工二维码兜底；也支持仅发二维码） */
+    public Map<String, Object> sendBusinessCard(Long orgId, String externalUserId, String openKfId,
+                                                Long staffId, String mode) {
+        WecomConfig config = requireConfig(orgId);
+        String kfId = notBlank(openKfId) ? openKfId.trim() : safe(config.getOpenKfId());
+        if (!notBlank(kfId)) {
+            throw new BizException("尚未配置客服账号 ID（open_kfid）");
+        }
+        WecomConversation conversation = requireCardConversation(orgId, externalUserId, kfId);
+        if (notBlank(conversation.getOpenKfId())) {
+            kfId = conversation.getOpenKfId();
+        }
+        final String sendKfId = kfId;
+        synchronized (conversationLock(orgId, sendKfId, externalUserId)) {
+            WecomConversation fresh = conversationMapper.selectById(conversation.getId());
+            if (fresh == null) {
+                throw new BizException("会话不存在或已失效，请先同步消息");
+            }
+            claimOnManualReply(orgId, fresh);
+            return sendCardLocked(orgId, config, fresh, sendKfId, externalUserId, staffId, mode, true, false);
+        }
+    }
+
+    private WecomConversation requireCardConversation(Long orgId, String externalUserId, String kfId) {
+        if (!notBlank(externalUserId)) {
+            throw new BizException("请选择会话");
+        }
+        WecomConversation conversation = findConversation(orgId, externalUserId, kfId);
+        if (conversation == null) {
+            conversation = findConversation(orgId, externalUserId, "");
+        }
+        if (conversation == null) {
+            throw new BizException("会话不存在或已失效，请先同步消息");
+        }
+        return conversation;
+    }
+
+    private Map<String, Object> sendCardLocked(Long orgId, WecomConfig config, WecomConversation conversation,
+                                               String kfId, String externalUserId, Long staffId, String mode,
+                                               boolean withGuide, boolean autoFlag) {
+        LocalDateTime now = LocalDateTime.now();
+        WecomMessage lastIn = latestInbound(orgId, externalUserId, kfId);
+        LocalDateTime lastInAt = lastIn == null ? null : messageTime(lastIn);
+        if (lastInAt == null || !lastInAt.isAfter(now.minusHours(48))) {
+            throw new BizException("家长 48 小时内未主动发消息，暂不能发送企业微信名片或二维码");
+        }
+        int used = usedQuotaSince(orgId, externalUserId, kfId, lastInAt);
+        int remaining = Math.max(0, WECOM_TURN_MESSAGE_LIMIT - used);
+        if (remaining < 1) {
+            throw new BizException("本轮 5 条消息额度已用完，需家长再发一条消息后才能继续发送");
+        }
+        String requestedMode = notBlank(mode) ? mode.trim().toUpperCase() : "AUTO";
+        if (!List.of("AUTO", "CARD", "QR").contains(requestedMode)) {
+            throw new BizException("发送方式只支持 AUTO / CARD / QR");
+        }
+        Lead boundLead = boundLead(orgId, externalUserId);
+        SysUser staff = resolveCardAgent(orgId, kfId, conversation, boundLead, staffId);
+        if (staff == null) {
+            throw new BizException("没有可用的接待员工，请先在「角色与员工」填写企业微信成员账号或上传名片二维码");
+        }
+        boolean staffCard = notBlank(staff.getWecomUserId());
+        boolean staffQr = notBlank(staff.getWecomQrUrl());
+        boolean qrFallback = config.getCardQrFallback() == null || config.getCardQrFallback() != 0;
+        boolean cardSupported = standalone(config);
+        if (cardSupported) {
+            if (!staffCard && !staffQr) {
+                throw new BizException("该员工未配置企业微信成员账号或名片二维码，请先在「角色与员工」补充");
+            }
+            if ("CARD".equals(requestedMode) && !staffCard) {
+                throw new BizException("该员工未配置企业微信成员账号，无法发送企业微信名片");
+            }
+            if ("QR".equals(requestedMode) && !staffQr) {
+                throw new BizException("该员工未上传企业微信名片二维码，无法发送二维码");
+            }
+            if ("AUTO".equals(requestedMode) && !staffCard && !(qrFallback && staffQr)) {
+                throw new BizException(staffQr
+                        ? "该员工未配置企业微信成员账号，且已关闭二维码兜底；可点击「仅发员工二维码」"
+                        : "该员工未配置企业微信成员账号或名片二维码");
+            }
+        } else {
+            // 联合版微信客服 send_msg 不支持 business_card 消息类型，直接走员工二维码
+            if ("CARD".equals(requestedMode)) {
+                throw new BizException("当前为联合版微信客服，不支持企业微信名片消息，请发送员工二维码");
+            }
+            if (!staffQr) {
+                throw new BizException("当前为联合版微信客服，请先在「角色与员工」为员工上传名片二维码");
+            }
+            if ("AUTO".equals(requestedMode) && !qrFallback) {
+                throw new BizException("当前为联合版微信客服且已关闭二维码兜底，无法自动发送；可手动发送员工二维码");
+            }
+        }
+        LocalDateTime lastCardAt = lastBusinessCardAt(orgId, externalUserId);
+        boolean cardCooldown = lastCardAt != null && lastCardAt.isAfter(now.minusHours(48));
+        if ("CARD".equals(requestedMode) && cardCooldown) {
+            throw new BizException("48 小时内已发送过企业微信名片，需间隔 48 小时后才能再次发送");
+        }
+        String token = accessToken(config);
+        String guideText = cardGuideText(config, staff);
+        boolean guideSent = false;
+        if (withGuide && notBlank(guideText) && remaining >= 2) {
+            if (!qualityService.isBlocked(orgId, guideText)) {
+                sendCardGuideMessage(token, orgId, kfId, externalUserId, guideText, autoFlag);
+                guideSent = true;
+                remaining--;
+            } else {
+                log.warn("wecom card guide blocked by risk word org={} staff={}", orgId, staff.getId());
+            }
+        }
+        String cardError = null;
+        String qrError = null;
+        if (cardSupported
+                && ("AUTO".equals(requestedMode) || "CARD".equals(requestedMode))
+                && staffCard && !cardCooldown) {
+            try {
+                sendBusinessCardMessage(token, orgId, conversation, kfId, externalUserId, staff, autoFlag);
+                return cardResult("CARD", guideSent, staff, "已发送 " + safe(staff.getName()) + " 的企业微信名片");
+            } catch (Exception e) {
+                cardError = e.getMessage();
+                log.warn("wecom business card send failed org={} external={} staff={}: {}",
+                        orgId, externalUserId, staff.getId(), cardError);
+                if ("CARD".equals(requestedMode)) {
+                    throw new BizException(notBlank(cardError) ? cardError : "发送企业微信名片失败");
+                }
+            }
+        }
+        if ("CARD".equals(requestedMode)) {
+            throw new BizException(cardCooldown ? "48 小时内已发送过企业微信名片，需间隔 48 小时后才能再次发送"
+                    : "该员工未配置企业微信成员账号");
+        }
+        boolean allowQr = "QR".equals(requestedMode) || ("AUTO".equals(requestedMode) && qrFallback);
+        if (allowQr && staffQr && remaining >= 1) {
+            try {
+                sendCardQrMessage(token, orgId, kfId, externalUserId, staff, autoFlag);
+                String why;
+                if ("QR".equals(requestedMode) || !cardSupported) {
+                    why = "已发送员工二维码";
+                } else if (cardCooldown) {
+                    why = "48 小时内已发过企业微信名片，已改发员工二维码";
+                } else if (!staffCard) {
+                    why = "该员工未配置企微成员账号，已发送员工二维码";
+                } else {
+                    why = "企微名片发送失败，已改发员工二维码" + (notBlank(cardError) ? "：" + cardError : "");
+                }
+                return cardResult("QR", guideSent, staff, why);
+            } catch (Exception e) {
+                log.warn("wecom card qr fallback failed org={} external={} staff={}: {}",
+                        orgId, externalUserId, staff.getId(), e.getMessage());
+                if ("QR".equals(requestedMode)) {
+                    if (e instanceof BizException be) {
+                        throw be;
+                    }
+                    throw new BizException("发送员工二维码失败：" + e.getMessage());
+                }
+                qrError = e.getMessage();
+                cardError = (notBlank(cardError) ? cardError + "；" : "") + "二维码兜底失败：" + e.getMessage();
+            }
+        }
+        if (!cardSupported) {
+            throw new BizException(notBlank(qrError) ? "发送员工二维码失败：" + qrError : "当前无法发送员工二维码");
+        }
+        String reason;
+        if (cardCooldown) {
+            reason = "48 小时内已发送过企业微信名片，需间隔 48 小时后才能再次发送";
+        } else if (!staffCard) {
+            reason = qrFallback && staffQr ? "二维码兜底失败" : "该员工未配置企业微信成员账号";
+        } else if (notBlank(cardError)) {
+            reason = "发送企业微信名片失败：" + cardError;
+        } else {
+            reason = "当前无法发送企业微信名片或二维码";
+        }
+        throw new BizException(reason + (remaining < 1 ? "（本轮消息额度已用完）" : ""));
+    }
+
+    private Map<String, Object> cardResult(String sentMode, boolean guideSent, SysUser staff, String message) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("sent", true);
+        result.put("mode", sentMode);
+        result.put("guideSent", guideSent);
+        result.put("staffId", staff.getId());
+        result.put("staffName", safe(staff.getName()));
+        result.put("message", message);
+        return result;
+    }
+
+    /** 选发名片的员工：指定员工 → 会话当前坐席 → 客服默认坐席 → 线索负责人 → 在职顾问/校长（配置了企微账号或二维码） */
+    private SysUser resolveCardAgent(Long orgId, String openKfId, WecomConversation conversation,
+                                     Lead boundLead, Long requestedStaffId) {
+        if (requestedStaffId != null) {
+            SysUser requested = userMapper.selectById(requestedStaffId);
+            if (!agentEligible(requested, orgId)) {
+                throw new BizException("请选择本机构在职的招生顾问、校长或老师");
+            }
+            return requested;
+        }
+        List<Long> priority = new ArrayList<>();
+        if (conversation != null && conversation.getAssignedAgentId() != null) {
+            priority.add(conversation.getAssignedAgentId());
+        }
+        if (notBlank(openKfId)) {
+            WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
+                    .eq(WecomKf::getOrgId, orgId)
+                    .eq(WecomKf::getOpenKfId, openKfId)
+                    .last("limit 1"));
+            if (kf != null && kf.getHandoffAgentId() != null) {
+                priority.add(kf.getHandoffAgentId());
+            }
+        }
+        if (boundLead != null && boundLead.getOwnerId() != null) {
+            priority.add(boundLead.getOwnerId());
+        }
+        for (Long id : priority) {
+            SysUser user = userMapper.selectById(id);
+            if (agentEligible(user, orgId) && cardCapable(user)) {
+                return user;
+            }
+        }
+        List<SysUser> pool = activeAgents(orgId, "SALES").stream().filter(this::cardCapable).toList();
+        if (pool.isEmpty()) {
+            pool = activeAgents(orgId, "BOSS").stream().filter(this::cardCapable).toList();
+        }
+        if (pool.isEmpty()) {
+            return null;
+        }
+        // 仅预览/选人时不推进轮询游标，避免打开发名片弹窗影响转人工分配顺序
+        Long chosen = pickHandoffAgent(orgId, pool, false, false);
+        return pool.stream().filter(user -> Objects.equals(user.getId(), chosen)).findFirst().orElse(pool.get(0));
+    }
+
+    private boolean cardCapable(SysUser user) {
+        return user != null && (notBlank(user.getWecomUserId()) || notBlank(user.getWecomQrUrl()));
+    }
+
+    private Map<String, Object> cardStaffView(SysUser staff) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", staff.getId());
+        view.put("name", safe(staff.getName()));
+        view.put("role", safe(staff.getRole()));
+        view.put("roleLabel", roleLabel(staff.getRole()));
+        view.put("wecomUserIdConfigured", notBlank(staff.getWecomUserId()));
+        view.put("qrConfigured", notBlank(staff.getWecomQrUrl()));
+        return view;
+    }
+
+    private List<Map<String, Object>> cardStaffOptions(Long orgId) {
+        List<SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .in(SysUser::getRole, AGENT_ROLES)
+                .orderByAsc(SysUser::getId));
+        return users.stream()
+                .filter(user -> agentEligible(user, orgId) && cardCapable(user))
+                .map(this::cardStaffView)
+                .toList();
+    }
+
+    private String cardGuideText(WecomConfig config, SysUser staff) {
+        String template = config != null && notBlank(config.getCardGuideText())
+                ? config.getCardGuideText().trim() : DEFAULT_CARD_GUIDE_TEXT;
+        String name = staff != null && notBlank(staff.getName()) ? staff.getName() : "课程顾问";
+        return template.replace("{staffName}", name);
+    }
+
+    private Lead boundLead(Long orgId, String externalUserId) {
+        return leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, orgId)
+                .eq(Lead::getExternalUserId, externalUserId)
+                .eq(Lead::getDeleted, 0)
+                .orderByDesc(Lead::getId)
+                .last("limit 1"));
+    }
+
+    private WecomMessage latestInbound(Long orgId, String externalUserId, String openKfId) {
+        return messageMapper.selectOne(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "IN")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .orderByDesc(WecomMessage::getSendTime)
+                .orderByDesc(WecomMessage::getId)
+                .last("limit 1"));
+    }
+
+    private LocalDateTime messageTime(WecomMessage message) {
+        if (message == null) {
+            return null;
+        }
+        return message.getSendTime() != null ? message.getSendTime() : message.getCreatedAt();
+    }
+
+    private int usedQuotaSince(Long orgId, String externalUserId, String openKfId, LocalDateTime since) {
+        if (since == null) {
+            return 0;
+        }
+        long used = messageMapper.selectCount(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "OUT")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .ge(WecomMessage::getSendTime, since));
+        return (int) used;
+    }
+
+    private LocalDateTime lastBusinessCardAt(Long orgId, String externalUserId) {
+        WecomMessage message = messageMapper.selectOne(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "OUT")
+                .eq(WecomMessage::getMsgType, "business_card")
+                .orderByDesc(WecomMessage::getSendTime)
+                .orderByDesc(WecomMessage::getId)
+                .last("limit 1"));
+        return message == null ? null : messageTime(message);
+    }
+
+    private WecomMessage sendCardGuideMessage(String token, Long orgId, String openKfId,
+                                              String externalUserId, String content, boolean autoFlag) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("touser", externalUserId);
+        body.put("open_kfid", openKfId);
+        body.put("msgtype", "text");
+        body.putObject("text").put("content", content);
+        JsonNode data = callPostRetry(token, "/kf/send_msg", body);
+        LocalDateTime now = LocalDateTime.now();
+        WecomMessage message = new WecomMessage();
+        message.setOrgId(orgId);
+        message.setExternalUserId(externalUserId);
+        message.setOpenKfId(openKfId);
+        message.setDirection("OUT");
+        message.setMsgType("text");
+        message.setContent(content);
+        String msgId = data.path("msgid").asText("");
+        message.setMsgId(msgId.isBlank() ? "card-guide-" + UUID.randomUUID() : msgId);
+        message.setAutoReply(autoFlag ? 1 : 0);
+        message.setSendTime(now);
+        message.setCreatedAt(now);
+        messageMapper.insert(message);
+        touchConversation(orgId, externalUserId, openKfId, content, now, false);
+        return message;
+    }
+
+    private WecomMessage sendBusinessCardMessage(String token, Long orgId, WecomConversation conversation,
+                                                 String openKfId, String externalUserId,
+                                                 SysUser staff, boolean autoFlag) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("touser", externalUserId);
+        body.put("open_kfid", openKfId);
+        body.put("msgtype", "business_card");
+        body.putObject("business_card").put("userid", safe(staff.getWecomUserId()).trim());
+        JsonNode data = callPostRetry(token, "/kf/send_msg", body);
+        LocalDateTime now = LocalDateTime.now();
+        String content = "企业微信名片 · " + safe(staff.getName());
+        WecomMessage message = new WecomMessage();
+        message.setOrgId(orgId);
+        message.setExternalUserId(externalUserId);
+        message.setOpenKfId(openKfId);
+        message.setDirection("OUT");
+        message.setMsgType("business_card");
+        message.setContent(content);
+        String msgId = data.path("msgid").asText("");
+        message.setMsgId(msgId.isBlank() ? "card-" + UUID.randomUUID() : msgId);
+        message.setAutoReply(autoFlag ? 1 : 0);
+        message.setSendTime(now);
+        message.setCreatedAt(now);
+        messageMapper.insert(message);
+        touchConversation(orgId, externalUserId, openKfId, content, now, false);
+        if (conversation != null && conversation.getId() != null) {
+            conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                    .eq(WecomConversation::getId, conversation.getId())
+                    .set(WecomConversation::getLastBusinessCardAt, now));
+        }
+        return message;
+    }
+
+    private record QrPayload(byte[] bytes, String ext) {
+    }
+
+    private WecomMessage sendCardQrMessage(String token, Long orgId, String openKfId,
+                                           String externalUserId, SysUser staff, boolean autoFlag) {
+        String qrUrl = safe(staff.getWecomQrUrl()).trim();
+        if (qrUrl.isEmpty()) {
+            throw new BizException("该员工未上传企业微信名片二维码");
+        }
+        QrPayload payload = loadQrPayload(orgId, qrUrl);
+        String contentType = mediaContentType(payload.ext());
+        if (!contentType.startsWith("image/")) {
+            contentType = "image/png";
+        }
+        String mediaId = uploadMedia(token, "image", "business-card-qr." + payload.ext(),
+                contentType, payload.bytes());
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("touser", externalUserId);
+        body.put("open_kfid", openKfId);
+        body.put("msgtype", "image");
+        body.putObject("image").put("media_id", mediaId);
+        JsonNode data = callPostRetry(token, "/kf/send_msg", body);
+        LocalDateTime now = LocalDateTime.now();
+        String content = "[企业微信二维码] " + safe(staff.getName());
+        WecomMessage message = new WecomMessage();
+        message.setOrgId(orgId);
+        message.setExternalUserId(externalUserId);
+        message.setOpenKfId(openKfId);
+        message.setDirection("OUT");
+        message.setMsgType("image");
+        message.setContent(content);
+        message.setMediaPath(qrUrl);
+        message.setMediaId(mediaId);
+        message.setFileName("企业微信二维码." + payload.ext());
+        String msgId = data.path("msgid").asText("");
+        message.setMsgId(msgId.isBlank() ? "card-qr-" + UUID.randomUUID() : msgId);
+        message.setAutoReply(autoFlag ? 1 : 0);
+        message.setSendTime(now);
+        message.setCreatedAt(now);
+        messageMapper.insert(message);
+        touchConversation(orgId, externalUserId, openKfId, content, now, false);
+        return message;
+    }
+
+    private QrPayload loadQrPayload(Long orgId, String qrUrl) {
+        if (qrUrl.startsWith("/api/files/")) {
+            LocalMedia local = readLocalMedia(orgId, qrUrl);
+            if (local == null || local.bytes() == null || local.bytes().length == 0) {
+                throw new BizException("员工二维码图片不存在或已失效，请重新上传");
+            }
+            return new QrPayload(local.bytes(), local.ext());
+        }
+        if (qrUrl.startsWith("http://") || qrUrl.startsWith("https://")) {
+            try {
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(qrUrl))
+                        .timeout(Duration.ofSeconds(20))
+                        .GET()
+                        .build();
+                HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                if (response.statusCode() >= 400) {
+                    throw new BizException("下载员工二维码失败：HTTP " + response.statusCode());
+                }
+                byte[] bytes = response.body();
+                if (bytes == null || bytes.length == 0) {
+                    throw new BizException("员工二维码图片为空");
+                }
+                if (bytes.length > 5L * 1024 * 1024) {
+                    throw new BizException("员工二维码图片不能超过 5MB");
+                }
+                String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase();
+                String ext;
+                if (contentType.contains("jpeg") || contentType.contains("jpg")) {
+                    ext = "jpg";
+                } else if (contentType.contains("webp")) {
+                    ext = "webp";
+                } else if (contentType.contains("gif")) {
+                    ext = "gif";
+                } else if (contentType.contains("png")) {
+                    ext = "png";
+                } else {
+                    String path = URI.create(qrUrl).getPath();
+                    ext = path != null && path.contains(".")
+                            ? path.substring(path.lastIndexOf('.') + 1).toLowerCase() : "png";
+                }
+                if (!List.of("png", "jpg", "jpeg", "webp", "gif").contains(ext)) {
+                    ext = "png";
+                }
+                return new QrPayload(bytes, ext);
+            } catch (BizException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new BizException("下载员工二维码失败：" + e.getMessage());
+            }
+        }
+        throw new BizException("员工二维码地址格式不正确，请重新上传或填写图片地址");
+    }
+
     @Transactional
     public Map<String, Object> saveConfig(Long orgId, Map<String, Object> body) {
         WecomConfig config = configMapper.selectOne(new LambdaQueryWrapper<WecomConfig>()
@@ -562,13 +2288,63 @@ public class WecomService {
             config.setOrgId(orgId);
             config.setEnabled(1);
         }
+        // 微信客服版本：默认联合版；切换版本时下面会清空 token 缓存，避免串用旧凭据换到的 token
+        String mode = Objects.toString(body.get("mode"), "").trim().toUpperCase();
+        if (!mode.isEmpty()) {
+            if (!MODE_WECOM.equals(mode) && !MODE_STANDALONE.equals(mode)) {
+                throw new BizException("微信客服版本只支持联合版（WECOM）或独立版（STANDALONE）");
+            }
+            config.setMode(mode);
+        } else if (!notBlank(config.getMode())) {
+            config.setMode(MODE_WECOM);
+        }
+        // 平台转人工自动分配策略：轮询 / 当前人工接待中会话数最少
+        String handoffStrategy = Objects.toString(body.get("handoffStrategy"), "").trim().toUpperCase();
+        if (!handoffStrategy.isEmpty()) {
+            if (!STRATEGY_ROUND_ROBIN.equals(handoffStrategy)
+                    && !STRATEGY_LEAST_ACTIVE.equals(handoffStrategy)) {
+                throw new BizException("自动分配策略只支持轮询（ROUND_ROBIN）或最少接待中（LEAST_ACTIVE）");
+            }
+            config.setHandoffStrategy(handoffStrategy);
+        } else if (!notBlank(config.getHandoffStrategy())) {
+            config.setHandoffStrategy(STRATEGY_LEAST_ACTIVE);
+        }
+        // 联合版转接提示语：trans 返回 msg_code 时给家长发一条提示，默认开启
+        if (body.get("handoffPrompt") != null) {
+            config.setHandoffPrompt(flag(body.get("handoffPrompt")) ? 1 : 0);
+        } else if (config.getHandoffPrompt() == null) {
+            config.setHandoffPrompt(1);
+        }
+        // 独立版企业微信名片：转人工后自动发名片（默认关）、引导语、二维码兜底（默认开）
+        if (body.get("cardOnHandoff") != null) {
+            config.setCardOnHandoff(Boolean.parseBoolean(String.valueOf(body.get("cardOnHandoff"))) ? 1 : 0);
+        } else if (config.getCardOnHandoff() == null) {
+            config.setCardOnHandoff(0);
+        }
+        if (body.get("cardQrFallback") != null) {
+            config.setCardQrFallback(Boolean.parseBoolean(String.valueOf(body.get("cardQrFallback"))) ? 1 : 0);
+        } else if (config.getCardQrFallback() == null) {
+            config.setCardQrFallback(1);
+        }
+        if (body.get("cardGuideText") != null) {
+            String guideText = Objects.toString(body.get("cardGuideText"), "").trim();
+            if (guideText.length() > 500) {
+                throw new BizException("名片引导语最多 500 个字符");
+            }
+            config.setCardGuideText(guideText);
+        }
         String corpId = Objects.toString(body.get("corpId"), "").trim();
         if (!corpId.isEmpty()) {
             config.setCorpId(corpId);
         }
         String secret = Objects.toString(body.get("secret"), "").trim();
         if (!secret.isEmpty() && !secret.contains("****")) {
-            config.setSecret(secret);
+            // 按当前保存的版本写入对应 Secret，避免联合版与独立版互相覆盖
+            if (MODE_STANDALONE.equals(config.getMode())) {
+                config.setStandaloneSecret(secret);
+            } else {
+                config.setSecret(secret);
+            }
         }
         String openKfId = Objects.toString(body.get("openKfId"), "").trim();
         if (!openKfId.isEmpty()) {
@@ -590,6 +2366,22 @@ public class WecomService {
         if (!agentId.isEmpty()) {
             config.setAgentId(agentId);
         }
+        // 回调 URL：允许自定义（独立域名 / 反向代理 / 内网穿透），留空保存则恢复系统默认地址
+        if (body.containsKey("callbackUrl")) {
+            String customCallback = Objects.toString(body.get("callbackUrl"), "").trim();
+            if (!customCallback.isEmpty()) {
+                if (customCallback.length() > 300) {
+                    throw new BizException("回调 URL 最多 300 个字符");
+                }
+                if (!customCallback.matches("^https?://[^\\s]+$")) {
+                    throw new BizException("回调 URL 必须是 http:// 或 https:// 开头的完整地址");
+                }
+                config.setCallbackUrl(customCallback);
+            } else {
+                // 用空串而不是 null，确保 MyBatis-Plus updateById 能把已保存的自定义地址清掉
+                config.setCallbackUrl("");
+            }
+        }
         if (body.get("autoReply") != null) {
             config.setAutoReply(Boolean.parseBoolean(String.valueOf(body.get("autoReply"))) ? 1 : 0);
         } else if (config.getAutoReply() == null) {
@@ -603,6 +2395,16 @@ public class WecomService {
         } else if (config.getAutoReplyMax() == null) {
             config.setAutoReplyMax(15);
         }
+        if (body.get("humanDelay") != null) {
+            config.setHumanDelay(Boolean.parseBoolean(String.valueOf(body.get("humanDelay"))) ? 1 : 0);
+        } else if (config.getHumanDelay() == null) {
+            config.setHumanDelay(1);
+        }
+        if (body.get("aiSuggest") != null) {
+            config.setAiSuggest(Boolean.parseBoolean(String.valueOf(body.get("aiSuggest"))) ? 1 : 0);
+        } else if (config.getAiSuggest() == null) {
+            config.setAiSuggest(1);
+        }
         if (body.get("welcomeMessage") != null) {
             config.setWelcomeMessage(Objects.toString(body.get("welcomeMessage")));
         }
@@ -611,8 +2413,9 @@ public class WecomService {
         } else {
             configMapper.updateById(config);
         }
-        tokenCache.remove(config.getOrgId() + ":kf");
-        tokenCache.remove(config.getOrgId() + ":app");
+        // 配置或版本变更后清掉该机构全部 token 缓存（key 以 orgId: 开头）
+        tokenCache.keySet().removeIf(key -> key.startsWith(orgId + ":"));
+        invalidateServicerCacheOrg(orgId);
         return configView(orgId, "");
     }
 
@@ -621,8 +2424,9 @@ public class WecomService {
         String token = accessToken(config);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("tokenOk", true);
-        result.put("expiresIn", tokenCache.get(orgId + ":kf") == null ? 7200
-                : Math.max(0, (tokenCache.get(orgId + ":kf").expireAt() - System.currentTimeMillis()) / 1000));
+        CachedToken cached = tokenCache.get(tokenCacheKey(config, effectiveSecret(config), "kf"));
+        result.put("expiresIn", cached == null ? 7200
+                : Math.max(0, (cached.expireAt() - System.currentTimeMillis()) / 1000));
 
         JsonNode accounts = callPost(token, "/kf/account/list", objectMapper.createObjectNode()
                 .put("offset", 0).put("limit", 100));
@@ -635,7 +2439,7 @@ public class WecomService {
 
     public List<Map<String, Object>> conversations(Long orgId) {
         WecomConfig config = config(orgId);
-        if (config != null && notBlank(config.getCorpId()) && notBlank(config.getSecret())) {
+        if (config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config))) {
             try {
                 fillNicknames(config, accessToken(config), orgId);
             } catch (Exception e) {
@@ -644,24 +2448,28 @@ public class WecomService {
         }
         // 招生顾问只看自己负责的客户（以及未分配的新客户），校长 / 平台管理员看全部
         Set<String> visible = scopeService.visibleWecomExternalUserIds();
+        // 每个客服账号各自保留一条会话：同一家长分别咨询 cece / ceshi1 / ceshi2 时，
+        // 各客服的会话与消息互不合并，前端按 openKfId 筛选、进入对应会话只加载该客服的消息
         List<WecomConversation> list = conversationMapper.selectList(new LambdaQueryWrapper<WecomConversation>()
                         .eq(WecomConversation::getOrgId, orgId)
                         .isNotNull(WecomConversation::getExternalUserId)
                         .ne(WecomConversation::getExternalUserId, "")
-                        .orderByDesc(WecomConversation::getLastMessageTime).last("limit 100")).stream()
+                        .orderByDesc(WecomConversation::getLastMessageTime)
+                        .orderByDesc(WecomConversation::getId)
+                        .last("limit 100")).stream()
                 .filter(conversation -> visible == null || visible.contains(conversation.getExternalUserId()))
                 .toList();
-        // 同一客户可能因不同客服账号留下多条会话：按 externalUserId 合并成一条，取全部客服号里最新的那条消息，
-        // 避免列表里同一家长出现两三次；未读不再累加，改为按当前登录人的已读水位实时计算
-        Map<String, List<WecomConversation>> grouped = list.stream()
-                .collect(Collectors.groupingBy(WecomConversation::getExternalUserId,
-                        LinkedHashMap::new, Collectors.toList()));
-        list = grouped.values().stream().map(group -> group.stream()
-                        .max(Comparator.comparing(c -> c.getLastMessageTime() == null
-                                ? LocalDateTime.MIN : c.getLastMessageTime()))
-                        .orElse(group.get(0)))
-                .sorted(Comparator.comparing((WecomConversation c) -> c.getLastMessageTime() == null
-                        ? LocalDateTime.MIN : c.getLastMessageTime()).reversed()).toList();
+        // 独立版或联合版平台内转人工（无接待人员兜底）：会话列表带出当前接待状态与坐席姓名；
+        // 联合版由企微接待人员接待的会话（handoff_servicer_userid 有值）不展示平台接待操作
+        boolean standaloneMode = standalone(config);
+        String configMode = mode(config);
+        Set<Long> agentIds = list.stream().map(WecomConversation::getAssignedAgentId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> agentNames = new HashMap<>();
+        if (!agentIds.isEmpty()) {
+            userMapper.selectBatchIds(agentIds)
+                    .forEach(user -> agentNames.put(user.getId(), safe(user.getName())));
+        }
         // 会话对应的线索客户，前端据此展示「已关联 / 未关联」并支持跳转
         Map<String, Lead> boundLeads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                         .eq(Lead::getOrgId, orgId)
@@ -681,7 +2489,7 @@ public class WecomService {
         // 未读按当前登录人的已读水位实时算：同一客户多条客服会话共用一条个人水位
         // 负责人变更时基线可能没写成功，首次打开列表按「最后一条我方 OUT」兜底补齐，已有水位的客户不受影响
         readService.ensureBaseline(orgId, UserContext.userId(), externalIds);
-        Map<String, Integer> unread = readService.unreadByCustomer(orgId, UserContext.userId(), externalIds);
+        Map<String, Integer> unread = readService.unreadByConversation(orgId, UserContext.userId(), externalIds);
         return list.stream().map(c -> {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("id", c.getId());
@@ -691,8 +2499,19 @@ public class WecomService {
             view.put("nickname", notBlank(c.getNickname()) ? c.getNickname() : "微信客户 " + tail(c.getExternalUserId()));
             view.put("lastMessage", c.getLastMessage());
             view.put("lastMessageTime", c.getLastMessageTime());
-            view.put("unread", unread.getOrDefault(c.getExternalUserId(), 0));
+            view.put("unread", unread.getOrDefault(
+                    WecomReadService.conversationKey(c.getExternalUserId(), c.getOpenKfId()), 0));
             view.put("replyStatus", c.getReplyStatus());
+            view.put("mode", configMode);
+            view.put("platformHandoff", standaloneMode || isPlatformManagedHandoff(c));
+            view.put("handoffStatus", currentHandoff(c));
+            view.put("handoffServicerUserId", safe(c.getHandoffServicerUserId()));
+            view.put("assignedAgentId", c.getAssignedAgentId());
+            view.put("assignedAgentName", c.getAssignedAgentId() == null
+                    ? "" : agentNames.getOrDefault(c.getAssignedAgentId(), ""));
+            view.put("handoffAt", c.getHandoffAt());
+            view.put("claimedAt", c.getClaimedAt());
+            view.put("handoffNote", safe(c.getHandoffNote()));
             view.put("aiStage", safe(c.getAiStage()));
             view.put("aiTags", safe(c.getAiTags()));
             view.put("aiSummary", safe(c.getAiSummary()));
@@ -715,13 +2534,15 @@ public class WecomService {
     /**
      * 会话消息：默认返回最新的 200 条并按时间正序，长会话打开就能看到最新一条；
      * 需要往前翻历史时把当前最早一条的 id 作为 beforeId 再取一页。
-     * 同一客户可能由多个客服号接待（kf_demo_1 / kf_demo_2），这里按 externalUserId 合并返回全部客服号的消息，
-     * openKfId 参数仅为兼容旧前端保留，不再参与过滤，否则会只看到其中一个客服号的历史。
+     * 同一客户可能咨询多个客服账号，这里必须按 openKfId 隔离，避免 cece / ceshi1 / ceshi2 的消息串在一起。
      */
     public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId, Long beforeId) {
         LambdaQueryWrapper<WecomMessage> query = new LambdaQueryWrapper<WecomMessage>()
                 .eq(WecomMessage::getOrgId, orgId)
                 .eq(WecomMessage::getExternalUserId, externalUserId);
+        if (notBlank(openKfId)) {
+            query.eq(WecomMessage::getOpenKfId, openKfId);
+        }
         if (beforeId != null && beforeId > 0) {
             query.lt(WecomMessage::getId, beforeId);
         }
@@ -845,6 +2666,15 @@ public class WecomService {
 
     private SyncOutcome syncKf(WecomConfig config, String token, Long orgId,
                                String openKfId, String callbackToken, WecomKf kf) {
+        String lockKey = orgId + ":" + openKfId;
+        Object lock = syncLocks[Math.floorMod(lockKey.hashCode(), syncLocks.length)];
+        synchronized (lock) {
+            return syncKfLocked(config, token, orgId, openKfId, callbackToken, kf);
+        }
+    }
+
+    private SyncOutcome syncKfLocked(WecomConfig config, String token, Long orgId,
+                                     String openKfId, String callbackToken, WecomKf kf) {
         ObjectNode body = objectMapper.createObjectNode();
         body.put("limit", 1000);
         body.put("voice_format", 0);
@@ -855,7 +2685,7 @@ public class WecomService {
             body.put("cursor", kf.getSyncCursor());
         }
 
-        JsonNode data = callPost(token, "/kf/sync_msg", body);
+        JsonNode data = callPostRetry(token, "/kf/sync_msg", body);
         int saved = 0;
         Set<String> incomingUsers = new LinkedHashSet<>();
         for (JsonNode msg : data.path("msg_list")) {
@@ -864,21 +2694,61 @@ public class WecomService {
             String type = msg.path("msgtype").asText("text");
             // 进入会话事件可能没有 msgid，必须在消息去重之前处理，否则扫码进来永远建不了线索
             if ("event".equals(type)) {
-                if (!notBlank(externalUserId)) {
-                    continue;
-                }
-                String eventType = msg.path("event").path("event_type").asText("");
-                String welcomeCode = msg.path("event").path("welcome_code").asText("");
+                JsonNode event = msg.path("event");
+                String eventType = event.path("event_type").asText("");
+                // 联合版事件（session_status_change / servicer_status_change）的 open_kfid / external_userid 在 event 内，
+                // msg_list 顶层不一定返回，这里兼容读取并用回调的 openKfId 兜底
+                String eventKfId = notBlank(event.path("open_kfid").asText(""))
+                        ? event.path("open_kfid").asText("") : openKfId;
+                String eventExternalUserId = notBlank(event.path("external_userid").asText(""))
+                        ? event.path("external_userid").asText("") : externalUserId;
+                String welcomeCode = event.path("welcome_code").asText("");
                 if ("enter_session".equals(eventType)) {
-                    String sceneParam = msg.path("event").path("scene_param").asText("");
-                    log.info("wecom enter_session org={} external={} scene={}", orgId, externalUserId, sceneParam);
-                    attributeChannel(orgId, externalUserId, sceneParam);
-                    if (notBlank(welcomeCode)) {
-                        sendWelcome(config, token, orgId, openKfId, externalUserId, welcomeCode);
+                    if (!notBlank(eventExternalUserId)) {
+                        continue;
                     }
-                }
-                if ("msg_send_fail".equals(eventType)) {
-                    log.warn("wecom msg_send_fail event for {}", externalUserId);
+                    String sceneParam = event.path("scene_param").asText("");
+                    log.info("wecom enter_session org={} external={} scene={}", orgId, eventExternalUserId, sceneParam);
+                    attributeChannel(orgId, eventExternalUserId, sceneParam);
+                    if (notBlank(welcomeCode)) {
+                        sendWelcome(config, token, orgId, eventKfId, eventExternalUserId, welcomeCode);
+                    }
+                } else if ("msg_send_fail".equals(eventType)) {
+                    // 接口返回成功 ≠ 送达：监听发送失败事件，把对应消息在平台标记为发送失败
+                    String failMsgId = event.path("fail_msgid").asText("");
+                    int failType = event.path("fail_type").asInt(0);
+                    if (notBlank(failMsgId)) {
+                        markMessageStatus(failMsgId, "FAILED", failType <= 0 ? null : failType);
+                    }
+                    log.warn("wecom msg_send_fail event external={} msgid={} failType={}",
+                            eventExternalUserId, failMsgId, failType);
+                } else if ("user_recall_msg".equals(eventType)) {
+                    // 家长撤回消息：把被撤回的消息在平台标记为已撤回
+                    String recallMsgId = event.path("msgid").asText("");
+                    if (!notBlank(recallMsgId)) {
+                        recallMsgId = event.path("recall_msgid").asText("");
+                    }
+                    if (!notBlank(recallMsgId)) {
+                        recallMsgId = msg.path("msgid").asText("");
+                    }
+                    if (notBlank(recallMsgId)) {
+                        markMessageStatus(recallMsgId, "RECALLED", null);
+                    }
+                    log.info("wecom user_recall_msg event external={} msgid={}", eventExternalUserId, recallMsgId);
+                } else if ("session_status_change".equals(eventType)) {
+                    handleSessionStatusChange(orgId, token, eventKfId, eventExternalUserId, event);
+                } else if ("servicer_status_change".equals(eventType)) {
+                    // 接待人员接待状态变更：直接失效该客服账号的接待人员缓存，下次分配实时拉取
+                    // 注意事件里 status 编码为 1 接待中 / 2 停止接待，与 servicer/list 的 0/1 不同，缓存失效后统一按 list 口径
+                    invalidateServicerCache(orgId, eventKfId);
+                    String servicerUserId = event.path("servicer_userid").asText("");
+                    if (!notBlank(servicerUserId)) {
+                        servicerUserId = event.path("userid").asText("");
+                    }
+                    log.info("wecom servicer_status_change org={} kf={} servicer={} status={}",
+                            orgId, eventKfId, servicerUserId, event.path("status").asInt(0));
+                } else if (notBlank(eventType)) {
+                    log.debug("wecom event ignored org={} type={}", orgId, eventType);
                 }
                 continue;
             }
@@ -902,6 +2772,18 @@ public class WecomService {
             message.setDirection(origin == 3 ? "IN" : "OUT");
             message.setMsgType(type);
             message.setContent(content);
+            if (origin == 5) {
+                // 联合版：接待人员在企业微信客户端发出的消息（origin=5），标记发送人；
+                // 通过发送接口发出的消息 sync_msg 拉不到，已在发送成功时本地落库
+                String servicerUserId = msg.path("servicer_userid").asText("");
+                String senderName = "";
+                if (notBlank(servicerUserId)) {
+                    SysUser staff = mapServicerToStaff(orgId, servicerUserId, "");
+                    senderName = staff != null && notBlank(staff.getName())
+                            ? staff.getName() : memberName(token, servicerUserId);
+                }
+                message.setSenderName(notBlank(senderName) ? senderName : "企微接待人员");
+            }
             if (List.of("image", "voice", "video", "file").contains(type)) {
                 attachIncomingMedia(message, msg, type, token, orgId);
             }
@@ -932,6 +2814,17 @@ public class WecomService {
         int failed = 0;
         String autoError = null;
         if (config.getAutoReply() != null && config.getAutoReply() == 1) {
+            // 同步时顺带补回 24 小时内仍待回复的会话：上限截断或 AI 调用失败后，点同步还能补发
+            List<WecomConversation> pending = conversationMapper.selectList(new LambdaQueryWrapper<WecomConversation>()
+                    .eq(WecomConversation::getOrgId, orgId)
+                    .eq(WecomConversation::getOpenKfId, openKfId)
+                    .eq(WecomConversation::getReplyStatus, REPLY_PENDING)
+                    .ge(WecomConversation::getLastMessageTime, LocalDateTime.now().minusHours(24)));
+            for (WecomConversation conversation : pending) {
+                if (notBlank(conversation.getExternalUserId())) {
+                    incomingUsers.add(conversation.getExternalUserId());
+                }
+            }
             for (String externalUserId : incomingUsers) {
                 try {
                     if (autoReply(config, token, orgId, openKfId, externalUserId)) {
@@ -989,6 +2882,38 @@ public class WecomService {
      */
     private boolean autoReply(WecomConfig config, String token, Long orgId,
                               String openKfId, String externalUserId) {
+        synchronized (conversationLock(orgId, openKfId, externalUserId)) {
+            return autoReplySerialized(config, token, orgId, openKfId, externalUserId);
+        }
+    }
+
+    /**
+     * 计算本轮自动回复还能发几条：微信客服限制家长每条消息后同一客服最多连续发 5 条，
+     * 这里扣除本轮已发出的全部消息（含人工回复、提醒），并预留 1 条给人工/提醒。
+     */
+    private int autoReplyBudget(Long orgId, String externalUserId, String openKfId, int reserve) {
+        WecomMessage lastIn = messageMapper.selectOne(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "IN")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .orderByDesc(WecomMessage::getSendTime)
+                .orderByDesc(WecomMessage::getId)
+                .last("limit 1"));
+        if (lastIn == null || lastIn.getSendTime() == null) {
+            return Math.max(0, WECOM_TURN_MESSAGE_LIMIT - reserve);
+        }
+        long used = messageMapper.selectCount(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "OUT")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .ge(WecomMessage::getSendTime, lastIn.getSendTime()));
+        return Math.max(0, WECOM_TURN_MESSAGE_LIMIT - reserve - (int) used);
+    }
+
+    private boolean autoReplySerialized(WecomConfig config, String token, Long orgId,
+                                        String openKfId, String externalUserId) {
         WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
         if (conversation == null) {
             return false;
@@ -1004,23 +2929,56 @@ public class WecomService {
             log.info("auto reply disabled for kf {}", openKfId);
             return false;
         }
+        boolean standaloneMode = standalone(config);
+        if (!standaloneMode) {
+            // 联合版：会话转人工（3）或进入待接入池（2）后 AI 暂停；
+            // 主动回查兜底：企微接待人员接待的会话若 service_state 已不再是 3（事件丢失），清掉本地人工状态，条件用 !=3
+            Integer serviceState = serviceStateValue(token, openKfId, externalUserId);
+            if (notBlank(conversation.getHandoffServicerUserId())
+                    && serviceState != null && serviceState != 3) {
+                clearWecomHumanHandoff(conversation.getId(), conversation);
+            }
+            if (serviceState != null && (serviceState == 3 || serviceState == 2)) {
+                log.info("auto reply skipped, conversation in human service state={} external={} kf={}",
+                        serviceState, externalUserId, openKfId);
+                // 人工接待中不再反复重试，标记为已回复；家长后续再发消息时会重新置为待回复并再校验状态
+                touchReplyStatus(conversation.getId(), REPLY_DONE);
+                return false;
+            }
+        }
+        // 平台内转人工状态：独立版，或联合版无接待人员走平台内转人工时，待认领 / 人工接待 / 人工已结束期间 AI 暂停
+        if (notBlank(conversation.getHandoffStatus())
+                && !HANDOFF_AI.equals(conversation.getHandoffStatus())) {
+            log.info("auto reply skipped, platform handoff status={} external={} kf={}",
+                    conversation.getHandoffStatus(), externalUserId, openKfId);
+            return false;
+        }
         int max = kf != null && kf.getAiMax() != null && kf.getAiMax() > 0
                 ? kf.getAiMax()
                 : (config.getAutoReplyMax() == null ? 15 : config.getAutoReplyMax());
-        long todayCount = messageMapper.selectCount(new LambdaQueryWrapper<WecomMessage>()
+        // 日上限按「家长 + 客服会话」统计自动回复轮次：只计每轮首条 AI 回复，
+        // 不把多气泡续条、风险拦截、欢迎语、链接引导文案和链接卡片算进去
+        LambdaQueryWrapper<WecomMessage> capQuery = new LambdaQueryWrapper<WecomMessage>()
                 .eq(WecomMessage::getOrgId, orgId)
                 .eq(WecomMessage::getExternalUserId, externalUserId)
                 .eq(WecomMessage::getDirection, "OUT")
-                .eq(WecomMessage::getAutoReply, 1)
-                .ge(WecomMessage::getSendTime, LocalDate.now().atStartOfDay()));
+                .eq(WecomMessage::getAutoTurn, 1)
+                .ge(WecomMessage::getSendTime, LocalDate.now().atStartOfDay());
+        if (notBlank(openKfId)) {
+            capQuery.eq(WecomMessage::getOpenKfId, openKfId);
+        }
+        long todayCount = messageMapper.selectCount(capQuery);
         if (todayCount >= max) {
-            log.info("auto reply skipped, daily cap {} reached for {}", max, externalUserId);
+            log.info("auto reply skipped, daily cap {} reached for {} kf={}", max, externalUserId, openKfId);
             return false;
         }
 
         List<WecomMessage> history = messages(orgId, externalUserId, openKfId);
+        // 家长发来的图片/表情包先做视觉识别，把画面内容写进上下文，避免 AI 回复「图片看不太清楚」
+        Map<Long, String> imageNotes = describeIncomingImages(orgId, token, history);
         List<String> lines = history.stream()
-                .map(m -> ("IN".equals(m.getDirection()) ? "家长：" : "机构：") + m.getContent())
+                .map(m -> ("IN".equals(m.getDirection()) ? "家长：" : "机构：")
+                        + imageNotes.getOrDefault(m.getId(), m.getContent()))
                 .toList();
         String name = notBlank(conversation.getNickname()) ? conversation.getNickname() : externalUserId;
         Map<String, Object> policy = aiPolicy(kf);
@@ -1037,19 +2995,47 @@ public class WecomService {
         if (recentParents.isEmpty() && notBlank(lastParent)) {
             recentParents = List.of(lastParent);
         }
-        // 1. 命中转人工关键词：不做 AI 发挥，直接安抚并交给人工
+        // 企微限制家长每条消息后客服最多连续发 5 条：AI 只使用剩余额度；
+        // 联合版预留 1 条给人工/提醒，独立版需人工接手的概率更高，强制预留 2 条给平台坐席
+        int reserve = standaloneMode ? 2 : AUTO_REPLY_RESERVE;
+        ReplyBudget budget = new ReplyBudget(autoReplyBudget(orgId, externalUserId, openKfId, reserve), lastParent);
+        // 1. 命中转人工关键词：不做 AI 发挥，直接安抚并真实转接到人工接待
         if (hitKeyword(lastParent, stringList(policy.get("handoffKeywords")))) {
             String reply = safeText(policy.get("handoffReply"), "收到，我请人工老师马上为您跟进，请稍等～");
-            boolean sent = deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation, List.of(reply));
-            if (sent) {
+            boolean sent = deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation,
+                    List.of(reply), true, budget);
+            Lead boundLead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                    .eq(Lead::getOrgId, orgId)
+                    .eq(Lead::getExternalUserId, externalUserId)
+                    .eq(Lead::getDeleted, 0)
+                    .orderByDesc(Lead::getId)
+                    .last("limit 1"));
+            Long handoffAgent = null;
+            boolean handed = false;
+            boolean platformHanded = false;
+            if (standaloneMode) {
+                // 独立版：没有企微接待人员/转接接口，改走平台内转人工，AI 暂停并由平台坐席回复
+                handoffAgent = platformHandoff(orgId, conversation, openKfId, externalUserId,
+                        boundLead, lastParent, "关键词转人工");
+                handed = true;
+                platformHanded = true;
+                appendConversationStage(conversation.getId(), "待人工", "已转人工");
+            } else {
+                // 联合版：按修正方案在企微接待人员中自动分配（接待中 + wecom_userid 映射）；
+                // 完全没有接待人员时不调用 trans(2)，直接走平台内转人工
+                WecomHandoffResult result = autoTransferToHuman(token, orgId, openKfId, externalUserId,
+                        conversation, boundLead, lastParent);
+                if (result.handled()) {
+                    handed = true;
+                    platformHanded = result.platformHandoff();
+                    handoffAgent = result.agentId();
+                    appendConversationStage(conversation.getId(), "待人工", "已转人工");
+                }
+            }
+            if (sent || platformHanded) {
                 String brief = lastParent.length() > 300 ? lastParent.substring(0, 300) : lastParent;
-                Lead boundLead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
-                        .eq(Lead::getOrgId, orgId)
-                        .eq(Lead::getExternalUserId, externalUserId)
-                        .eq(Lead::getDeleted, 0)
-                        .orderByDesc(Lead::getId)
-                        .last("limit 1"));
-                Long assignee = boundLead == null ? null : boundLead.getOwnerId();
+                Long assignee = handoffAgent != null ? handoffAgent
+                        : (boundLead == null ? null : boundLead.getOwnerId());
                 todoService.createIfAbsent(orgId, null, "AI_HANDOFF", "AI 转人工：家长需要顾问跟进",
                         "家长消息：" + brief, "WECOM", conversation.getId(), assignee,
                         java.time.LocalDateTime.now().plusHours(2));
@@ -1063,7 +3049,8 @@ public class WecomService {
             if (!notBlank(off)) {
                 off = "现在不在接待时间（" + hours + "），我先记下您的问题，老师上线后第一时间回复您～";
             }
-            return deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation, List.of(off));
+            return deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation,
+                    List.of(off), true, budget);
         }
 
         KnowledgeBuild knowledge = replyKnowledge(config, kf, orgId, externalUserId, policy);
@@ -1078,7 +3065,12 @@ public class WecomService {
         if (replies == null || replies.isEmpty()) {
             return false;
         }
-        boolean sent = deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation, replies);
+        if (standaloneMode && replies.size() > 2) {
+            // 独立版 5 条额度与人工坐席共享：单轮 AI 最多回 2 条，避免把人工回复额度用光
+            replies = new ArrayList<>(replies.subList(0, 2));
+        }
+        boolean sent = deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation,
+                replies, true, budget);
         if (sent) {
             for (int i = lines.size() - 1; i >= 0; i--) {
                 if (lines.get(i).startsWith("家长：")) {
@@ -1090,7 +3082,7 @@ public class WecomService {
             // 意向命中后发报名链接：任何异常只回滚链接步骤，文字回复已经发出不受影响
             try {
                 maybeSendLink(config, token, orgId, openKfId, externalUserId, conversation, kf,
-                        policy, lastParent, recentParents, generated);
+                        policy, lastParent, recentParents, generated, budget);
             } catch (Exception e) {
                 log.warn("wecom ai link failed org={} external={}: {}", orgId, externalUserId, e.getMessage());
             }
@@ -1121,24 +3113,159 @@ public class WecomService {
         return window;
     }
 
+    /**
+     * 识别最近家长发来的图片/表情包：调用视觉模型给出客观描述，供自动回复自然承接；
+     * 识别失败时给中性占位，避免 AI 回复「图片内容看不太清楚」这类暴露机器人的话。
+     */
+    private Map<Long, String> describeIncomingImages(Long orgId, String token, List<WecomMessage> history) {
+        Map<Long, String> notes = new LinkedHashMap<>();
+        if (history == null || history.isEmpty()) {
+            return notes;
+        }
+        LocalDateTime cutoff = LocalDateTime.now().minusHours(24);
+        List<WecomMessage> images = new ArrayList<>();
+        for (int i = history.size() - 1; i >= 0 && images.size() < 3; i--) {
+            WecomMessage m = history.get(i);
+            if (!"IN".equals(m.getDirection()) || !"image".equalsIgnoreCase(safe(m.getMsgType()))) {
+                continue;
+            }
+            if (m.getSendTime() != null && m.getSendTime().isBefore(cutoff)) {
+                break;
+            }
+            images.add(m);
+        }
+        Collections.reverse(images);
+        for (WecomMessage m : images) {
+            String cacheKey = orgId + ":" + (m.getId() != null ? m.getId() : safe(m.getMsgId()));
+            String desc = imageDescCache.get(cacheKey);
+            if (desc == null) {
+                String dataUrl = messageImageDataUrl(orgId, token, m);
+                if (dataUrl != null) {
+                    try {
+                        desc = aiService.describeWecomImage(dataUrl);
+                    } catch (Exception e) {
+                        log.warn("wecom image understand failed id={}: {}", m.getId(), e.getMessage());
+                    }
+                }
+                desc = safe(desc).trim();
+                if (!desc.isEmpty()) {
+                    if (imageDescCache.size() > 800) {
+                        imageDescCache.clear();
+                    }
+                    imageDescCache.put(cacheKey, desc);
+                }
+            }
+            if (notBlank(desc)) {
+                notes.put(m.getId(), "[图片：" + desc + "]");
+            } else {
+                notes.put(m.getId(), "[家长发来一张图片或表情包，请自然回应图片/表情传达的内容或情绪，不要说看不到、看不清或无法识别]");
+            }
+        }
+        return notes;
+    }
+
+    private String messageImageDataUrl(Long orgId, String token, WecomMessage message) {
+        try {
+            byte[] bytes = null;
+            LocalMedia local = readLocalMedia(orgId, message.getMediaPath());
+            if (local != null) {
+                bytes = local.bytes();
+            }
+            if ((bytes == null || bytes.length == 0) && notBlank(message.getMediaId())) {
+                String useToken = notBlank(token) ? token : accessToken(requireConfig(orgId));
+                bytes = downloadMedia(useToken, message.getMediaId());
+            }
+            if (bytes == null || bytes.length == 0 || bytes.length > 8L * 1024 * 1024) {
+                return null;
+            }
+            String mime = imageMime(bytes);
+            // GIF 表情包转成首帧 PNG，兼容只支持静态图的多模态模型
+            if ("image/gif".equals(mime) || "image/webp".equals(mime)) {
+                BufferedImage src = ImageIO.read(new ByteArrayInputStream(bytes));
+                if (src != null) {
+                    BufferedImage rgb = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_RGB);
+                    Graphics2D g = rgb.createGraphics();
+                    try {
+                        g.drawImage(src, 0, 0, Color.WHITE, null);
+                    } finally {
+                        g.dispose();
+                    }
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    ImageIO.write(rgb, "png", out);
+                    bytes = out.toByteArray();
+                    mime = "image/png";
+                }
+            }
+            return "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        } catch (Exception e) {
+            log.warn("wecom image read failed id={}: {}", message.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private String imageMime(byte[] b) {
+        if (b.length >= 4 && (b[0] & 0xFF) == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) {
+            return "image/png";
+        }
+        if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) {
+            return "image/jpeg";
+        }
+        if (b.length >= 3 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') {
+            return "image/gif";
+        }
+        if (b.length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F') {
+            return "image/webp";
+        }
+        return "image/jpeg";
+    }
+
     private boolean deliverAutoReply(WecomConfig config, String token, Long orgId, String openKfId,
                                      String externalUserId, WecomConversation conversation, List<String> replies) {
+        return deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation, replies, true, null);
+    }
+
+    private boolean deliverAutoReply(WecomConfig config, String token, Long orgId, String openKfId,
+                                     String externalUserId, WecomConversation conversation, List<String> replies,
+                                     boolean countTurn, ReplyBudget budget) {
         boolean sent = false;
+        boolean firstCounted = false;
+        boolean humanize = config == null || config.getHumanDelay() == null || config.getHumanDelay() != 0;
         for (String reply : replies) {
             if (!notBlank(reply)) {
                 continue;
             }
-            // AI 自动回复也要过风险词，命中 BLOCK 直接丢弃这条，避免违规表述自动发出去
+            // AI 自动回复也要过风险词，命中 BLOCK 直接丢弃这条，并生成人工跟进待办，避免违规表述自动发出去
             if (qualityService.isBlocked(orgId, reply)) {
                 log.warn("wecom auto reply blocked by risk word, org={} external={}", orgId, externalUserId);
+                recordBlockedReplyHandoff(orgId, externalUserId, openKfId, conversation, reply);
                 continue;
+            }
+            if (budget != null && !budget.take()) {
+                log.info("wecom auto reply message skipped, turn budget exhausted org={} external={} kf={}",
+                        orgId, externalUserId, openKfId);
+                break;
+            }
+            if (humanize) {
+                // 拟人化延迟：首条按家长消息长度思考，后续按上一条回复长度模拟打字，随机区间避免秒回
+                boolean first = budget == null || budget.sentCount() == 0;
+                String parent = budget == null ? "" : budget.parentContext();
+                String previous = budget == null ? null : budget.lastReply();
+                sleepQuietly(humanDelayMs(parent, previous, reply, first));
             }
             ObjectNode body = objectMapper.createObjectNode();
             body.put("touser", externalUserId);
             body.put("open_kfid", notBlank(openKfId) ? openKfId : config.getOpenKfId());
             body.put("msgtype", "text");
             body.putObject("text").put("content", reply);
-            JsonNode data = callPost(token, "/kf/send_msg", body);
+            JsonNode data;
+            try {
+                data = callPostRetry(token, "/kf/send_msg", body);
+            } catch (RuntimeException e) {
+                if (budget != null) {
+                    budget.refund();
+                }
+                throw e;
+            }
 
             WecomMessage message = new WecomMessage();
             message.setOrgId(orgId);
@@ -1150,15 +3277,19 @@ public class WecomService {
             String msgId = data.path("msgid").asText("");
             message.setMsgId(msgId.isBlank() ? "auto-" + UUID.randomUUID() : msgId);
             message.setAutoReply(1);
+            message.setAutoTurn(countTurn && !firstCounted ? 1 : 0);
             message.setSendTime(LocalDateTime.now());
             message.setCreatedAt(LocalDateTime.now());
             messageMapper.insert(message);
+            firstCounted = true;
             touchConversation(orgId, externalUserId, openKfId, reply, message.getSendTime(), false);
+            if (budget != null) {
+                budget.markSent(reply);
+            }
             sent = true;
-            try {
-                Thread.sleep(320);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            if (!humanize) {
+                // 关闭拟人化延迟时保持旧节奏，便于随时回滚
+                sleepQuietly(320);
             }
         }
         if (sent) {
@@ -1175,7 +3306,7 @@ public class WecomService {
     private void maybeSendLink(WecomConfig config, String token, Long orgId, String openKfId,
                                String externalUserId, WecomConversation conversation, WecomKf kf,
                                Map<String, Object> policy, String lastParent, List<String> recentParents,
-                               com.qiming.ai.ai.AiService.WecomReply generated) {
+                               com.qiming.ai.ai.AiService.WecomReply generated, ReplyBudget budget) {
         // G1 链接开关
         if (!flag(policy.get("aiLinkEnabled"))) {
             return;
@@ -1207,7 +3338,9 @@ public class WecomService {
             }
         }
         // G7 频控与去重
-        if (linkFrequencyBlocked(orgId, externalUserId, lastParent, policy)) {
+        if (linkFrequencyBlocked(orgId, externalUserId, openKfId, lastParent, policy)) {
+            log.info("wecom ai link skipped by frequency org={} external={} kf={} lastParent={}",
+                    orgId, externalUserId, openKfId, lastParent);
             return;
         }
         // 类型、可发资源、校区与归属：与试聊预览共用同一套计划
@@ -1235,9 +3368,17 @@ public class WecomService {
         }
 
         try {
-            // 发送链接前的引导文案，走同一套风险词拦截
-            if (notBlank(prefix) && !qualityService.isBlocked(orgId, prefix)) {
-                deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation, List.of(prefix));
+            // 企微单轮最多发 5 条：链接必须成组发送（BOTH 两条一起发），额度不够时整组跳过
+            if (budget != null && budget.remaining() < kinds.size()) {
+                log.info("wecom ai link skipped, turn budget insufficient org={} external={} kf={} remaining={} needed={}",
+                        orgId, externalUserId, openKfId, budget.remaining(), kinds.size());
+                return;
+            }
+            // 发送链接前的引导文案，走同一套风险词拦截；额度只够链接时不再发引导语
+            if (notBlank(prefix) && !qualityService.isBlocked(orgId, prefix)
+                    && (budget == null || budget.remaining() > kinds.size())) {
+                deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation,
+                        List.of(prefix), false, budget);
             }
             List<LinkPayload> payloads = new ArrayList<>();
             for (String kind : kinds) {
@@ -1259,7 +3400,7 @@ public class WecomService {
                 boolean sent = false;
                 try {
                     sent = sendLinkMessage(config, token, orgId, openKfId, externalUserId, conversation,
-                            payload.title(), payload.desc(), payload.url());
+                            payload.title(), payload.desc(), payload.url(), budget);
                 } catch (Exception e) {
                     log.warn("wecom ai link send failed kind={} org={} external={}: {}",
                             payload.kind(), orgId, externalUserId, e.getMessage());
@@ -1325,6 +3466,23 @@ public class WecomService {
                         + "，请顾问尽快联系确认";
                 todoService.createIfAbsent(orgId, campusId, "AI_HANDOFF", handoffTitle, handoffContent,
                         "WECOM", conversationId, ownerId, LocalDateTime.now().plusHours(2));
+                if (standalone(config)) {
+                    // 独立版没有企微转接，直接走平台内转人工，暂停 AI 并分配坐席
+                    platformHandoff(orgId, conversation, openKfId, externalUserId, lead,
+                            "AI 已发送报名链接，请人工跟进", "发送链接后转人工");
+                } else {
+                    // 联合版：按接待中 + wecom_userid 映射自动分配；无接待人员时转平台内人工
+                    WecomConversation current = conversation != null ? conversation
+                            : findConversation(orgId, externalUserId, openKfId);
+                    if (current != null) {
+                        WecomHandoffResult result = autoTransferToHuman(token, orgId, openKfId, externalUserId,
+                                current, lead, "AI 已发送报名链接，请人工跟进");
+                        if (!result.handled()) {
+                            log.warn("wecom link handoff skipped org={} external={} kf={}",
+                                    orgId, externalUserId, openKfId);
+                        }
+                    }
+                }
                 appendConversationStage(conversationId, "待人工", "已转人工");
             }
         } catch (Exception e) {
@@ -1397,28 +3555,35 @@ public class WecomService {
         return sb.toString();
     }
 
-    /** 频控：同会话 24h/7d/30d 上限 + 机构日上限；家长明确索要时允许一次 60 分钟重发 */
-    private boolean linkFrequencyBlocked(Long orgId, String externalUserId, String lastParent,
+    /** 频控：同会话（家长 + 客服账号）24h/7d/30d 上限 + 机构日上限；家长明确索要链接时只做 60 秒防抖 */
+    private boolean linkFrequencyBlocked(Long orgId, String externalUserId, String openKfId, String lastParent,
                                          Map<String, Object> policy) {
         LocalDateTime now = LocalDateTime.now();
-        int cooldown = clampInt(policy.get("aiLinkCooldownHours"), 24, 1, 168);
-        long inCooldown = countSentBatches(orgId, externalUserId, now.minusHours(cooldown));
-        if (inCooldown > 0) {
-            if (!AiLinkIntent.resendRequested(lastParent)) {
+        long orgToday = countSentBatches(orgId, null, null, LocalDate.now().atStartOfDay());
+        int dailyLimit = clampInt(policy.get("aiLinkOrgDailyLimit"), 50, 1, 200);
+        if (AiLinkIntent.resendRequested(lastParent)) {
+            // 家长明确说「报名链接发下 / 发我 / 再发一次」：不受单会话 24h/7d/30d 限制，60 秒内不重复发
+            if (countSentBatches(orgId, externalUserId, openKfId, now.minusSeconds(60)) > 0) {
                 return true;
             }
-            return countSentBatches(orgId, externalUserId, now.minusMinutes(60)) > 0;
+            if (orgToday >= dailyLimit) {
+                log.warn("wecom ai link org daily cap reached org={} limit={}", orgId, dailyLimit);
+                return true;
+            }
+            return false;
         }
-        if (countSentBatches(orgId, externalUserId, now.minusDays(7))
+        int cooldown = clampInt(policy.get("aiLinkCooldownHours"), 24, 1, 168);
+        if (countSentBatches(orgId, externalUserId, openKfId, now.minusHours(cooldown)) > 0) {
+            return true;
+        }
+        if (countSentBatches(orgId, externalUserId, openKfId, now.minusDays(7))
                 >= clampInt(policy.get("aiLinkMaxPer7Days"), 2, 1, 5)) {
             return true;
         }
-        if (countSentBatches(orgId, externalUserId, now.minusDays(30))
+        if (countSentBatches(orgId, externalUserId, openKfId, now.minusDays(30))
                 >= clampInt(policy.get("aiLinkMaxPer30Days"), 3, 1, 10)) {
             return true;
         }
-        long orgToday = countSentBatches(orgId, null, LocalDate.now().atStartOfDay());
-        int dailyLimit = clampInt(policy.get("aiLinkOrgDailyLimit"), 50, 1, 200);
         if (orgToday >= dailyLimit) {
             log.warn("wecom ai link org daily cap reached org={} limit={}", orgId, dailyLimit);
             return true;
@@ -1427,7 +3592,7 @@ public class WecomService {
     }
 
     /** 按发送批次计数：BOTH 一次发两条链接共用 sent_at，频控只算 1 次 */
-    private long countSentBatches(Long orgId, String externalUserId, LocalDateTime since) {
+    private long countSentBatches(Long orgId, String externalUserId, String openKfId, LocalDateTime since) {
         LambdaQueryWrapper<WecomAiLink> query = new LambdaQueryWrapper<WecomAiLink>()
                 .select(WecomAiLink::getSentAt)
                 .eq(WecomAiLink::getOrgId, orgId)
@@ -1436,6 +3601,9 @@ public class WecomService {
                 .ge(WecomAiLink::getSentAt, since);
         if (notBlank(externalUserId)) {
             query.eq(WecomAiLink::getExternalUserId, externalUserId);
+        }
+        if (notBlank(openKfId)) {
+            query.eq(WecomAiLink::getOpenKfId, openKfId);
         }
         List<WecomAiLink> rows = aiLinkMapper.selectList(query);
         return rows.stream().map(WecomAiLink::getSentAt).filter(Objects::nonNull).distinct().count();
@@ -1505,42 +3673,113 @@ public class WecomService {
     /** 发企微 link 消息并落 wecom_message（msg_type=link），返回是否发送成功 */
     private boolean sendLinkMessage(WecomConfig config, String token, Long orgId, String openKfId,
                                     String externalUserId, WecomConversation conversation,
-                                    String title, String desc, String url) {
+                                    String title, String desc, String url, ReplyBudget budget) {
         if (qualityService.isBlocked(orgId, title + desc)) {
             log.warn("wecom ai link blocked by risk word org={} external={}", orgId, externalUserId);
             return false;
         }
-        ObjectNode body = objectMapper.createObjectNode();
-        body.put("touser", externalUserId);
-        body.put("open_kfid", notBlank(openKfId) ? openKfId : config.getOpenKfId());
-        body.put("msgtype", "link");
-        ObjectNode link = body.putObject("link");
-        link.put("title", title);
-        link.put("desc", desc);
-        link.put("url", url);
-        link.put("pic_url", "");
-        JsonNode data = callPost(token, "/kf/send_msg", body);
+        // 微信客服 link 消息必填 thumb_media_id：先上传一张临时封面素材，再发卡片；
+        // 卡片发送失败时退回纯文本（仍带上真实链接），保证家长一定能收到可点击链接
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (budget != null && !budget.take()) {
+                log.info("wecom ai link skipped, turn budget exhausted org={} external={} kf={}",
+                        orgId, externalUserId, openKfId);
+                return false;
+            }
+            try {
+                String thumbMediaId = linkThumbMediaId(orgId, token);
+                ObjectNode body = objectMapper.createObjectNode();
+                body.put("touser", externalUserId);
+                body.put("open_kfid", notBlank(openKfId) ? openKfId : config.getOpenKfId());
+                body.put("msgtype", "link");
+                ObjectNode link = body.putObject("link");
+                link.put("title", title);
+                link.put("desc", desc);
+                link.put("url", url);
+                link.put("thumb_media_id", thumbMediaId);
+                JsonNode data = callPostRetry(token, "/kf/send_msg", body);
 
-        WecomMessage message = new WecomMessage();
-        message.setOrgId(orgId);
-        message.setExternalUserId(externalUserId);
-        message.setOpenKfId(openKfId);
-        message.setDirection("OUT");
-        message.setMsgType("link");
-        message.setContent(url);
-        String msgId = data.path("msgid").asText("");
-        message.setMsgId(msgId.isBlank() ? "link-" + UUID.randomUUID() : msgId);
-        message.setAutoReply(1);
-        message.setSendTime(LocalDateTime.now());
-        message.setCreatedAt(LocalDateTime.now());
-        messageMapper.insert(message);
-        touchConversation(orgId, externalUserId, openKfId, url, message.getSendTime(), false);
-        try {
-            Thread.sleep(800);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+                WecomMessage message = new WecomMessage();
+                message.setOrgId(orgId);
+                message.setExternalUserId(externalUserId);
+                message.setOpenKfId(openKfId);
+                message.setDirection("OUT");
+                message.setMsgType("link");
+                message.setContent(url);
+                String msgId = data.path("msgid").asText("");
+                message.setMsgId(msgId.isBlank() ? "link-" + UUID.randomUUID() : msgId);
+                message.setAutoReply(1);
+                message.setSendTime(LocalDateTime.now());
+                message.setCreatedAt(LocalDateTime.now());
+                messageMapper.insert(message);
+                touchConversation(orgId, externalUserId, openKfId, url, message.getSendTime(), false);
+                try {
+                    Thread.sleep(800);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return true;
+            } catch (Exception e) {
+                if (budget != null) {
+                    budget.refund();
+                }
+                // 封面临时素材可能过期/失效，清掉缓存后重试一次
+                linkThumbCache.remove(orgId);
+                log.warn("wecom ai link card send failed org={} external={} attempt={}: {}",
+                        orgId, externalUserId, attempt + 1, e.getMessage());
+            }
         }
-        return true;
+        log.warn("wecom ai link fallback to text org={} external={} url={}", orgId, externalUserId, url);
+        String text = title + "\n" + desc + "\n" + url;
+        try {
+            return deliverAutoReply(config, token, orgId, openKfId, externalUserId, conversation,
+                    List.of(text), false, budget);
+        } catch (Exception e) {
+            log.warn("wecom ai link text fallback failed org={} external={}: {}", orgId, externalUserId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** 链接卡片封面：本地生成一张品牌色 PNG 并上传为企微临时图片素材，返回 thumb_media_id */
+    private String linkThumbMediaId(Long orgId, String token) {
+        ThumbCache cached = linkThumbCache.get(orgId);
+        if (cached != null && cached.expireAt().isAfter(LocalDateTime.now())) {
+            return cached.mediaId();
+        }
+        String mediaId = uploadMedia(token, "image", "qiming-link.png", "image/png", linkCoverPng());
+        linkThumbCache.put(orgId, new ThumbCache(mediaId, LocalDateTime.now().plusHours(48)));
+        return mediaId;
+    }
+
+    private byte[] linkCoverPng() {
+        int size = 360;
+        BufferedImage img = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(new Color(31, 78, 63));
+            g.fillRect(0, 0, size, size);
+            g.setColor(new Color(47, 107, 86));
+            g.fillOval(-70, -60, 240, 240);
+            g.fillOval(210, 220, 220, 220);
+            g.setColor(new Color(250, 247, 239));
+            g.fillRoundRect(78, 92, 204, 176, 22, 22);
+            g.setColor(new Color(31, 78, 63));
+            g.fillRoundRect(100, 118, 160, 16, 8, 8);
+            g.fillRoundRect(100, 152, 124, 14, 7, 7);
+            g.fillRoundRect(100, 186, 144, 14, 7, 7);
+            g.setColor(new Color(212, 160, 76));
+            g.fillOval(236, 216, 28, 28);
+        } finally {
+            g.dispose();
+        }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ImageIO.write(img, "png", out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new BizException(500, "生成链接封面失败：" + e.getMessage());
+        }
     }
 
     /** 会话阶段与标签追加：去重追加，不覆盖 AI 记忆里的其它内容 */
@@ -1591,9 +3830,10 @@ public class WecomService {
                 : kf != null && notBlank(kf.getAiPrompt())
                 ? kf.getAiPrompt() : config.getAutoReplyPrompt();
         Set<String> scope = new LinkedHashSet<>();
+        // 空串代表用户明确一个知识源都不选，只有从未配置过（null）才回落到默认知识源
         String scopeText = scopeOverride != null
                 ? scopeOverride
-                : kf != null && notBlank(kf.getAiScope()) ? kf.getAiScope() : defaultScope();
+                : kf != null && kf.getAiScope() != null ? kf.getAiScope() : defaultScope();
         for (String item : scopeText.split(",")) {
             if (notBlank(item)) {
                 scope.add(item.trim().toUpperCase());
@@ -1893,10 +4133,11 @@ public class WecomService {
         if (sb.isEmpty()) {
             return new KnowledgeBuild(null, sources);
         }
-        // 报名链接由系统卡片下发：先告诉模型可以承诺发链接，避免它回答「没有链接」或自行编造网址
+        // 报名链接由系统卡片下发：模型只负责自然承接，不承诺也不解释链接发送，避免频控拦截时出现空头承诺
         if (flag(policy.get("aiLinkEnabled"))) {
-            sb.append("家长索要报名或试听链接时，直接告诉他马上把报名链接发过去；")
-                    .append("真实链接由系统在回复后自动附上，不要编造网址，也不要说没有链接。");
+            sb.append("家长索要报名或试听链接时自然承接并继续了解孩子情况即可；")
+                    .append("真实链接由系统按策略自动附上，不要编造网址，也不要说没有链接；")
+                    .append("不要在回复里承诺「马上发/稍后发」。");
         }
         // 收尾改为条件式：开启价格口径时允许引用商城价格与优惠，否则一律不外发金额
         if (flag(policy.get("quotePrice"))) {
@@ -2132,6 +4373,64 @@ public class WecomService {
         }
         String text = String.valueOf(value).trim();
         return text.isEmpty() ? fallback : text;
+    }
+
+    /**
+     * 自有聊天界面底部 AI 建议回复：生成 2~3 条供客服修改后发送；
+     * 仅在本平台 PC / 移动 H5 界面展示，企业微信 / 个人微信客户端内不提供此入口。
+     */
+    public Map<String, Object> aiSuggestions(Long orgId, String externalUserId, String openKfId) {
+        WecomConfig config = config(orgId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (config == null || (config.getAiSuggest() != null && config.getAiSuggest() == 0)) {
+            result.put("enabled", false);
+            result.put("suggestions", List.of());
+            result.put("scope", "OWN_CHAT_ONLY");
+            result.put("message", "AI 建议回复已关闭");
+            return result;
+        }
+        if (!notBlank(externalUserId)) {
+            throw new BizException("缺少客户标识");
+        }
+        String kfId = openKfId == null ? "" : openKfId.trim();
+        WecomConversation conversation = findConversation(orgId, externalUserId, kfId);
+        if (!notBlank(kfId) && conversation != null) {
+            kfId = safe(conversation.getOpenKfId());
+        }
+        if (conversation == null) {
+            conversation = findConversation(orgId, externalUserId, kfId);
+        }
+        WecomKf kf = notBlank(kfId) ? kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId).eq(WecomKf::getOpenKfId, kfId).last("limit 1")) : null;
+        List<WecomMessage> history = messages(orgId, externalUserId, kfId);
+        if (history.size() > 20) {
+            history = history.subList(history.size() - 20, history.size());
+        }
+        List<String> lines = history.stream()
+                .map(m -> ("IN".equals(m.getDirection()) ? "家长：" : "机构：") + safe(m.getContent()))
+                .toList();
+        String name = conversation != null && notBlank(conversation.getNickname())
+                ? conversation.getNickname() : externalUserId;
+        Map<String, Object> policy = aiPolicy(kf);
+        KnowledgeBuild knowledge = replyKnowledge(config, kf, orgId, externalUserId, policy);
+        List<String> suggestions = aiService.wecomSuggestedReplies(name, lines, knowledge.text(), policy);
+        // 建议回复同样过风险词，命中拦截的候选直接不展示；不足 2 条时补安全兜底
+        List<String> safeList = suggestions.stream()
+                .filter(s -> notBlank(s) && !qualityService.isBlocked(orgId, s))
+                .distinct()
+                .limit(3)
+                .toList();
+        if (safeList.size() < 2) {
+            LinkedHashSet<String> merged = new LinkedHashSet<>(safeList);
+            merged.add("您好，您方便说下孩子今年多大吗？我帮您推荐合适的班型～");
+            merged.add("咱们可以先约一节免费试听，您看这周哪天方便带孩子过来？");
+            safeList = merged.stream().limit(3).toList();
+        }
+        result.put("enabled", true);
+        result.put("suggestions", safeList);
+        result.put("scope", "OWN_CHAT_ONLY");
+        result.put("message", "AI 建议仅供参考，仅在本平台聊天界面展示；企业微信 / 个人微信客户端内没有该入口，请修改后再发送");
+        return result;
     }
 
     /**
@@ -2519,8 +4818,13 @@ public class WecomService {
         if (!notBlank(externalUserId) || !notBlank(content)) {
             throw new BizException("请选择会话并输入内容");
         }
-        // 人工发送前拦截违规表述，保证发出去的每一条都合规
-        qualityService.blockIfRisky(orgId, content);
+        // 人工发送前拦截违规表述，保证发出去的每一条都合规；被拦截时生成人工跟进待办
+        try {
+            qualityService.blockIfRisky(orgId, content);
+        } catch (BizException e) {
+            recordBlockedManualSend(orgId, externalUserId, openKfId, content);
+            throw e;
+        }
         WecomConfig config = requireChatConfig(orgId);
         String token = accessToken(config);
         WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
@@ -2531,28 +4835,36 @@ public class WecomService {
             conversation = findConversation(orgId, externalUserId, kfId);
         }
 
-        ObjectNode body = objectMapper.createObjectNode();
-        body.put("touser", externalUserId);
-        body.put("open_kfid", kfId);
-        body.put("msgtype", "text");
-        body.putObject("text").put("content", content);
+        // 同一会话发送串行化，保证人工消息与自动回复不交叉、顺序不乱
+        Object lock = conversationLock(orgId, kfId, externalUserId);
+        synchronized (lock) {
+            // 独立版：坐席直接回复待认领 / 已结束会话时自动认领，避免会话一直挂在待认领
+            if (conversation != null) {
+                claimOnManualReply(orgId, conversation);
+            }
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("touser", externalUserId);
+            body.put("open_kfid", kfId);
+            body.put("msgtype", "text");
+            body.putObject("text").put("content", content);
 
-        JsonNode data = callPost(token, "/kf/send_msg", body);
-        String msgId = data.path("msgid").asText("");
-        WecomMessage message = new WecomMessage();
-        message.setOrgId(orgId);
-        message.setExternalUserId(externalUserId);
-        message.setOpenKfId(kfId);
-        message.setDirection("OUT");
-        message.setMsgType("text");
-        message.setContent(content);
-        message.setMsgId(msgId.isBlank() ? "out-" + UUID.randomUUID() : msgId);
-        message.setAutoReply(0);
-        message.setSendTime(LocalDateTime.now());
-        message.setCreatedAt(LocalDateTime.now());
-        messageMapper.insert(message);
-        touchConversation(orgId, externalUserId, kfId, content, message.getSendTime(), false);
-        return message;
+            JsonNode data = callPostRetry(token, "/kf/send_msg", body);
+            String msgId = data.path("msgid").asText("");
+            WecomMessage message = new WecomMessage();
+            message.setOrgId(orgId);
+            message.setExternalUserId(externalUserId);
+            message.setOpenKfId(kfId);
+            message.setDirection("OUT");
+            message.setMsgType("text");
+            message.setContent(content);
+            message.setMsgId(msgId.isBlank() ? "out-" + UUID.randomUUID() : msgId);
+            message.setAutoReply(0);
+            message.setSendTime(LocalDateTime.now());
+            message.setCreatedAt(LocalDateTime.now());
+            messageMapper.insert(message);
+            touchConversation(orgId, externalUserId, kfId, content, message.getSendTime(), false);
+            return message;
+        }
     }
 
     /**
@@ -2577,6 +4889,9 @@ public class WecomService {
                 ? conversation.getOpenKfId() : config.getOpenKfId());
         if (notBlank(kfId) && !kfId.equals(openKfId)) {
             conversation = findConversation(orgId, externalUserId, kfId);
+        }
+        if (conversation != null) {
+            claimOnManualReply(orgId, conversation);
         }
         String original = notBlank(file.getOriginalFilename()) ? file.getOriginalFilename() : "file";
         String ext = extensionOf(original, "bin");
@@ -2610,7 +4925,7 @@ public class WecomService {
             }
             default -> body.putObject("file").put("media_id", mediaId);
         }
-        JsonNode data = callPost(token, "/kf/send_msg", body);
+        JsonNode data = callPostRetry(token, "/kf/send_msg", body);
 
         WecomMessage message = new WecomMessage();
         message.setOrgId(orgId);
@@ -2995,9 +5310,23 @@ public class WecomService {
         }
         String event = WecomCrypto.extract(plain, "Event");
         if ("kf_msg_or_event".equalsIgnoreCase(event)) {
-            String callbackToken = WecomCrypto.extract(plain, "Token");
-            String openKfId = WecomCrypto.extract(plain, "OpenKfId");
-            Long tenantId = config.getOrgId();
+            final String callbackToken = WecomCrypto.extract(plain, "Token");
+            final String openKfId = WecomCrypto.extract(plain, "OpenKfId");
+            final Long tenantId = config.getOrgId();
+            final WecomConfig callbackConfig = config;
+            // 企微要求 5 秒内应答，否则会重试多次回调；这里立即返回 success，同步与自动回复放到后台线程执行
+            callbackExecutor.submit(() -> processCallbackSync(callbackConfig, callbackToken, openKfId, tenantId));
+        }
+        return "success";
+    }
+
+    private void processCallbackSync(WecomConfig config, String callbackToken, String openKfId, Long tenantId) {
+        LoginUser previous = UserContext.current();
+        try {
+            if (previous == null) {
+                // 企微回调线程没有登录态：临时补系统上下文，AI 自动接待与图片识别才能正常扣额度/记日志
+                UserContext.set(new LoginUser(null, tenantId, "企微自动回复", "SYSTEM"));
+            }
             try {
                 String token = accessToken(config);
                 refreshKfAccounts(config, token, tenantId);
@@ -3021,8 +5350,13 @@ public class WecomService {
             } catch (Exception e) {
                 log.warn("wecom sync after callback failed", e);
             }
+        } finally {
+            if (previous == null) {
+                UserContext.clear();
+            } else {
+                UserContext.set(previous);
+            }
         }
-        return "success";
     }
 
     /**
@@ -3164,6 +5498,61 @@ public class WecomService {
         // 会话状态只表达「谁该回」：家长发来即待回复，任何出站消息（人工或 AI）转为已回复
         conversation.setReplyStatus(incoming ? REPLY_PENDING : REPLY_DONE);
         conversationMapper.updateById(conversation);
+        if (incoming && HANDOFF_CLOSED.equals(conversation.getHandoffStatus())
+                && !notBlank(conversation.getHandoffServicerUserId())) {
+            // 平台内人工已结束规则（独立版 / 联合版无接待人员）：24 小时内家长再发消息回到原坐席，超过 24 小时或原坐席不可用则自动交回 AI
+            reopenClosedHandoff(orgId, conversation, content);
+        }
+    }
+
+    /**
+     * 人工已结束后的再进入规则：结束 24 小时内家长再发消息，若原坐席仍在本机构在职则回到原坐席；
+     * 超过 24 小时或原坐席不可用则自动交回 AI 接待。
+     */
+    private void reopenClosedHandoff(Long orgId, WecomConversation conversation, String content) {
+        if (conversation == null || conversation.getId() == null) {
+            return;
+        }
+        try {
+            LocalDateTime closedAt = conversation.getClosedAt() != null
+                    ? conversation.getClosedAt() : conversation.getHandoffAt();
+            boolean sameAgent = conversation.getAssignedAgentId() != null
+                    && agentEligible(userMapper.selectById(conversation.getAssignedAgentId()), orgId);
+            if (sameAgent && closedAt != null && closedAt.isAfter(LocalDateTime.now().minusHours(24))) {
+                String brief = content == null ? "" : content.trim();
+                if (brief.length() > 400) {
+                    brief = brief.substring(0, 400);
+                }
+                conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                        .eq(WecomConversation::getId, conversation.getId())
+                        .set(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                        .set(WecomConversation::getClosedAt, null)
+                        .set(WecomConversation::getClaimedAt, LocalDateTime.now())
+                        .set(WecomConversation::getHandoffNote, brief)
+                        .set(WecomConversation::getReplyStatus, REPLY_PENDING));
+                conversation.setHandoffStatus(HANDOFF_HUMAN);
+                conversation.setClosedAt(null);
+                log.info("wecom closed handoff reopened to same agent org={} external={} agent={}",
+                        orgId, conversation.getExternalUserId(), conversation.getAssignedAgentId());
+                return;
+            }
+            conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                    .eq(WecomConversation::getId, conversation.getId())
+                    .set(WecomConversation::getHandoffStatus, HANDOFF_AI)
+                    .set(WecomConversation::getAssignedAgentId, null)
+                    .set(WecomConversation::getHandoffAt, null)
+                    .set(WecomConversation::getClaimedAt, null)
+                    .set(WecomConversation::getClosedAt, null)
+                    .set(WecomConversation::getHandoffNote, "")
+                    .set(WecomConversation::getReplyStatus, REPLY_PENDING));
+            conversation.setHandoffStatus(HANDOFF_AI);
+            conversation.setAssignedAgentId(null);
+            conversation.setClosedAt(null);
+            log.info("wecom closed handoff auto resumed AI org={} external={}",
+                    orgId, conversation.getExternalUserId());
+        } catch (Exception e) {
+            log.warn("wecom reopen closed handoff failed: {}", e.getMessage());
+        }
     }
 
     /**
@@ -3176,6 +5565,84 @@ public class WecomService {
         conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
                 .eq(WecomConversation::getId, conversationId)
                 .set(WecomConversation::getReplyStatus, status));
+    }
+
+    /**
+     * 联合版会话状态变更事件（session_status_change，仅接待人员在企微客户端操作触发）：
+     * change_type 1 从接待池接入 / 2 转接 / 4 重新接入已结束或已转接会话：handoff_status=HUMAN，
+     * assigned_agent_id 更新为 new_servicer_userid 映射的平台员工，handoff_servicer_userid 记录企微接待人员 userid；
+     * change_type 3 结束会话：清空人工接待状态并恢复为 AI（沿用现有枚举值，不新增状态字符串）。
+     */
+    private void handleSessionStatusChange(Long orgId, String token, String openKfId,
+                                           String externalUserId, JsonNode event) {
+        int changeType = event.path("change_type").asInt(0);
+        String newServicer = event.path("new_servicer_userid").asText("");
+        String oldServicer = event.path("old_servicer_userid").asText("");
+        if (!notBlank(externalUserId)) {
+            log.warn("wecom session_status_change missing external_userid org={} kf={} type={}",
+                    orgId, openKfId, changeType);
+            return;
+        }
+        WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
+        if (conversation == null) {
+            conversation = findConversation(orgId, externalUserId, "");
+        }
+        if (conversation == null) {
+            log.warn("wecom session_status_change conversation not found org={} kf={} external={} type={}",
+                    orgId, openKfId, externalUserId, changeType);
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (changeType == 1 || changeType == 2 || changeType == 4) {
+            String servicer = notBlank(newServicer) ? newServicer : oldServicer;
+            if (!notBlank(servicer)) {
+                log.warn("wecom session_status_change missing servicer org={} kf={} external={} type={}",
+                        orgId, openKfId, externalUserId, changeType);
+            }
+            SysUser staff = null;
+            if (notBlank(servicer)) {
+                staff = mapServicerToStaff(orgId, servicer, "");
+                if (staff == null) {
+                    staff = mapServicerToStaff(orgId, servicer, memberName(token, servicer));
+                }
+            }
+            Long agentId = staff == null ? null : staff.getId();
+            conversationMapper.update(null, new LambdaUpdateWrapper<WecomConversation>()
+                    .eq(WecomConversation::getId, conversation.getId())
+                    .set(WecomConversation::getHandoffStatus, HANDOFF_HUMAN)
+                    .set(WecomConversation::getAssignedAgentId, agentId)
+                    .set(WecomConversation::getHandoffServicerUserId, notBlank(servicer) ? servicer : null)
+                    .set(WecomConversation::getHandoffAt,
+                            conversation.getHandoffAt() == null ? now : conversation.getHandoffAt())
+                    .set(WecomConversation::getClaimedAt, now)
+                    .set(WecomConversation::getClosedAt, null));
+            log.info("wecom session_status_change human org={} kf={} external={} type={} old={} new={} agent={}",
+                    orgId, openKfId, externalUserId, changeType, oldServicer, servicer, agentId);
+        } else if (changeType == 3) {
+            clearWecomHumanHandoff(conversation.getId(), conversation);
+            log.info("wecom session_status_change ended org={} kf={} external={} old={}",
+                    orgId, openKfId, externalUserId, oldServicer);
+        } else {
+            log.debug("wecom session_status_change ignored org={} changeType={}", orgId, changeType);
+        }
+    }
+
+    /** 根据企微回调事件更新消息状态：msg_send_fail 标 FAILED，user_recall_msg 标 RECALLED */
+    private void markMessageStatus(String msgId, String status, Integer failType) {
+        if (!notBlank(msgId)) {
+            return;
+        }
+        try {
+            LambdaUpdateWrapper<WecomMessage> update = new LambdaUpdateWrapper<WecomMessage>()
+                    .eq(WecomMessage::getMsgId, msgId)
+                    .set(WecomMessage::getSendStatus, status);
+            if (failType != null) {
+                update.set(WecomMessage::getFailType, failType);
+            }
+            messageMapper.update(null, update);
+        } catch (Exception e) {
+            log.warn("wecom mark message status failed msgid={} status={}: {}", msgId, status, e.getMessage());
+        }
     }
 
     private void fillNicknames(WecomConfig config, String token, Long orgId) {
@@ -3337,8 +5804,8 @@ public class WecomService {
 
     private WecomConfig requireConfig(Long orgId) {
         WecomConfig config = config(orgId);
-        if (config == null || !notBlank(config.getCorpId()) || !notBlank(config.getSecret())) {
-            throw new BizException("尚未配置企业微信：请填写 CorpID 与应用 Secret");
+        if (config == null || !notBlank(config.getCorpId()) || !notBlank(effectiveSecret(config))) {
+            throw new BizException("尚未配置企业微信：请填写企业ID 与 Secret（联合版填微信客服 Secret，独立版填独立版 Secret）");
         }
         return config;
     }
@@ -3357,16 +5824,22 @@ public class WecomService {
     }
 
     private String accessToken(WecomConfig config) {
-        return token(config, config.getSecret(), "kf");
+        return token(config, effectiveSecret(config), "kf");
     }
 
     private String appToken(WecomConfig config) {
-        String secret = notBlank(config.getAppSecret()) ? config.getAppSecret() : config.getSecret();
+        String secret = notBlank(config.getAppSecret()) ? config.getAppSecret() : effectiveSecret(config);
         return token(config, secret, "app");
     }
 
+    /** token 缓存 key：带上版本与凭据指纹，切换企业ID/Secret 或联合版↔独立版时不会串用旧 token */
+    private String tokenCacheKey(WecomConfig config, String secret, String type) {
+        String fingerprint = Integer.toHexString((safe(config.getCorpId()) + "|" + safe(secret)).hashCode());
+        return config.getOrgId() + ":" + type + ":" + mode(config) + ":" + fingerprint;
+    }
+
     private String token(WecomConfig config, String secret, String type) {
-        String cacheKey = config.getOrgId() + ":" + type;
+        String cacheKey = tokenCacheKey(config, secret, type);
         CachedToken cached = tokenCache.get(cacheKey);
         if (cached != null && cached.expireAt() > System.currentTimeMillis()) {
             return cached.token();
@@ -3385,6 +5858,7 @@ public class WecomService {
     }
 
     private JsonNode callPost(String token, String path, ObjectNode body) {
+        throttleApi();
         String url = API + path + "?access_token=" + encode(token);
         JsonNode data = request(url, body);
         int errcode = data.path("errcode").asInt(0);
@@ -3392,6 +5866,47 @@ public class WecomService {
             throw new BizException(502, friendlyError(errcode, data.path("errmsg").asText("")));
         }
         return data;
+    }
+
+    /** 全局限流：每个 1 秒窗口内最多发出固定数量的企微 POST 请求，突发时顺延等待 */
+    private void throttleApi() {
+        long wait = 0L;
+        synchronized (apiRateLock) {
+            long now = System.currentTimeMillis();
+            if (now - apiWindowStart >= 1000) {
+                apiWindowStart = now;
+                apiWindowCount = 0;
+            }
+            if (apiWindowCount >= API_MAX_CALLS_PER_SECOND) {
+                wait = Math.max(50L, 1000 - (now - apiWindowStart));
+                apiWindowStart = now + wait;
+                apiWindowCount = 0;
+            }
+            apiWindowCount++;
+        }
+        if (wait > 0) {
+            sleepQuietly(wait);
+        }
+    }
+
+    /** 失败重试：对企微限流（45009）与网络/网关类瞬时失败做最多 3 次指数退避重试 */
+    private JsonNode callPostRetry(String token, String path, ObjectNode body) {
+        int maxAttempts = 3;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return callPost(token, path, body);
+            } catch (BizException e) {
+                String message = e.getMessage() == null ? "" : e.getMessage();
+                boolean retryable = message.contains("45009") || message.contains("45011")
+                        || message.contains("频率") || message.contains("企微接口请求失败")
+                        || message.contains("timed out") || message.contains("429");
+                if (attempt >= maxAttempts || !retryable) {
+                    throw e;
+                }
+                log.warn("wecom api retry path={} attempt={} reason={}", path, attempt, message);
+                sleepQuietly(400L * attempt + java.util.concurrent.ThreadLocalRandom.current().nextLong(0, 200));
+            }
+        }
     }
 
     private JsonNode request(String url, ObjectNode body) {
@@ -3442,14 +5957,19 @@ public class WecomService {
                     + "。请到企微后台 → 应用管理 → 自建应用 → 企业可信IP，把该 IP 加入白名单后重试";
             case 48002, 60011 -> "应用没有调用微信客服接口的权限，请在应用详情中开通「微信客服」权限";
             case 48007 -> "当前 Secret 没有微信客服消息权限（48007）。请改用「应用管理 → 微信客服 → 开发配置」里的微信客服 Secret";
+            case 95011 -> "微信客服当前在企业微信（联合版）中使用，但当前「应用 Secret」不是可用的微信客服 Secret（常见于填成独立版 kf.weixin.qq.com 的 Secret、自建应用 Secret，或两个 Secret 填反）。请到「企业微信管理后台 → 应用管理 → 微信客服 → 开发配置」复制「微信客服 Secret」填到「应用 Secret（微信客服 Secret）」；若确实改用独立版，需要到 kf.weixin.qq.com 完成「开始使用」切换并改用独立版凭证，不要两边同时启用";
             case 40001, 40014 -> "Secret 不正确或已被重置，请重新复制应用 Secret";
             case 40013 -> "CorpID 不正确，请检查企业ID";
             case 60021 -> "接口不在应用可见范围内，请检查应用「可见范围」是否包含该成员/部门";
-            case 95012 -> "当前服务器 IP 未被微信客服接口放行（95012）。请把服务器出口 IP " + (ip.isBlank() ? "" : ip + " ")
-                    + "同时加入「企业可信IP」和「微信客服 → 开发配置」的可信 IP 名单";
+            case 95012 -> "微信客服未在企业微信中启用（95012：not use in wecom）。请登录该机构的企业微信管理后台："
+                    + "应用管理 → 微信客服，确认「在企业微信中使用微信客服」（联合版）处于开启状态；"
+                    + "如果页面显示「开始使用」或此前关闭过微信客服，请重新开启（也可点关闭后再打开恢复联合版）；"
+                    + "微信客服独立版（kf.weixin.qq.com）与联合版不要同时启用。";
             case 95003 -> "微信客服本月发送消息额度已用完（95003）。请在企微后台「应用管理 → 微信客服」查看剩余额度，"
                     + "免费额度按企业每月重置，或购买消息额度后即可继续发送";
-            case 95001 -> "微信客服账号状态异常（95001），请确认客服账号已启用且未删除";
+            case 95001 -> "微信客服回复条数达到限制（95001）：家长发来一条消息后，同一客服最多连续回复 5 条消息，等家长再回复一条消息后即可继续发送";
+            case 95002 -> "已超过 48 小时可回复窗口（95002）：需家长再发一条消息后才能继续回复";
+            case 95018 -> "当前会话状态不可由 AI 发送消息（可能已转人工或会话已结束）";
             default -> "企微接口错误 " + errcode + "：" + errmsg;
         };
     }
@@ -3503,6 +6023,92 @@ public class WecomService {
             return "";
         }
         return value.length() > 480 ? value.substring(0, 480) : value;
+    }
+
+    /** 同一会话锁：自动回复与人工发送共用，保证同一家长会话消息顺序与不重复 */
+    private Object conversationLock(Long orgId, String openKfId, String externalUserId) {
+        String lockKey = orgId + ":" + (openKfId == null ? "" : openKfId) + ":" + externalUserId;
+        return replyLocks[Math.floorMod(lockKey.hashCode(), replyLocks.length)];
+    }
+
+    /**
+     * 拟人化延迟：首条根据家长消息长度 + 回复长度计算阅读思考时间，后续气泡按上一条回复长度模拟打字，
+     * 叠加随机区间，避免秒回和机械感；范围分别限制在 0.7~2.8 秒与 0.4~2 秒。
+     */
+    private long humanDelayMs(String parentContext, String previousReply, String currentReply, boolean first) {
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        int parentLen = parentContext == null ? 0 : parentContext.trim().length();
+        int prevLen = previousReply == null ? 0 : previousReply.trim().length();
+        int replyLen = currentReply == null ? 0 : currentReply.trim().length();
+        if (first) {
+            long delay = 650L + Math.min(1400L, parentLen * 32L) + Math.min(700L, replyLen * 12L)
+                    + random.nextLong(120, 480);
+            return Math.max(700L, Math.min(2800L, delay));
+        }
+        long delay = 420L + Math.min(1100L, prevLen * 22L) + Math.min(400L, replyLen * 10L)
+                + random.nextLong(80, 360);
+        return Math.max(420L, Math.min(2000L, delay));
+    }
+
+    private void sleepQuietly(long millis) {
+        if (millis <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** AI 自动回复命中风险词被丢弃时，生成转人工待办，提醒人工接手 */
+    private void recordBlockedReplyHandoff(Long orgId, String externalUserId, String openKfId,
+                                           WecomConversation conversation, String reply) {
+        try {
+            Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                    .eq(Lead::getOrgId, orgId)
+                    .eq(Lead::getExternalUserId, externalUserId)
+                    .eq(Lead::getDeleted, 0)
+                    .orderByDesc(Lead::getId)
+                    .last("limit 1"));
+            Long assignee = lead == null ? null : lead.getOwnerId();
+            String brief = reply == null ? "" : (reply.length() > 120 ? reply.substring(0, 120) : reply);
+            todoService.createIfAbsent(orgId, null, "AI_HANDOFF", "AI 风险词拦截：请人工跟进",
+                    "AI 自动回复命中风险词已拦截，请人工查看会话后回复。原回复：" + brief,
+                    "WECOM", conversation == null ? null : conversation.getId(), assignee,
+                    LocalDateTime.now().plusHours(2));
+            if (conversation != null) {
+                appendConversationStage(conversation.getId(), "待人工", "风险拦截");
+                if (standalone(config(orgId))) {
+                    // 独立版：AI 回复被风险词拦截后暂停 AI，转平台坐席人工接手
+                    platformHandoff(orgId, conversation, openKfId, externalUserId, lead,
+                            "AI 自动回复命中风险词已拦截，请人工查看会话", "风险词拦截");
+                }
+            }
+        } catch (Exception e) {
+            log.warn("wecom blocked reply handoff todo failed: {}", e.getMessage());
+        }
+    }
+
+    /** 人工发送命中风险词被拦截时，生成人工跟进待办，避免会话无人处理 */
+    private void recordBlockedManualSend(Long orgId, String externalUserId, String openKfId, String content) {
+        try {
+            Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                    .eq(Lead::getOrgId, orgId)
+                    .eq(Lead::getExternalUserId, externalUserId)
+                    .eq(Lead::getDeleted, 0)
+                    .orderByDesc(Lead::getId)
+                    .last("limit 1"));
+            Long assignee = lead == null ? null : lead.getOwnerId();
+            WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
+            String brief = content == null ? "" : (content.length() > 120 ? content.substring(0, 120) : content);
+            todoService.createIfAbsent(orgId, null, "AI_HANDOFF", "风险词拦截：人工发送被阻止",
+                    "人工拟发送内容命中风险词已拦截，请改为合规表述后再发送。原内容：" + brief,
+                    "WECOM", conversation == null ? null : conversation.getId(), assignee,
+                    LocalDateTime.now().plusHours(2));
+        } catch (Exception e) {
+            log.warn("wecom blocked manual send todo failed: {}", e.getMessage());
+        }
     }
 
     private boolean notBlank(String value) {

@@ -53,6 +53,7 @@ public class MonthCloseService {
     private final EduTeacherPayrollMapper payrollMapper;
     private final EduContractMapper contractMapper;
     private final SysUserMapper userMapper;
+    private final PermissionService permissionService;
 
     private String userName(Long userId) {
         if (userId == null || userId <= 0) {
@@ -462,8 +463,9 @@ public class MonthCloseService {
 
     private void requireViewRight() {
         String role = UserContext.get().role();
-        if (!List.of("BOSS", "PLATFORM_ADMIN", "FINANCE").contains(role)) {
-            throw new BizException(403, "仅校长、平台管理员或财务可查看月结");
+        if (!List.of("BOSS", "PLATFORM_ADMIN").contains(role)
+                && !permissionService.hasMenu(UserContext.orgId(), role, "/pc/month-close")) {
+            throw new BizException(403, "当前角色未开通月结锁定菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
     }
 

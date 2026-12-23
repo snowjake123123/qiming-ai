@@ -43,8 +43,8 @@ public class SettingController {
     }
 
     private void requireManager() {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可查看系统设置");
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.hasMenu("/pc/settings")) {
+            throw new BizException(403, "当前角色未开通系统设置菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
     }
 }

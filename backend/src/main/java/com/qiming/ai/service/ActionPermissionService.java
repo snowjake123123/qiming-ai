@@ -41,6 +41,13 @@ public class ActionPermissionService {
 
     private static final long CACHE_TTL_MILLIS = 5000L;
     private static final List<String> ADMIN_ROLES = List.of("BOSS", "PLATFORM_ADMIN");
+    private static final List<String> KNOWN_ROLES = List.of(
+            "BOSS", "SALES", "TEACHER", "FINANCE", "PLATFORM_ADMIN", "PARENT", "TV_SHARE");
+
+    /** 自定义角色暂未进入动作矩阵配置，默认按菜单权限放行动作，避免按钮全被隐藏 */
+    private boolean customRole(String role) {
+        return role != null && !role.isBlank() && !KNOWN_ROLES.contains(role);
+    }
 
     private final JdbcTemplate jdbcTemplate;
     private final SettingService settingService;
@@ -134,7 +141,7 @@ public class ActionPermissionService {
         if (action == null) {
             return true;
         }
-        boolean admin = ADMIN_ROLES.contains(role);
+        boolean admin = ADMIN_ROLES.contains(role) || customRole(role);
         if (!admin && !action.defaultRoles().contains(role)) {
             return false;
         }
@@ -233,7 +240,7 @@ public class ActionPermissionService {
             log.warn("unknown action code: {}", code);
             return;
         }
-        boolean admin = ADMIN_ROLES.contains(role);
+        boolean admin = ADMIN_ROLES.contains(role) || customRole(role);
         boolean baseline = admin || action.defaultRoles().contains(role);
         Boolean row = loadPerms(orgId).get(key(role, code));
         boolean enabled = row != null ? row : admin;

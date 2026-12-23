@@ -23,6 +23,13 @@ public class WecomMessage {
     private String fileName;
     private String msgId;
     private Integer autoReply;
+    private Integer autoTurn;
+    /** 发送/消息状态：SENT 正常 / FAILED 发送失败（msg_send_fail） / RECALLED 已撤回（user_recall_msg） */
+    private String sendStatus;
+    /** 发送失败类型：10 用户拒收 / 11 企业无成员登录过企微 App / 13 安全限制 */
+    private Integer failType;
+    /** 发送人标记：联合版接待人员在企业微信客户端发出的消息记录接待人员姓名 */
+    private String senderName;
     private LocalDateTime sendTime;
     private LocalDateTime createdAt;
 }

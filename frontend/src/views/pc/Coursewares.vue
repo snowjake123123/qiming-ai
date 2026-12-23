@@ -4,7 +4,7 @@
       <div>
         <div class="page-title">课件库</div>
         <div class="page-sub">
-          课件只在线播放、原文件永不下发：老师上课用平台打开，改版需教研审核通过后才成为机构新基线
+          课件只在线播放、原文件永不下发；支持在线轻编辑、PPT/PPTX 内嵌音视频、AI 改版建议，改版需教研审核通过后才成为机构新基线
         </div>
       </div>
       <div class="page-actions">
@@ -34,7 +34,7 @@
                @keyup.enter="load" />
         <button class="btn btn-sm" @click="load">搜索</button>
         <span class="spacer"></span>
-        <span class="small muted">PPT 请先另存为 PDF 再上传，播放效果最稳</span>
+        <span class="small muted">点课件卡片「在线编辑」即可在线改版，无需下载原文件；支持 PDF / PPT / PPTX / 图片与内嵌音视频</span>
       </div>
     </div>
 
@@ -70,11 +70,15 @@
           <div class="cw-actions">
             <button class="btn btn-sm btn-primary" :disabled="!item.baseVersion"
                     @click="play(item, canPreview(item))">{{ canPreview(item) ? '免费预览' : '上课' }}</button>
-            <button v-if="auth.user?.role === 'TEACHER' && item.canDerive" class="btn btn-sm"
+            <button v-if="canOnlineEdit(item)" class="btn btn-sm btn-pine" :disabled="editingItemId === item.id"
+                    @click="startEdit(item)">
+              {{ editingItemId === item.id ? '创建改版中…' : '在线编辑' }}
+            </button>
+            <button v-if="!isManager && item.canDerive" class="btn btn-sm"
                     @click="openDerive(item)">改版</button>
             <button class="btn btn-sm" @click="openVersions(item)">版本</button>
             <button v-if="item.canManage" class="btn btn-sm btn-ghost" @click="openGrants(item)">授权</button>
-            <button v-if="item.canManage && item.visibility === 'PLATFORM'" class="btn btn-sm btn-ghost"
+            <button v-if="isManager && item.visibility === 'PLATFORM'" class="btn btn-sm btn-ghost"
                     @click="cloneToOrg(item)">导入私海</button>
             <button v-if="item.canManage" class="btn btn-sm btn-ghost danger" @click="removeCourseware(item)">
               删除
@@ -84,8 +88,8 @@
       </div>
       <div v-if="!loading && !items.length" class="card empty" style="grid-column: 1 / -1">
         <b>{{ filter.mine ? '还没有做过改版' : '课件库还是空的' }}</b>
-        {{ filter.mine ? '在课件卡片上点「改版」，基于基线复制一版，加上自己的讲授备注再提交教研审核'
-          : (isManager ? '点右上角「上传课件」，把 PPT 导出的 PDF 传上来，老师就能在线授课且无法下载'
+        {{ filter.mine ? '在课件卡片上点「改版」，基于基线复制一版，在线编辑增删页、文字贴片与备注后再提交教研审核'
+          : (isManager ? '点右上角「上传课件」，支持 PDF / PPT / PPTX，老师就能在线授课且原文件无法下载'
             : '等校长上传机构基线课件后，这里就会显示可用课件') }}
       </div>
     </div>
@@ -110,11 +114,11 @@
           <label>课件文件</label>
           <div class="row">
             <button class="btn btn-sm" :disabled="uploading" @click="pickCreateFile">
-              {{ uploading ? '转换中…' : '选择 PDF / PPT' }}
+              {{ uploading ? '转换中…' : '选择 PDF / PPT / PPTX' }}
             </button>
             <span class="small muted">{{ createFileTip }}</span>
           </div>
-          <input ref="createFileInput" type="file" accept=".pdf,.ppt,.pptx,image/*" hidden @change="onCreateFile" />
+          <input ref="createFileInput" type="file" accept=".pdf,.ppt,.pptx,.pptm,.ppsx,image/*" hidden @change="onCreateFile" />
         </div>
         <div v-if="createPreview.length" class="preview-strip">
           <img v-for="(url, index) in createPreview" :key="index" :src="api.coursewarePreviewUrl(url)" alt="预览页" />
@@ -123,7 +127,9 @@
         <button class="btn btn-primary btn-block" :disabled="creating || !createForm.token" @click="submitCreate">
           {{ creating ? '创建中…' : '创建课件并设为基线' }}
         </button>
-        <div class="small muted">原文件只留在服务器留档，老师端只能看到带水印的页图，无法下载。</div>
+        <div class="small muted">
+          原文件只留在服务器留档，老师端只能看到带水印的页图，无法下载。PPT/PPTX 会自动转成逐页图片；PPTX 内嵌音视频会提取到受控目录，在授课器里按页播放。特殊字体缺失时可能被替换为系统字体。
+        </div>
       </div>
     </Drawer>
 
@@ -161,8 +167,8 @@
             </div>
             <div class="version-actions">
               <button class="btn btn-sm" @click="playVersion(v)">播放</button>
-              <button v-if="canEditVersion(v)" class="btn btn-sm" @click="editVersion(v)">写备注</button>
-              <button v-if="canSubmit(v)" class="btn btn-sm btn-primary" @click="submitVersion(v)">提交审核</button>
+              <button v-if="canEditVersion(v)" class="btn btn-sm btn-primary" @click="openEditor(v.id)">在线编辑</button>
+              <button v-if="canSubmit(v)" class="btn btn-sm" @click="submitVersion(v)">提交审核</button>
               <button v-if="canRollback(v)" class="btn btn-sm btn-ghost" @click="rollback(v)">设为基线</button>
             </div>
           </div>
@@ -252,6 +258,9 @@
     <CoursewarePlayer :visible="player.visible" :courseware-id="player.coursewareId" :version-id="player.versionId"
                       :editable="player.editable" :preview="player.preview" @close="closePlayer" />
 
+    <CoursewareEditor :visible="editor.visible" :version-id="editor.versionId"
+                      @close="onEditorClose" @saved="onEditorSaved" />
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -263,6 +272,7 @@ import { useAuthStore } from '../../stores/auth'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 import CoursewarePlayer from '../../components/CoursewarePlayer.vue'
+import CoursewareEditor from '../../components/CoursewareEditor.vue'
 import ModuleTabs from '../../components/ModuleTabs.vue'
 
 // 课件库 / 教研审核 / 访问日志原本是三个菜单，合并成一个模块用页签切换
@@ -284,7 +294,7 @@ const createOpen = ref(false)
 const createFileInput = ref(null)
 const createForm = reactive({ title: '', subject: '', stage: '', description: '', visibility: 'ORG', token: '', pageCount: 0, sourceName: '' })
 const createPreview = ref([])
-const createFileTip = ref('支持 PDF / PPT / PPTX / 图片，PPT 建议先另存为 PDF')
+const createFileTip = ref('支持 PDF / PPT / PPTX / 图片；PPTX 内嵌音视频自动提取')
 const creating = ref(false)
 
 const versionsOpen = ref(false)
@@ -295,7 +305,7 @@ const current = ref(null)
 const deriveOpen = ref(false)
 const deriveTarget = ref(null)
 const deriveFileInput = ref(null)
-const deriveFileTip = ref('可上传改版后的 PDF / PPT')
+const deriveFileTip = ref('可上传改版后的 PDF / PPT / PPTX')
 const deriveForm = reactive({ mode: 'COPY', token: '', pageCount: 0, sourceName: '', note: '' })
 const deriving = ref(false)
 
@@ -306,8 +316,14 @@ const grantForm = reactive({ targetType: 'ORG', targetId: null, canTeach: true, 
 const grantSaving = ref(false)
 
 const player = reactive({ visible: false, coursewareId: null, versionId: null, editable: false, preview: false })
+const editor = reactive({ visible: false, versionId: null })
+const editingItemId = ref(null)
 
-const isManager = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+// 课件库菜单负责查看 / 授课 / 在线改版；勾选了「教研审核」菜单才显示上传、审核、授权等管理能力
+const isManager = computed(() => {
+  if (['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role)) return true
+  return Array.isArray(auth.user?.menus) && auth.user.menus.includes('/pc/courseware-review')
+})
 const baseVersionNo = computed(() => {
   if (!current.value) return '-'
   const base = current.value.versions?.find((v) => v.id === current.value.latestBaseVersionId)
@@ -376,12 +392,48 @@ const playVersion = (version) => {
   player.visible = true
 }
 
-const editVersion = (version) => {
-  if (!current.value) return
-  player.coursewareId = current.value.id
-  player.versionId = version.id
-  player.editable = true
-  player.visible = true
+const openEditor = (versionId) => {
+  if (!versionId) return
+  editor.versionId = versionId
+  editor.visible = true
+}
+
+const hasEditableDraft = (item) => item.myVersion
+  && ['DRAFT', 'REJECTED'].includes(item.myVersion.status)
+  && item.myVersion.createdBy === auth.user?.id
+
+const canOnlineEdit = (item) => hasEditableDraft(item) || !!item.canDerive
+
+// 点「在线编辑」：有草稿/驳回版本直接进编辑器；没有则先基于基线复制一份个人改版再进入
+const startEdit = async (item) => {
+  if (editingItemId.value) return
+  if (hasEditableDraft(item)) {
+    openEditor(item.myVersion.id)
+    return
+  }
+  editingItemId.value = item.id
+  try {
+    const version = await api.deriveCourseware(item.id, { mode: 'COPY', note: '' })
+    notify(`已基于基线创建个人改版 v${version.versionNo}，可直接在线编辑`)
+    await load()
+    openEditor(version.id)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    editingItemId.value = null
+  }
+}
+
+const onEditorSaved = () => {
+  load()
+}
+
+const onEditorClose = async () => {
+  editor.visible = false
+  load()
+  if (versionsOpen.value && current.value?.id) {
+    await openVersions({ id: current.value.id }, true)
+  }
 }
 
 const closePlayer = () => {
@@ -393,7 +445,7 @@ const closePlayer = () => {
 const openCreate = () => {
   Object.assign(createForm, { title: '', subject: '', stage: '', description: '', visibility: 'ORG', token: '', pageCount: 0, sourceName: '' })
   createPreview.value = []
-  createFileTip.value = '支持 PDF / PPT / PPTX / 图片，PPT 建议先另存为 PDF'
+  createFileTip.value = '支持 PDF / PPT / PPTX / 图片；PPTX 内嵌音视频自动提取'
   createOpen.value = true
 }
 
@@ -412,7 +464,7 @@ const onCreateFile = async (event) => {
     createForm.sourceName = data.sourceName || file.name
     createPreview.value = (data.pages || []).slice(0, 6)
     if (!createForm.title) createForm.title = (file.name || '').replace(/\.[^.]+$/, '')
-    createFileTip.value = `已转换 ${data.pageCount} 页`
+    createFileTip.value = `已转换 ${data.pageCount} 页` + (data.mediaCount ? ` · 提取 ${data.mediaCount} 个内嵌音视频` : '')
   } catch (e) {
     createFileTip.value = e.message
     createForm.token = ''
@@ -552,7 +604,7 @@ const cloneToOrg = async (item) => {
 const openDerive = (item) => {
   deriveTarget.value = item
   Object.assign(deriveForm, { mode: 'COPY', token: '', pageCount: 0, sourceName: '', note: '' })
-  deriveFileTip.value = '可上传改版后的 PDF / PPT'
+  deriveFileTip.value = '可上传改版后的 PDF / PPT / PPTX'
   deriveOpen.value = true
 }
 
@@ -593,9 +645,10 @@ const submitDerive = async () => {
       sourceName: deriveForm.sourceName || undefined
     })
     deriveOpen.value = false
-    notify(`已生成我的改版 v${version.versionNo}，写完备注后提交审核`)
+    notify(`已生成我的改版 v${version.versionNo}，可直接在线编辑`)
     await openVersions({ id: deriveTarget.value.id })
     load()
+    openEditor(version.id)
   } catch (e) {
     notify(e.message)
   } finally {

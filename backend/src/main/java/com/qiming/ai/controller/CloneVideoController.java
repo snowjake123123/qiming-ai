@@ -32,6 +32,7 @@ public class CloneVideoController {
     private final CloneVideoService cloneVideoService;
     private final ScopeService scopeService;
     private final CampusService campusService;
+    private final com.qiming.ai.service.AiQuotaService quotaService;
 
     @GetMapping("/templates")
     public Result<List<CloneVideoTemplate.Template>> templates() {
@@ -129,6 +130,11 @@ public class CloneVideoController {
             throw new BizException(429, "同时进行的生成任务有点多，等当前的生成完成再试");
         }
 
+        // 成本管控：生成前校验功能开关/岗位授权/四级额度，并按预估成片秒数冻结积分；超额立即拦截
+        double estimatedSeconds = Math.max(3.0, Math.min(60.0, Math.ceil(script.length() / 4.0 + 1.5)));
+        com.qiming.ai.service.AiQuotaService.Hold hold = quotaService.begin(orgId, UserContext.userId(),
+                "clone_video", estimatedSeconds, "CLONE_VIDEO", null);
+
         MktCloneVideo task = new MktCloneVideo();
         task.setOrgId(orgId);
         task.setCampusId(campusService.currentCampusId());
@@ -142,9 +148,16 @@ public class CloneVideoController {
         task.setEngine(engine);
         task.setStatus("PENDING");
         task.setDurationSeconds(0);
+        task.setHoldId(hold.id());
         task.setCreatedAt(LocalDateTime.now());
-        taskMapper.insert(task);
-        cloneVideoService.submit(task);
+        try {
+            taskMapper.insert(task);
+            quotaService.bindBiz(hold.id(), task.getId());
+            cloneVideoService.submit(task);
+        } catch (RuntimeException e) {
+            quotaService.release(hold.id(), "创建视频任务失败自动退回");
+            throw e;
+        }
         return Result.ok(task);
     }
 
@@ -173,11 +186,12 @@ public class CloneVideoController {
     }
 
     /**
-     * 内容工厂对校长、招生顾问与平台管理员开放，老师与家长不可使用
+     * 内容工厂入口对员工开放；生成动作再由额度管控校验功能开关与岗位授权（默认仅校长、招生顾问、平台管理员可用）
      */
     private void requireAccess() {
-        if (!(scopeService.isBoss() || scopeService.isSales() || scopeService.isPlatformAdmin())) {
-            throw new BizException(403, "仅校长、招生顾问或平台管理员可使用克隆人视频");
+        if (!(scopeService.isBoss() || scopeService.isSales() || scopeService.isPlatformAdmin()
+                || scopeService.isTeacher() || scopeService.isCustomRole())) {
+            throw new BizException(403, "当前角色暂不可使用克隆人视频");
         }
     }
 }

@@ -1,8 +1,11 @@
 package com.qiming.ai.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.SysUserMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -13,16 +16,18 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * P1-9 自定义角色与字段级权限（最小版）。
+ * P1-9 角色与权限：角色菜单、导出开关、敏感字段与自定义角色。
  *
  * 配置存在 org_setting.setting_key = permission_matrix，值为：
- * {"roles":{"SALES":{"label":"招生顾问","menus":["/pc/leads"],"actions":["lead.release"],
- * "export":false,"fields":{"studentPhone":false}}}}
+ * {"roles":{"SALES":{"label":"招生顾问","menus":["/pc/leads"],"export":false,
+ * "fields":{"studentPhone":false}},"CAMPUS_MANAGER":{"label":"CAMPUS_MANAGER","menus":["/pc/dashboard"]}}}
  * - 校长 / 平台管理员始终全量，不读配置也不可编辑；
- * - menus 为空表示不限制（按该角色默认菜单展示），避免升级后老机构菜单被清空；
- * - 自定义角色只用于配置（菜单、导出、敏感字段），不改变登录账号的角色枚举。
+ * - 非全量角色的 menus 是唯一菜单 allowlist：勾选哪些就只看到并进入哪些（勾选为空只可见工作台），
+ *   不再叠加前端角色默认过滤；内置角色未配置时取 PRESET_MENUS（与当前实际可见菜单一致）；
+ * - 自定义角色可分配给员工（登录账号 role 即自定义角色标识），数据范围按校区级员工处理。
  */
 @Slf4j
 @Service
@@ -35,74 +40,107 @@ public class PermissionService {
     public static final String FIELD_STUDENT_PHONE = "studentPhone";
     /** 始终全量、不可编辑的内置角色 */
     public static final List<String> FULL_ROLES = List.of("BOSS", "PLATFORM_ADMIN");
-    /** 账号角色枚举里可以配置权限的角色（不是自定义角色） */
+    /** 账号角色枚举里可以配置权限的角色（内置角色：招生顾问、老师、财务） */
     private static final Map<String, String> SYSTEM_ROLE_LABELS = new LinkedHashMap<>();
     /** 可由前端勾选的 PC 菜单目录：path → 名称 */
     private static final Map<String, String> MENU_CATALOG = new LinkedHashMap<>();
+    /** 内置角色的默认可见菜单：与当前系统实际能看到的菜单保持一致，勾选哪些就能看到哪些 */
+    private static final Map<String, List<String>> PRESET_MENUS = new LinkedHashMap<>();
     /** 单个矩阵 JSON 的长度上限，与 org_setting.setting_value 迁移后的列宽一致 */
-    private static final int MAX_MATRIX_LENGTH = 4000;
+    private static final int MAX_MATRIX_LENGTH = 16000;
 
     static {
         SYSTEM_ROLE_LABELS.put("SALES", "招生顾问");
         SYSTEM_ROLE_LABELS.put("TEACHER", "老师");
+        SYSTEM_ROLE_LABELS.put("FINANCE", "财务");
 
-        MENU_CATALOG.put("/pc/dashboard", "经营工作台");
+        MENU_CATALOG.put("/pc/dashboard", "工作台");
+        MENU_CATALOG.put("/pc/reports", "教务报表");
+        MENU_CATALOG.put("/pc/month-close", "月结锁定");
+        MENU_CATALOG.put("/pc/pay-reconcile", "支付对账");
+        MENU_CATALOG.put("/pc/tv", "数据大屏");
         MENU_CATALOG.put("/pc/todos", "待办中心");
+        MENU_CATALOG.put("/pc/message-center", "消息中心");
+        MENU_CATALOG.put("/pc/leads", "线索公海");
+        MENU_CATALOG.put("/pc/trials", "试听转化");
         MENU_CATALOG.put("/pc/channels", "渠道活码");
         MENU_CATALOG.put("/pc/intake", "线索接入");
-        MENU_CATALOG.put("/pc/leads", "线索公海");
         MENU_CATALOG.put("/pc/dormant", "沉睡客户");
         MENU_CATALOG.put("/pc/wecom", "企微会话");
+        MENU_CATALOG.put("/pc/wecom-accounts", "客服账号");
         MENU_CATALOG.put("/pc/quality", "企微质检");
         MENU_CATALOG.put("/pc/scripts", "销售话术库");
-        MENU_CATALOG.put("/pc/trials", "试听转化");
         MENU_CATALOG.put("/pc/referrals", "转介绍奖励");
         MENU_CATALOG.put("/pc/assets", "礼品与体验课");
         MENU_CATALOG.put("/pc/marketing", "内容工厂");
         MENU_CATALOG.put("/pc/marketing-data", "营销数据");
         MENU_CATALOG.put("/pc/courses", "课程与教材");
+        MENU_CATALOG.put("/pc/materials", "教材 · 图文课 · 测验");
         MENU_CATALOG.put("/pc/coursewares", "课件库");
         MENU_CATALOG.put("/pc/lessons", "AI 助教备课");
         MENU_CATALOG.put("/pc/courseware-review", "教研审核");
         MENU_CATALOG.put("/pc/courseware-logs", "课件访问日志");
-        MENU_CATALOG.put("/pc/campuses", "校区管理");
         MENU_CATALOG.put("/pc/classes", "班级与排课");
         MENU_CATALOG.put("/pc/schedule-board", "智能排课");
         MENU_CATALOG.put("/pc/one-on-one", "1对1 排课");
         MENU_CATALOG.put("/pc/students", "学员档案");
         MENU_CATALOG.put("/pc/leave", "请假审批");
+        MENU_CATALOG.put("/pc/notices", "上课提醒");
         MENU_CATALOG.put("/pc/makeups", "补课管理");
         MENU_CATALOG.put("/pc/student-changes", "学员异动");
-        MENU_CATALOG.put("/pc/todos", "待办");
-        MENU_CATALOG.put("/pc/message-center", "消息");
         MENU_CATALOG.put("/pc/checkin", "打卡纠音");
         MENU_CATALOG.put("/pc/feedback", "课后反馈");
         MENU_CATALOG.put("/pc/homework", "作业批改");
         MENU_CATALOG.put("/pc/album", "课堂相册");
-        MENU_CATALOG.put("/pc/assessments", "课后测评");
-        MENU_CATALOG.put("/pc/assessment", "潜能测评");
+        MENU_CATALOG.put("/pc/assessments", "课后测验成绩");
+        MENU_CATALOG.put("/pc/assessment", "新生潜能测评");
         MENU_CATALOG.put("/pc/growth", "成长档案");
         MENU_CATALOG.put("/pc/survey", "满意度调查");
         MENU_CATALOG.put("/pc/parent-meetings", "家长会记录");
         MENU_CATALOG.put("/pc/orders", "收费与课时");
         MENU_CATALOG.put("/pc/renewals", "续费管理");
+        MENU_CATALOG.put("/pc/promotions", "优惠方案");
+        MENU_CATALOG.put("/pc/shop", "报名商城");
+        MENU_CATALOG.put("/pc/payroll", "教师课酬");
         MENU_CATALOG.put("/pc/inventory", "教具库存");
         MENU_CATALOG.put("/pc/purchase", "采购单");
-        MENU_CATALOG.put("/pc/notices", "上课提醒");
-        MENU_CATALOG.put("/pc/reports", "教务报表");
-        MENU_CATALOG.put("/pc/payroll", "教师课酬");
-        MENU_CATALOG.put("/pc/staff", "员工与岗位");
-        MENU_CATALOG.put("/pc/wecom-accounts", "客服账号");
+        MENU_CATALOG.put("/pc/campuses", "校区管理");
+        MENU_CATALOG.put("/pc/staff", "角色与员工");
         MENU_CATALOG.put("/pc/wechat-mp", "微信触达");
         MENU_CATALOG.put("/pc/knowledge", "机构知识库");
         MENU_CATALOG.put("/pc/import", "数据导入");
-        MENU_CATALOG.put("/pc/credits", "积分与套餐");
+        MENU_CATALOG.put("/pc/credits", "AI 积分与套餐");
         MENU_CATALOG.put("/pc/settings", "系统设置");
         MENU_CATALOG.put("/pc/platform", "平台管理");
+
+        PRESET_MENUS.put("SALES", List.of(
+                "/pc/dashboard", "/pc/todos", "/pc/message-center",
+                "/pc/leads", "/pc/trials", "/pc/channels", "/pc/dormant", "/pc/wecom",
+                "/pc/quality", "/pc/scripts", "/pc/referrals", "/pc/assets", "/pc/marketing",
+                "/pc/marketing-data", "/pc/students", "/pc/assessments", "/pc/orders",
+                "/pc/student-changes", "/pc/renewals"));
+        PRESET_MENUS.put("TEACHER", List.of(
+                "/pc/dashboard", "/pc/todos", "/pc/message-center", "/pc/trials",
+                "/pc/courses", "/pc/materials", "/pc/coursewares", "/pc/lessons", "/pc/classes",
+                "/pc/schedule-board", "/pc/one-on-one", "/pc/students", "/pc/leave", "/pc/notices",
+                "/pc/makeups", "/pc/student-changes", "/pc/checkin", "/pc/feedback", "/pc/homework",
+                "/pc/album", "/pc/assessments", "/pc/assessment", "/pc/growth", "/pc/survey",
+                "/pc/parent-meetings", "/pc/inventory"));
+        PRESET_MENUS.put("FINANCE", List.of(
+                "/pc/dashboard", "/pc/todos", "/pc/message-center", "/pc/reports",
+                "/pc/month-close", "/pc/pay-reconcile", "/pc/orders"));
     }
 
     private final SettingService settingService;
     private final ObjectMapper objectMapper;
+    private final SysUserMapper userMapper;
+
+    /** 角色配置短缓存：课件列表等循环里会高频判断 hasMenu，避免每条记录都读一次 org_setting */
+    private final Map<Long, CachedRoles> roleCache = new ConcurrentHashMap<>();
+    private static final long CACHE_TTL_MILLIS = 3000L;
+
+    private record CachedRoles(long loadedAt, Map<String, Map<String, Object>> roles) {
+    }
 
     /**
      * 校长 / 平台管理员不受权限矩阵限制
@@ -143,7 +181,7 @@ public class PermissionService {
     }
 
     /**
-     * 当前账号自己的权限：菜单为空表示不限制，导出 / 敏感字段未配置时默认允许
+     * 当前账号自己的权限：menus 为勾选结果（无配置时按角色取预置/空），导出 / 敏感字段未配置时默认允许
      */
     public Map<String, Object> selfView(Long orgId, String role) {
         return roleView(role, storedRoles(orgId).get(normalizeRole(role)));
@@ -246,9 +284,10 @@ public class PermissionService {
         }
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("label", label.length() > 20 ? label.substring(0, 20) : label);
-        config.put("menus", stringList(body.get("menus"), "/pc/", 60));
+        config.put("menus", stringList(body.get("menus"), "/pc/", 80));
         config.put("actions", stringList(body.get("actions"), null, 50));
         config.put("export", bool(body.get("export"), true));
+        config.put("menusPreset", "v2");
         Map<String, Boolean> fields = new LinkedHashMap<>();
         if (body.get("fields") instanceof Map<?, ?> rawFields) {
             fields.put(FIELD_STUDENT_PHONE, bool(rawFields.get(FIELD_STUDENT_PHONE), true));
@@ -262,12 +301,20 @@ public class PermissionService {
     }
 
     /**
-     * 删除角色配置：校长 / 平台管理员不可删；账号角色删除后回落为默认（不限制）
+     * 删除角色配置：校长 / 平台管理员不可删；角色下还有员工时先要求调整员工角色，避免出现无权限账号
      */
     public boolean deleteRole(Long orgId, String role) {
         String key = normalizeRole(role);
         if (key.isEmpty() || FULL_ROLES.contains(key)) {
             throw new BizException("校长与平台管理员始终拥有全部权限，不可删除");
+        }
+        if (!SYSTEM_ROLE_LABELS.containsKey(key)) {
+            Long users = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
+                    .eq(SysUser::getOrgId, orgId)
+                    .eq(SysUser::getRole, key));
+            if (users != null && users > 0) {
+                throw new BizException("该角色下还有 " + users + " 个员工，请先在「角色与员工」里调整员工角色后再删除");
+            }
         }
         Map<String, Map<String, Object>> stored = storedRoles(orgId);
         if (stored.remove(key) == null) {
@@ -277,8 +324,88 @@ public class PermissionService {
         return true;
     }
 
+    /** 当前角色最终生效的菜单：校长/平台管理员全量，内置角色无配置时取预置菜单，自定义角色按勾选结果 */
+    public List<String> menusFor(Long orgId, String role) {
+        String key = normalizeRole(role);
+        if (key.isEmpty()) {
+            return List.of();
+        }
+        if (FULL_ROLES.contains(key)) {
+            return new ArrayList<>(MENU_CATALOG.keySet());
+        }
+        Map<String, Object> view = roleView(key, storedRoles(orgId).get(key));
+        Object menus = view.get("menus");
+        if (menus instanceof List<?> list) {
+            List<String> result = new ArrayList<>();
+            for (Object item : list) {
+                result.add(String.valueOf(item));
+            }
+            return result;
+        }
+        return List.of();
+    }
+
+    /** 菜单是否对该角色开放：菜单可见性只认勾选结果，不再叠加角色默认过滤 */
+    public boolean hasMenu(Long orgId, String role, String path) {
+        return path != null && menusFor(orgId, role).contains(path);
+    }
+
+    /** 角色展示名：内置角色取中文名，自定义角色取创建时填写的 label */
+    public String labelFor(Long orgId, String role) {
+        String key = normalizeRole(role);
+        if (key.isEmpty()) {
+            return "";
+        }
+        if ("BOSS".equals(key)) {
+            return "校长";
+        }
+        if ("PLATFORM_ADMIN".equals(key)) {
+            return "平台管理员";
+        }
+        if ("PARENT".equals(key)) {
+            return "家长";
+        }
+        if (SYSTEM_ROLE_LABELS.containsKey(key)) {
+            return SYSTEM_ROLE_LABELS.get(key);
+        }
+        Map<String, Object> stored = storedRoles(orgId).get(key);
+        return stored == null ? key : labelOf(key, stored.get("label"));
+    }
+
+    /** 角色是否可用于分配员工：内置四角色或已创建的自定义角色 */
+    public boolean roleExists(Long orgId, String role) {
+        String key = normalizeRole(role);
+        if (key.isEmpty() || "PARENT".equals(key) || "PLATFORM_ADMIN".equals(key)) {
+            return false;
+        }
+        if (FULL_ROLES.contains(key) || SYSTEM_ROLE_LABELS.containsKey(key)) {
+            return true;
+        }
+        return storedRoles(orgId).containsKey(key);
+    }
+
+    /** 自建角色列表，供「角色与员工」/平台成员管理的角色下拉使用 */
+    public List<Map<String, Object>> customRoles(Long orgId) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        Map<String, Map<String, Object>> stored = storedRoles(orgId);
+        for (Map.Entry<String, Map<String, Object>> entry : stored.entrySet()) {
+            String key = entry.getKey();
+            if (FULL_ROLES.contains(key) || SYSTEM_ROLE_LABELS.containsKey(key)) {
+                continue;
+            }
+            Map<String, Object> config = entry.getValue();
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("code", key);
+            item.put("name", labelOf(key, config == null ? null : config.get("label")));
+            Object menus = config == null ? null : config.get("menus");
+            item.put("menuCount", menus instanceof List<?> list ? list.size() : 0);
+            result.add(item);
+        }
+        return result;
+    }
+
     /**
-     * 角色展示结构：menus 为空表示不限制；builtin 为 true 的角色不可编辑
+     * 角色展示结构：menus 为显式 allowlist；builtin 为 true 的角色不可编辑
      */
     private Map<String, Object> roleView(String role, Map<String, Object> stored) {
         String key = normalizeRole(role);
@@ -290,7 +417,11 @@ public class PermissionService {
         if (stored == null) {
             view.put("label", builtin ? (key.equals("BOSS") ? "校长" : "平台管理员")
                     : SYSTEM_ROLE_LABELS.getOrDefault(key, key));
-            view.put("menus", new ArrayList<String>());
+            if (builtin) {
+                view.put("menus", new ArrayList<>(MENU_CATALOG.keySet()));
+            } else {
+                view.put("menus", new ArrayList<>(PRESET_MENUS.getOrDefault(key, List.of())));
+            }
             view.put("actions", new ArrayList<String>());
             view.put("export", true);
             view.put("fields", defaultFields());
@@ -343,6 +474,24 @@ public class PermissionService {
      */
     @SuppressWarnings("unchecked")
     private Map<String, Map<String, Object>> storedRoles(Long orgId) {
+        long now = System.currentTimeMillis();
+        CachedRoles cached = roleCache.get(orgId);
+        if (cached != null && now - cached.loadedAt() < CACHE_TTL_MILLIS) {
+            return copyRoles(cached.roles());
+        }
+        Map<String, Map<String, Object>> roles = loadStoredRoles(orgId);
+        roleCache.put(orgId, new CachedRoles(now, copyRoles(roles)));
+        return roles;
+    }
+
+    private Map<String, Map<String, Object>> copyRoles(Map<String, Map<String, Object>> source) {
+        Map<String, Map<String, Object>> copy = new LinkedHashMap<>();
+        source.forEach((key, config) -> copy.put(key, config == null ? null : new LinkedHashMap<>(config)));
+        return copy;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Map<String, Object>> loadStoredRoles(Long orgId) {
         Map<String, Map<String, Object>> roles = new LinkedHashMap<>();
         String raw = settingService.get(orgId, KEY_PERMISSION_MATRIX);
         if (raw == null || raw.isBlank()) {
@@ -370,6 +519,25 @@ public class PermissionService {
                     healed = true;
                 }
             }
+            // 旧版本内置角色默认“全部菜单（不限制）”或空菜单；按当前实际可见菜单回填一次，并打上 v2 标记
+            for (String role : PRESET_MENUS.keySet()) {
+                Map<String, Object> config = roles.get(role);
+                if (config == null || "v2".equals(text(config.get("menusPreset")))) {
+                    continue;
+                }
+                List<String> current = new ArrayList<>();
+                Object rawMenus = config.get("menus");
+                if (rawMenus instanceof List<?> list) {
+                    for (Object item : list) {
+                        current.add(text(item));
+                    }
+                }
+                if (current.isEmpty() || current.size() >= 45) {
+                    config.put("menus", new ArrayList<>(PRESET_MENUS.get(role)));
+                }
+                config.put("menusPreset", "v2");
+                healed = true;
+            }
             if (healed) {
                 write(orgId, roles);
             }
@@ -392,6 +560,7 @@ public class PermissionService {
             throw new BizException("权限配置过大（" + json.length() + " 字符），请减少勾选的菜单");
         }
         settingService.saveValue(orgId, KEY_PERMISSION_MATRIX, json);
+        roleCache.put(orgId, new CachedRoles(System.currentTimeMillis(), copyRoles(roles)));
     }
 
     /**

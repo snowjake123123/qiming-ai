@@ -54,6 +54,7 @@ public class ParentController {
     private final com.qiming.ai.service.EnrollmentService enrollmentService;
     private final com.qiming.ai.service.ShopSeatService shopSeatService;
     private final WrongbookService wrongbookService;
+    private final com.qiming.ai.service.AiQuotaService quotaService;
     private final ObjectMapper objectMapper;
 
     private static final Map<String, String> DIM_LABELS = new LinkedHashMap<>();
@@ -217,6 +218,10 @@ public class ParentController {
             throw new BizException("请先录制跟读录音");
         }
 
+        // 成本管控：录音识别前先校验功能授权与四级额度并按录音秒数冻结，超额立即拦截（不建打卡、不调 ASR）
+        com.qiming.ai.service.AiQuotaService.Hold asrHold = quotaService.begin(UserContext.orgId(),
+                UserContext.userId(), "asr_transcribe", duration, "CHECKIN", null);
+
         Checkin checkin = new Checkin();
         checkin.setOrgId(student.getOrgId());
         checkin.setStudentId(student.getId());
@@ -230,7 +235,13 @@ public class ParentController {
         checkin.setScoreEstimated(1);
         checkin.setCommentStatus("PENDING");
         checkin.setCreatedAt(LocalDateTime.now());
-        checkinMapper.insert(checkin);
+        try {
+            checkinMapper.insert(checkin);
+        } catch (RuntimeException e) {
+            quotaService.release(asrHold.id(), "保存打卡记录失败自动退回");
+            throw e;
+        }
+        quotaService.bindBiz(asrHold.id(), checkin.getId());
 
         String asrMessage = null;
         checkin.setExpectedText(aiService.expectedFor(student));
@@ -238,13 +249,16 @@ public class ParentController {
             String transcript = asrService.transcribeUpload(checkin.getAudioKey());
             if (transcript == null || transcript.isBlank()) {
                 checkin.setAsrStatus("FAILED");
+                quotaService.release(asrHold.id(), "未识别到语音内容自动退回");
                 asrMessage = "没有识别到语音内容，请靠近麦克风重新录一遍";
             } else {
                 checkin.setTranscript(transcript);
                 checkin.setAsrStatus("DONE");
+                quotaService.settle(asrHold.id(), Math.max(1, duration), "asr", 0, 0, "打卡录音识别成功");
             }
         } catch (BizException e) {
             checkin.setAsrStatus("FAILED");
+            quotaService.release(asrHold.id(), "录音识别失败自动退回");
             asrMessage = e.getMessage();
             log.warn("parent checkin asr failed: {}", e.getMessage());
         }
@@ -713,18 +727,25 @@ public class ParentController {
         String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename().toLowerCase();
         String format = name.endsWith(".wav") ? "wav" : name.endsWith(".mp3") ? "mp3"
                 : name.endsWith(".ogg") ? "ogg" : name.endsWith(".m4a") ? "m4a" : "webm";
+        // 语音问答录音：按文件大小估算秒数做冻结，超额直接拦截；识别失败自动退回
+        double estimatedSeconds = Math.max(5.0, Math.min(300.0, file.getSize() / 6000.0));
+        com.qiming.ai.service.AiQuotaService.Hold asrHold = quotaService.begin(UserContext.orgId(),
+                UserContext.userId(), "asr_transcribe", estimatedSeconds, "QUIZ", null);
         String transcript;
         try {
             transcript = asrService.transcribe(file.getBytes(), format);
         } catch (Exception e) {
+            quotaService.release(asrHold.id(), "语音识别失败自动退回");
             if (e instanceof BizException biz) {
                 throw biz;
             }
             throw new BizException(502, "语音识别失败，请重新录一遍");
         }
         if (transcript == null || transcript.isBlank()) {
+            quotaService.release(asrHold.id(), "未识别到语音内容自动退回");
             throw new BizException("没有听清，请靠近麦克风再说一次");
         }
+        quotaService.settle(asrHold.id(), estimatedSeconds, "asr", 0, 0, "语音问答录音识别成功");
         Map<String, Object> question = questions.get(index);
         Map<String, Object> scored = aiService.voiceQaScore(
                 textOf(question.get("question")),

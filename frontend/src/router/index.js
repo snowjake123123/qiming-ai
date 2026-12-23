@@ -83,7 +83,7 @@ const routes = [
       { path: 'knowledge', component: () => import('../views/pc/Knowledge.vue'), meta: { title: '机构知识库', sub: '家长常见问题与标准答复', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'settings', component: () => import('../views/pc/Settings.vue'), meta: { title: '系统设置', sub: '业务规则、收款支付、权限与维护', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'credits', component: () => import('../views/pc/Credits.vue'), meta: { title: '积分与套餐', sub: 'AI 积分扣减规则 · 充值赠送 · 套餐功能开关', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
-      { path: 'staff', component: () => import('../views/pc/Staff.vue'), meta: { title: '员工与岗位', sub: '按校区维护校长、招生顾问与老师', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'staff', component: () => import('../views/pc/Staff.vue'), meta: { title: '角色与员工', sub: '按校区维护员工账号并分配角色', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'platform', component: () => import('../views/pc/Platform.vue'), meta: { title: '平台管理', sub: '企业（租户）与账号管理', platform: true } }
     ]
   },
@@ -287,10 +287,21 @@ router.beforeEach((to) => {
     flashDenied('仅平台管理员可访问平台管理')
     return { path: '/m/home' }
   }
-  // 员工、设置、导入、积分、排课、学员档案、收费与课时等入口按岗位控制，
-  // 无权限时直接回工作台并轻提示，页面组件不渲染。
-  // 移动端回移动工作台：回 /pc/dashboard 会跳到电脑版布局，手机上体验断裂
-  if (to.meta.roles && !to.meta.roles.includes(role)) {
+  const knownStaffRoles = ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN']
+  const fullAccess = ['BOSS', 'PLATFORM_ADMIN'].includes(role)
+  const customRole = Boolean(role) && role !== 'PARENT' && !knownStaffRoles.includes(role)
+  // 自定义角色（在「角色与权限」里新建）走 PC 菜单权限，移动端暂不提供入口，统一回电脑版工作台
+  if (customRole && to.path.startsWith('/m')) {
+    return { path: '/pc/dashboard' }
+  }
+  // PC 菜单可见性只认角色勾选的菜单：有 menus 时不再用路由 meta.roles 做第二层过滤
+  if (!fullAccess && to.path.startsWith('/pc') && Array.isArray(user?.menus)) {
+    if (to.path !== '/pc/dashboard' && !user.menus.includes(to.path)) {
+      flashDenied('当前角色未开通该菜单权限，已返回工作台')
+      return { path: '/pc/dashboard' }
+    }
+  } else if (to.meta.roles && !to.meta.roles.includes(role)) {
+    // 兼容尚未刷新 menus 的旧登录缓存，以及移动端按角色控制的路由
     flashDenied('当前账号无权访问该页面，已返回工作台')
     const home = to.path.startsWith('/m') ? '/m/home' : '/pc/dashboard'
     // 兜底：角色连工作台都不可达时不再自我重定向（否则白屏），改去「我的」或明确无权限页
@@ -301,6 +312,7 @@ router.beforeEach((to) => {
   }
   if (to.path === '/login' && token) {
     if (role === 'PARENT') return { path: '/m/child' }
+    if (customRole) return { path: '/pc/dashboard' }
     return { path: window.innerWidth < 860 ? '/m/home' : '/pc/dashboard' }
   }
   return true

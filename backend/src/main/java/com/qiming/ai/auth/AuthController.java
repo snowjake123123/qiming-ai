@@ -29,6 +29,7 @@ public class AuthController {
     private final StudentMapper studentMapper;
     private final JwtUtil jwtUtil;
     private final com.qiming.ai.service.ActionPermissionService actionPermissionService;
+    private final com.qiming.ai.service.PermissionService permissionService;
 
     /** 校验文案写中文，避免前端直接显示英文默认提示 */
     public record LoginRequest(@NotBlank(message = "请填写账号") String username,
@@ -98,6 +99,9 @@ public class AuthController {
         view.put("name", user.getName());
         view.put("username", user.getUsername());
         view.put("role", user.getRole());
+        view.put("roleLabel", permissionService.labelFor(orgId, user.getRole()));
+        // 菜单可见性唯一来源：角色与权限里勾选的菜单（校长/平台管理员全量）
+        view.put("menus", permissionService.menusFor(orgId, user.getRole()));
         view.put("title", user.getTitle());
         view.put("phone", user.getPhone());
         view.put("orgId", orgId);

@@ -84,3 +84,5 @@ qiming:
     play-token-minutes: ${COURSEWARE_PLAY_MINUTES:90}
     # 服务器装了 LibreOffice 时填可执行文件路径即可在线转换 PPT
     soffice: ${SOFFICE_PATH:}
+    # 是否允许老师把授课批注保存为自己的批注层（默认关闭落盘，开启后可按人保存）
+    annotation-save-enabled: ${COURSEWARE_ANNOTATION_SAVE:true}

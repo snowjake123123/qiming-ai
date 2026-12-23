@@ -11,6 +11,7 @@
           </span>
         </div>
         <div class="cw-actions">
+          <button class="cw-btn" :class="{ on: boardMode }" @click="toggleBoard">{{ boardMode ? '收起批注' : '白板批注' }}</button>
           <button class="cw-btn" @click="notesOpen = !notesOpen">{{ notesOpen ? '收起备注' : '讲授备注' }}</button>
           <button class="cw-btn" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏授课' }}</button>
           <button class="cw-btn ghost" @click="close">退出授课</button>
@@ -19,19 +20,72 @@
 
       <div class="cw-stage">
         <button class="cw-nav prev" aria-label="上一页" @click="prev">‹</button>
-        <div class="cw-canvas" @click="onCanvasClick" @dblclick="toggleFullscreen">
-          <img v-if="imgUrl" :key="imgUrl" :src="imgUrl" alt="课件页面"
-               @error="onImgError" @load="imgLoaded = true" />
+        <div ref="canvasBox" class="cw-canvas" @click="onCanvasClick" @dblclick="toggleFullscreen">
+          <div v-if="imgUrl" class="cw-page-frame" :class="{ annotating: boardMode }" :style="frameStyle">
+            <img :key="imgUrl" :src="imgUrl" alt="课件页面" draggable="false"
+                 @error="onImgError" @load="onImgLoad" />
+            <div class="cw-overlays" aria-hidden="true">
+              <div v-for="ov in pageOverlays" :key="ov.id" class="cw-text-overlay" :style="overlayStyle(ov)">
+                {{ ov.text }}
+              </div>
+            </div>
+            <canvas ref="boardCanvas" class="cw-board" :class="{ active: boardMode, lasering: tool === 'laser' }"
+                    @pointerdown="onBoardPointerDown" @pointermove="onBoardPointerMove"
+                    @pointerup="onBoardPointerUp" @pointercancel="onBoardPointerUp" @pointerleave="onBoardPointerUp"
+                    @pointerenter="onBoardPointerEnter"></canvas>
+            <div v-if="laser.visible" class="cw-laser" :style="{ left: laser.x + '%', top: laser.y + '%' }"></div>
+          </div>
           <div v-else class="cw-loading">{{ errorText || '正在加载课件…' }}</div>
+
           <div class="cw-marks">
             <span v-for="i in 12" :key="i" class="cw-mark" :style="markStyle(i)">{{ watermarkText }}</span>
           </div>
+
+          <!-- 本页内嵌音视频（来自 PPTX 受控提取） -->
+          <div v-if="pageMedia.length" class="cw-media-dock" @click.stop>
+            <div v-if="mediaOpen" class="cw-media-panel">
+              <div class="cw-media-head">
+                <b>{{ currentMedia?.label || '本页音视频' }}</b>
+                <span class="cw-spacer"></span>
+                <button v-if="pageMedia.length > 1" class="cw-btn small" @click="switchMedia">下一个</button>
+                <button class="cw-btn small" @click="closeMedia">收起</button>
+              </div>
+              <video v-if="currentMedia?.type === 'video'" :key="mediaUrl" :src="mediaUrl"
+                     controls playsinline preload="metadata"></video>
+              <audio v-else :key="mediaUrl" :src="mediaUrl" controls preload="metadata"></audio>
+            </div>
+            <button v-if="!mediaOpen" class="cw-media-btn" @click="openMedia(0)">
+              ▶ 本页音视频（{{ pageMedia.length }}）
+            </button>
+          </div>
+
           <div v-if="blurred" class="cw-cover" @click.stop="blurred = false">
             <b>课件已暂停显示</b>
             <span>切屏、失焦或打印时会自动遮罩，点击画面继续授课</span>
           </div>
         </div>
         <button class="cw-nav next" aria-label="下一页" @click="next">›</button>
+
+        <!-- 白板批注工具条 -->
+        <div v-if="boardMode" class="cw-board-bar" @pointerdown.stop @click.stop>
+          <button class="cw-tool" :class="{ on: tool === 'pen' }" @click="setTool('pen')">画笔</button>
+          <button class="cw-tool" :class="{ on: tool === 'eraser' }" @click="setTool('eraser')">橡皮</button>
+          <button class="cw-tool" :class="{ on: tool === 'laser' }" @click="setTool('laser')">激光笔</button>
+          <span class="cw-colors">
+            <button v-for="c in BOARD_COLORS" :key="c" class="cw-color" :class="{ on: penColor === c }"
+                    :style="{ background: c }" :title="'画笔颜色 ' + c" @click="pickColor(c)"></button>
+          </span>
+          <select v-model.number="penSize" class="cw-size" title="画笔粗细">
+            <option :value="2">细</option>
+            <option :value="4">中</option>
+            <option :value="7">粗</option>
+          </select>
+          <button class="cw-tool" :disabled="!pageStrokes.length" @click="undoStroke">撤销</button>
+          <button class="cw-tool" :disabled="!pageStrokes.length" @click="clearPageStrokes">清空本页</button>
+          <label v-if="annotationSaveEnabled" class="cw-save-check" title="默认不落盘；勾选后保存为自己的批注层，下次打开可继续查看">
+            <input v-model="saveAnnotations" type="checkbox" @change="onToggleSaveAnnotations" /> 保存批注
+          </label>
+        </div>
       </div>
 
       <footer class="cw-foot">
@@ -74,7 +128,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 
 const props = defineProps({
@@ -85,6 +139,8 @@ const props = defineProps({
   preview: { type: Boolean, default: false }
 })
 const emit = defineEmits(['close', 'load'])
+
+const BOARD_COLORS = ['#FF4D4F', '#FFD666', '#52C41A', '#40A9FF', '#FFFFFF']
 
 const playerEl = ref(null)
 const data = ref(null)
@@ -107,6 +163,30 @@ const startedAt = Date.now()
 let tickTimer = null
 let reportedPage = 0
 
+// 画布适配
+const canvasBox = ref(null)
+const imgNatural = reactive({ w: 0, h: 0 })
+const canvasSize = reactive({ w: 0, h: 0 })
+let canvasObserver = null
+
+// 白板批注
+const boardCanvas = ref(null)
+const boardMode = ref(false)
+const tool = ref('pen')
+const penColor = ref(BOARD_COLORS[0])
+const penSize = ref(4)
+const annotations = reactive({})
+const saveAnnotations = ref(false)
+const annotationSaveEnabled = ref(false)
+const laser = reactive({ visible: false, x: 0, y: 0 })
+let currentStroke = null
+let laserTimer = null
+let annotationSaveTimer = null
+
+// 内嵌音视频
+const mediaOpen = ref(false)
+const mediaIndex = ref(0)
+
 const pad = (value) => String(value).padStart(2, '0')
 const refreshNow = () => {
   const d = new Date()
@@ -125,6 +205,52 @@ const imgUrl = computed(() => {
   const item = data.value?.pages?.[page.value - 1]
   if (!item || !data.value?.playToken) return ''
   return api.coursewarePageUrl(item.url, data.value.playToken)
+})
+const pageOverlays = computed(() => data.value?.overlays?.[String(page.value)] || [])
+const frameStyle = computed(() => {
+  if (!imgNatural.w || !imgNatural.h || !canvasSize.w || !canvasSize.h) return { width: '0px', height: '0px' }
+  const scale = Math.min(canvasSize.w / imgNatural.w, canvasSize.h / imgNatural.h)
+  return {
+    width: `${Math.max(80, Math.round(imgNatural.w * scale))}px`,
+    height: `${Math.max(45, Math.round(imgNatural.h * scale))}px`
+  }
+})
+
+const measureCanvasBox = () => {
+  if (!canvasBox.value) return
+  canvasSize.w = Math.max(100, canvasBox.value.clientWidth)
+  canvasSize.h = Math.max(100, canvasBox.value.clientHeight)
+}
+
+const observeCanvasBox = () => {
+  measureCanvasBox()
+  if (!canvasBox.value) return
+  if (canvasObserver) canvasObserver.disconnect()
+  canvasObserver = new ResizeObserver(measureCanvasBox)
+  canvasObserver.observe(canvasBox.value)
+}
+const pageMedia = computed(() => data.value?.pages?.[page.value - 1]?.media || [])
+const currentMedia = computed(() => pageMedia.value[mediaIndex.value] || null)
+const mediaUrl = computed(() => {
+  const item = currentMedia.value
+  if (!item || !data.value?.playToken) return ''
+  return api.coursewarePageUrl(item.url, data.value.playToken)
+})
+const pageStrokes = computed(() => annotations[String(page.value)] || [])
+
+const overlayStyle = (ov) => ({
+  left: `${ov.x || 0}%`,
+  top: `${ov.y || 0}%`,
+  width: `${ov.w || 40}%`,
+  fontSize: `${ov.fontSize || 2.8}cqw`,
+  color: `#${ov.color || 'FFFFFF'}`,
+  background: ov.bg ? `#${ov.bg}D9` : 'transparent',
+  fontWeight: ov.bold ? 700 : 500,
+  padding: ov.bg ? '0.45em 0.65em' : '0.12em 0.28em',
+  borderRadius: '0.35em',
+  lineHeight: 1.35,
+  whiteSpace: 'pre-wrap',
+  boxSizing: 'border-box'
 })
 
 const markStyle = (index) => {
@@ -149,6 +275,26 @@ const report = async (force) => {
   }
 }
 
+const loadAnnotations = async () => {
+  const versionId = props.versionId || data.value?.versionId
+  if (!versionId || props.preview) return
+  try {
+    const res = await api.coursewareAnnotations(versionId)
+    annotationSaveEnabled.value = !!(data.value?.annotationSaveEnabled && res?.enabled !== false)
+    if (res?.pages && typeof res.pages === 'object') {
+      Object.keys(res.pages).forEach((key) => {
+        if (Array.isArray(res.pages[key])) annotations[key] = res.pages[key]
+      })
+      if (annotationSaveEnabled.value && Object.keys(res.pages).length) {
+        saveAnnotations.value = true
+      }
+    }
+    redrawBoard()
+  } catch (e) {
+    annotationSaveEnabled.value = !!data.value?.annotationSaveEnabled
+  }
+}
+
 const load = async () => {
   data.value = null
   errorText.value = ''
@@ -156,6 +302,13 @@ const load = async () => {
   imgLoaded.value = false
   page.value = 1
   jumpTo.value = 1
+  boardMode.value = false
+  tool.value = 'pen'
+  mediaOpen.value = false
+  mediaIndex.value = 0
+  laser.visible = false
+  Object.keys(annotations).forEach((key) => { delete annotations[key] })
+  saveAnnotations.value = false
   try {
     const payload = await api.playCourseware(props.coursewareId, props.versionId || undefined, props.preview)
     data.value = payload
@@ -163,7 +316,12 @@ const load = async () => {
     summary.value = payload.summary || ''
     noteDraft.value = notes.value['1'] || ''
     reportedPage = 0
+    imgNatural.w = 0
+    imgNatural.h = 0
     emit('load', payload)
+    await nextTick()
+    observeCanvasBox()
+    loadAnnotations()
   } catch (e) {
     errorText.value = e.message
   }
@@ -198,7 +356,6 @@ const onImgError = async () => {
     return
   }
   retried.value = true
-  // 播放凭证过期时自动续一次
   try {
     const payload = await api.playCourseware(props.coursewareId, props.versionId || undefined, props.preview)
     const current = page.value
@@ -211,12 +368,32 @@ const onImgError = async () => {
   }
 }
 
+const onImgLoad = (event) => {
+  imgLoaded.value = true
+  const img = event.target
+  const canvas = boardCanvas.value
+  if (canvas && img?.naturalWidth) {
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+  }
+  if (img?.naturalWidth) {
+    imgNatural.w = img.naturalWidth
+    imgNatural.h = img.naturalHeight
+  }
+  measureCanvasBox()
+  redrawBoard()
+}
+
 const goto = (target) => {
   const value = Number(target || 1)
   if (!total.value) return
   page.value = Math.min(total.value, Math.max(1, value))
   jumpTo.value = page.value
   imgLoaded.value = false
+  currentStroke = null
+  laser.visible = false
+  mediaOpen.value = false
+  mediaIndex.value = 0
   syncNoteDraft()
   report()
   if (notesOpen.value) nextTick()
@@ -225,6 +402,7 @@ const goto = (target) => {
 const prev = () => goto(page.value - 1)
 const next = () => goto(page.value + 1)
 const onCanvasClick = (event) => {
+  if (boardMode.value) return
   if (blurred.value) {
     blurred.value = false
     return
@@ -250,8 +428,211 @@ const toggleFullscreen = async () => {
 
 const close = () => {
   report(true)
+  saveAnnotationsNow()
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
   emit('close')
+}
+
+// ---------------- 白板批注 ----------------
+const toggleBoard = () => {
+  boardMode.value = !boardMode.value
+  if (boardMode.value) {
+    tool.value = 'pen'
+    nextTick(() => {
+      const img = playerEl.value?.querySelector('.cw-page-frame img')
+      const canvas = boardCanvas.value
+      if (canvas && img?.naturalWidth) {
+        if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+          canvas.width = img.naturalWidth
+          canvas.height = img.naturalHeight
+        }
+        redrawBoard()
+      }
+    })
+  } else {
+    currentStroke = null
+    laser.visible = false
+  }
+}
+
+const setTool = (value) => {
+  tool.value = value
+  currentStroke = null
+  if (value !== 'laser') laser.visible = false
+}
+
+const pickColor = (value) => {
+  penColor.value = value
+  tool.value = 'pen'
+}
+
+const drawStroke = (ctx, stroke, width, height) => {
+  const points = stroke.points || []
+  if (!points.length) return
+  ctx.save()
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over'
+  ctx.strokeStyle = stroke.color || '#FF4D4F'
+  ctx.fillStyle = stroke.color || '#FF4D4F'
+  ctx.lineWidth = Math.max(1, (stroke.size || 4) * width / 1000)
+  if (points.length === 1) {
+    ctx.beginPath()
+    ctx.arc(points[0][0] * width, points[0][1] * height, ctx.lineWidth / 2, 0, Math.PI * 2)
+    ctx.fill()
+  } else {
+    ctx.beginPath()
+    points.forEach(([nx, ny], index) => {
+      const x = nx * width
+      const y = ny * height
+      if (index === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    })
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+const redrawBoard = () => {
+  const canvas = boardCanvas.value
+  if (!canvas || !canvas.width) return
+  const ctx = canvas.getContext('2d')
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  const list = annotations[String(page.value)] || []
+  list.forEach((stroke) => drawStroke(ctx, stroke, canvas.width, canvas.height))
+}
+
+const strokesForPage = () => {
+  const key = String(page.value)
+  if (!annotations[key]) annotations[key] = []
+  return annotations[key]
+}
+
+const pointerPos = (event) => {
+  const canvas = boardCanvas.value
+  const rect = canvas.getBoundingClientRect()
+  return [
+    Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width))),
+    Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height)))
+  ]
+}
+
+const updateLaser = (event) => {
+  const [x, y] = pointerPos(event)
+  laser.x = x * 100
+  laser.y = y * 100
+  laser.visible = true
+  if (laserTimer) clearTimeout(laserTimer)
+  laserTimer = setTimeout(() => { laser.visible = false }, 900)
+}
+
+const onBoardPointerEnter = (event) => {
+  if (boardMode.value && tool.value === 'laser') updateLaser(event)
+}
+
+const onBoardPointerDown = (event) => {
+  if (!boardMode.value || blurred.value) return
+  event.preventDefault()
+  const canvas = boardCanvas.value
+  if (!canvas) return
+  try { canvas.setPointerCapture(event.pointerId) } catch (e) { /* 忽略 */ }
+  if (tool.value === 'laser') {
+    updateLaser(event)
+    return
+  }
+  const [x, y] = pointerPos(event)
+  const stroke = {
+    color: penColor.value,
+    size: penSize.value,
+    erase: tool.value === 'eraser',
+    points: [[x, y]]
+  }
+  strokesForPage().push(stroke)
+  currentStroke = stroke
+  redrawBoard()
+}
+
+const onBoardPointerMove = (event) => {
+  if (!boardMode.value) return
+  if (tool.value === 'laser') {
+    updateLaser(event)
+    return
+  }
+  if (!currentStroke) return
+  event.preventDefault()
+  const [x, y] = pointerPos(event)
+  const points = currentStroke.points
+  const last = points[points.length - 1]
+  if (Math.hypot(x - last[0], y - last[1]) < 0.0015) return
+  points.push([x, y])
+  if (points.length > 1500) points.shift()
+  redrawBoard()
+}
+
+const onBoardPointerUp = () => {
+  if (!boardMode.value) return
+  if (tool.value === 'laser') {
+    if (laserTimer) clearTimeout(laserTimer)
+    laserTimer = setTimeout(() => { laser.visible = false }, 500)
+    return
+  }
+  if (!currentStroke) return
+  currentStroke = null
+  if (saveAnnotations.value) scheduleSaveAnnotations()
+}
+
+const undoStroke = () => {
+  const key = String(page.value)
+  const list = annotations[key]
+  if (!list || !list.length) return
+  list.pop()
+  redrawBoard()
+  if (saveAnnotations.value) scheduleSaveAnnotations()
+}
+
+const clearPageStrokes = () => {
+  const key = String(page.value)
+  if (!annotations[key]?.length) return
+  annotations[key] = []
+  redrawBoard()
+  if (saveAnnotations.value) scheduleSaveAnnotations()
+}
+
+const onToggleSaveAnnotations = () => {
+  if (saveAnnotations.value) scheduleSaveAnnotations()
+}
+
+const scheduleSaveAnnotations = () => {
+  if (!annotationSaveEnabled.value || !saveAnnotations.value) return
+  if (annotationSaveTimer) clearTimeout(annotationSaveTimer)
+  annotationSaveTimer = setTimeout(saveAnnotationsNow, 900)
+}
+
+const saveAnnotationsNow = async () => {
+  if (!annotationSaveEnabled.value || !saveAnnotations.value) return
+  const versionId = props.versionId || data.value?.versionId
+  if (!versionId) return
+  try {
+    const pages = JSON.parse(JSON.stringify(annotations))
+    await api.saveCoursewareAnnotations(versionId, pages)
+  } catch (e) {
+    /* 批注保存失败不打断授课 */
+  }
+}
+
+// ---------------- 内嵌音视频 ----------------
+const openMedia = (index) => {
+  mediaIndex.value = index || 0
+  mediaOpen.value = true
+}
+
+const closeMedia = () => {
+  mediaOpen.value = false
+}
+
+const switchMedia = () => {
+  if (!pageMedia.value.length) return
+  mediaIndex.value = (mediaIndex.value + 1) % pageMedia.value.length
 }
 
 const onKey = (event) => {
@@ -264,6 +645,7 @@ const onKey = (event) => {
     prev()
   } else if (event.key === 'Escape') {
     if (notesOpen.value) notesOpen.value = false
+    else if (boardMode.value) boardMode.value = false
     else close()
   } else if ((event.ctrlKey || event.metaKey) && ['p', 's'].includes(event.key.toLowerCase())) {
     event.preventDefault()
@@ -298,13 +680,31 @@ watch(imgUrl, () => {
   }
 })
 
-watch(page, () => { syncNoteDraft() })
+watch(page, () => {
+  syncNoteDraft()
+  laser.visible = false
+  currentStroke = null
+  nextTick(() => redrawBoard())
+})
 
 const teardown = () => {
   if (tickTimer) {
     clearInterval(tickTimer)
     tickTimer = null
   }
+  if (laserTimer) {
+    clearTimeout(laserTimer)
+    laserTimer = null
+  }
+  if (annotationSaveTimer) {
+    clearTimeout(annotationSaveTimer)
+    annotationSaveTimer = null
+  }
+  if (canvasObserver) {
+    canvasObserver.disconnect()
+    canvasObserver = null
+  }
+  saveAnnotationsNow()
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('blur', onBlur)
   window.removeEventListener('beforeprint', onBeforePrint)
@@ -324,39 +724,63 @@ defineExpose({ load })
 
 <style scoped>
 .cw-player { position: fixed; inset: 0; z-index: 300; background: #10161A; display: flex; flex-direction: column; color: #E8EFEC; }
-.cw-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; background: rgba(20, 28, 32, .92); border-bottom: 1px solid rgba(255,255,255,.08); }
+.cw-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; background: rgba(20, 28, 32, .92); border-bottom: 1px solid rgba(255,255,255,.08); flex: none; }
 .cw-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.cw-head b { font-family: var(--kai); font-size: 17px; color: var(--on-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 44vw; }
+.cw-head b { font-family: var(--kai); font-size: 17px; color: var(--on-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .cw-chip { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: rgba(255,255,255,.12); color: #D8E4DF; white-space: nowrap; }
 .cw-chip.ghost { background: transparent; border: 1px solid rgba(255,255,255,.2); }
 .cw-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .cw-btn { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #E8EFEC; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
 .cw-btn:hover { background: rgba(255,255,255,.16); }
+.cw-btn.on { background: #2C6E5A; border-color: #2C6E5A; color: #fff; }
 .cw-btn.ghost { background: transparent; }
 .cw-btn.small { height: 28px; padding: 0 10px; font-size: 12px; }
-.cw-stage { flex: 1; min-height: 0; display: flex; align-items: center; gap: 6px; padding: 10px 6px 6px; }
-.cw-nav { width: 46px; height: 96px; flex: none; border: none; border-radius: var(--r-sm); background: rgba(255,255,255,.08); color: #E8EFEC; font-size: 34px; line-height: 1; cursor: pointer; }
+.cw-stage { flex: 1; min-height: 0; display: flex; align-items: center; gap: 6px; padding: 10px 6px 6px; position: relative; }
+.cw-nav { width: 46px; height: 96px; flex: none; border: none; border-radius: var(--r-sm); background: rgba(255,255,255,.08); color: #E8EFEC; font-size: 34px; line-height: 1; cursor: pointer; z-index: 2; }
 .cw-nav:hover { background: rgba(255,255,255,.18); }
-.cw-canvas { flex: 1; height: 100%; position: relative; display: grid; place-items: center; overflow: hidden; background: #0B1114; border-radius: var(--r-sm); }
-.cw-canvas img { max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+.cw-canvas { flex: 1; height: 100%; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #0B1114; border-radius: var(--r-sm); min-width: 0; }
+.cw-page-frame { position: relative; flex: none; container-type: inline-size; line-height: 0; }
+.cw-page-frame img { width: 100%; height: 100%; object-fit: fill; user-select: none; -webkit-user-drag: none; pointer-events: none; display: block; }
+.cw-overlays { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.cw-text-overlay { position: absolute; }
+.cw-board { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; touch-action: none; }
+.cw-board.active { pointer-events: auto; cursor: crosshair; }
+.cw-board.active.lasering { cursor: none; }
+.cw-laser { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: radial-gradient(circle, #fff 0%, #ff3b30 45%, rgba(255,59,48,.25) 75%, transparent 100%); box-shadow: 0 0 18px 8px rgba(255, 59, 48, .55); pointer-events: none; z-index: 12; }
 .cw-loading { color: var(--sidebar-muted); font-size: 13px; }
-.cw-marks { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.cw-marks { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 14; }
 .cw-mark { position: absolute; font-size: 12px; color: rgba(226, 240, 234, .34); white-space: nowrap; letter-spacing: .6px; text-shadow: 0 0 3px rgba(0,0,0,.35); }
-.cw-cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(12, 18, 22, .94); color: #E8EFEC; cursor: pointer; text-align: center; padding: 20px; }
+.cw-cover { position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(12, 18, 22, .94); color: #E8EFEC; cursor: pointer; text-align: center; padding: 20px; }
 .cw-cover b { font-size: 18px; }
 .cw-cover span { font-size: 12.5px; color: var(--sidebar-muted); }
-.cw-foot { padding: 0 14px 12px; }
+.cw-board-bar { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center; padding: 6px 10px; border-radius: 12px; background: rgba(16, 23, 27, .94); border: 1px solid rgba(255,255,255,.14); box-shadow: 0 8px 24px rgba(0,0,0,.35); max-width: calc(100% - 120px); }
+.cw-tool { height: 27px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #DCE9F8; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
+.cw-tool.on { background: #2C6E5A; border-color: #2C6E5A; color: #fff; }
+.cw-tool:disabled { opacity: .4; cursor: not-allowed; }
+.cw-colors { display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; }
+.cw-color { width: 17px; height: 17px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); cursor: pointer; padding: 0; }
+.cw-color.on { border-color: #5EEAD4; box-shadow: 0 0 0 2px rgba(94,234,212,.25); }
+.cw-size { height: 27px; border-radius: 7px; border: 1px solid rgba(255,255,255,.16); background: #1B272C; color: #DCE9F8; font-size: 11.5px; padding: 0 4px; }
+.cw-save-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #B6C7DC; white-space: nowrap; cursor: pointer; }
+.cw-media-dock { position: absolute; right: 12px; bottom: 12px; z-index: 26; }
+.cw-media-btn { height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid rgba(94,234,212,.45); background: rgba(16, 23, 27, .9); color: #9FF3DF; font-size: 12px; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.cw-media-panel { width: min(420px, 70vw); background: rgba(16, 23, 27, .96); border: 1px solid rgba(255,255,255,.14); border-radius: 12px; padding: 8px; box-shadow: 0 12px 34px rgba(0,0,0,.45); }
+.cw-media-head { display: flex; align-items: center; gap: 6px; padding: 0 2px 6px; font-size: 11.5px; color: #DCE9F8; }
+.cw-media-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+.cw-media-panel video { width: 100%; max-height: 42vh; border-radius: 8px; background: #000; display: block; }
+.cw-media-panel audio { width: 100%; display: block; }
+.cw-foot { padding: 0 14px 12px; flex: none; }
 .cw-progress { height: 3px; border-radius: 999px; background: rgba(255,255,255,.12); overflow: hidden; }
-.cw-progress i { display: block; height: 100%; background: var(--jade, var(--jade)); transition: width .2s; }
+.cw-progress i { display: block; height: 100%; background: var(--jade, #4DB08A); transition: width .2s; }
 .cw-tools { display: flex; align-items: center; gap: 9px; margin-top: 9px; flex-wrap: wrap; }
 .cw-pager { display: flex; align-items: center; gap: 5px; }
 .cw-pager input { width: 62px; height: 28px; border-radius: var(--r-sm); border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #E8EFEC; text-align: center; font-size: 12px; }
 .cw-spacer { flex: 1; }
 .cw-tip { font-size: 11px; color: #7E968B; }
-.cw-notes { position: absolute; right: 0; top: 56px; bottom: 0; width: min(360px, 88vw); background: #16211F; border-left: 1px solid rgba(255,255,255,.08); padding: 14px; overflow-y: auto; }
+.cw-notes { position: absolute; right: 0; top: 56px; bottom: 0; width: min(360px, 88vw); background: #16211F; border-left: 1px solid rgba(255,255,255,.08); padding: 14px; overflow-y: auto; z-index: 35; }
 .cw-notes-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .cw-notes-head b { font-size: 13.5px; color: var(--on-dark); }
-.cw-notes textarea { width: 100%; border-radius: var(--r-sm); border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #E8EFEC; padding: 10px; font-size: 13px; line-height: 1.6; resize: vertical; }
+.cw-notes textarea { width: 100%; border-radius: var(--r-sm); border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); color: #E8EFEC; padding: 10px; font-size: 13px; line-height: 1.6; resize: vertical; box-sizing: border-box; }
 .cw-notes-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .cw-notes-tip { margin-top: 8px; font-size: 11px; color: #7E968B; }
 .cw-note-text { font-size: 13px; line-height: 1.7; color: #D8E4DF; white-space: pre-wrap; margin: 4px 0 12px; }
@@ -367,10 +791,11 @@ defineExpose({ load })
 .cw-note-item span { font-size: 12px; line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 @media (max-width: 760px) {
   .cw-bar { padding: 10px 10px; }
-  .cw-head b { max-width: 40vw; font-size: 14px; }
+  .cw-head b { max-width: 34vw; font-size: 14px; }
   .cw-actions .cw-btn { padding: 0 8px; font-size: 11.5px; }
   .cw-nav { width: 30px; height: 74px; font-size: 26px; }
   .cw-tip { display: none; }
   .cw-notes { top: 48px; }
+  .cw-board-bar { left: 8px; right: 8px; transform: none; top: 6px; max-width: none; }
 }
 </style>

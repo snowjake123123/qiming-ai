@@ -527,6 +527,7 @@ CREATE TABLE IF NOT EXISTS wecom_config (
   token VARCHAR(64),
   encoding_aes_key VARCHAR(64),
   agent_id VARCHAR(32),
+  callback_url VARCHAR(300),
   sync_cursor VARCHAR(160),
   last_sync_at DATETIME,
   enabled TINYINT NOT NULL DEFAULT 1,

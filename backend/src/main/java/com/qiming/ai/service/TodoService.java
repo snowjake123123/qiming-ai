@@ -70,6 +70,7 @@ public class TodoService {
             java.util.Map.entry("ORDER_AMOUNT_PENDING", CATEGORY_FINANCE),
             java.util.Map.entry("MSG_SEND_ALERT", CATEGORY_FINANCE),
             java.util.Map.entry("AI_CREDIT_ALERT", CATEGORY_FINANCE),
+            java.util.Map.entry("AI_QUOTA_ALERT", CATEGORY_FINANCE),
             // 教务
             java.util.Map.entry("LESSON_ROLLCALL_MISSED", CATEGORY_TEACHING),
             java.util.Map.entry("LESSON_FINISH_PENDING", CATEGORY_TEACHING),

@@ -2,8 +2,8 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <div class="page-title">员工与岗位</div>
-        <div class="page-sub">企业原有人员统一在总部，各校区自己维护本校区的人员；人员必须归属到具体校区</div>
+        <div class="page-title">角色与员工</div>
+        <div class="page-sub">按校区维护员工账号并分配角色；角色决定账号可见菜单与数据范围，人员必须归属到具体校区</div>
       </div>
       <div class="page-actions">
         <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
@@ -44,9 +44,9 @@
           </select>
         </div>
         <div class="field" style="width: 170px">
-          <label>岗位</label>
+          <label>角色</label>
           <select v-model="filter.role" class="select">
-            <option value="ALL">全部岗位</option>
+            <option value="ALL">全部角色</option>
             <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.name }}</option>
           </select>
         </div>
@@ -66,7 +66,7 @@
           <tr>
             <th>姓名</th>
             <th>登录账号</th>
-            <th>岗位</th>
+            <th>角色</th>
             <th>职位</th>
             <th>所属校区</th>
             <th>手机号</th>
@@ -114,7 +114,7 @@
             <td colspan="9">
               <div class="empty">
                 <b>还没有员工</b>
-                点右上角「新增员工」，给校长、招生顾问、老师和财务开通账号并选择所属校区
+                点右上角「新增员工」，给员工开通账号并选择角色与所属校区
               </div>
             </td>
           </tr>
@@ -125,8 +125,10 @@
 
     <div class="split" style="margin-top: 16px">
       <div class="card">
-        <div class="card-title">岗位说明</div>
-        <div class="card-hint">岗位决定账号能看到的数据范围，改岗位后下次登录生效</div>
+        <div class="card-title">角色说明</div>
+        <div class="card-hint">
+          角色决定账号可见菜单与数据范围，改角色后下次登录生效；新增自定义角色请到「系统设置 · 角色与权限」创建，再回这里给员工选择
+        </div>
         <div class="role-list">
           <div v-for="r in roles" :key="r.code" class="role-item">
             <b>{{ r.name }}</b>
@@ -194,7 +196,7 @@
         </div>
         <div class="field-row">
           <div class="field">
-            <label>岗位</label>
+            <label>角色</label>
             <select v-model="form.role" class="select">
               <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.name }}</option>
             </select>
@@ -213,6 +215,30 @@
         </div>
         <div class="field-row">
           <div class="field">
+            <label>企业微信成员账号（可选）</label>
+            <input v-model.trim="form.wecomUserId" class="input" placeholder="企业微信成员账号 userid，如 zhangsan" />
+            <div class="field-hint">用于给家长发送企业微信名片（business_card），需员工在「客户联系」使用范围内。</div>
+          </div>
+          <div class="field">
+            <label>企业微信名片二维码（可选）</label>
+            <input v-model.trim="form.wecomQrUrl" class="input" placeholder="上传二维码图片或填写图片地址" />
+            <div class="row" style="margin-top: 6px; gap: 6px; align-items: center">
+              <button type="button" class="btn btn-sm" :disabled="qrUploading" @click="qrInput?.click()">
+                {{ qrUploading ? '上传中…' : '上传二维码图片' }}
+              </button>
+              <input ref="qrInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="uploadQr" />
+              <button v-if="form.wecomQrUrl" type="button" class="btn btn-sm btn-ghost"
+                      @click="form.wecomQrUrl = ''">清除</button>
+            </div>
+            <div v-if="form.wecomQrUrl" style="margin-top: 6px">
+              <img :src="api.fileUrl(form.wecomQrUrl)" alt="名片二维码预览"
+                   style="width: 96px; height: 96px; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: #fff" />
+            </div>
+            <div class="field-hint">名片 48 小时内已发过或发送失败时，会兜底发送该二维码图片。</div>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
             <label>{{ form.id ? '重置密码（留空不改）' : '初始密码' }}</label>
             <input v-model="form.password" class="input" placeholder="默认 123456" />
           </div>
@@ -225,7 +251,7 @@
           </div>
         </div>
         <div class="info-line">
-          员工归属校区后，招生顾问与老师只能看到本校区的学员、班级、线索与营销数据；校长可切换校区查看。
+          员工归属校区后，招生顾问、老师与自定义角色只能看到本校区范围内的数据；校长可切换校区查看。
         </div>
         <div v-if="statusLocked" class="info-line">
           该员工已完成离职交接，账号已停用且不能重新启用；如需恢复使用请新建账号。
@@ -321,8 +347,11 @@ const statusLocked = ref(false)
 const filter = reactive({ campusId: '', role: 'ALL', keyword: '' })
 const form = reactive({
   id: null, name: '', username: '', role: 'SALES', title: '', phone: '',
+  wecomUserId: '', wecomQrUrl: '',
   campusId: null, password: '', status: 'ACTIVE'
 })
+const qrInput = ref(null)
+const qrUploading = ref(false)
 const handovers = ref([])
 const allStaff = ref([])
 const handoverOpen = ref(false)
@@ -379,6 +408,7 @@ const openCreate = () => {
     : (summary.value.campusCounts?.[0]?.campusId || null)
   Object.assign(form, {
     id: null, name: '', username: '', role: 'SALES', title: '', phone: '',
+    wecomUserId: '', wecomQrUrl: '',
     campusId: fallback, password: '', status: 'ACTIVE'
   })
   statusLocked.value = false
@@ -393,6 +423,8 @@ const openEdit = (item) => {
     role: item.role || 'SALES',
     title: item.title || '',
     phone: item.phone || '',
+    wecomUserId: item.wecomUserId || '',
+    wecomQrUrl: item.wecomQrUrl || '',
     campusId: item.campusId ?? null,
     password: '',
     status: item.status || 'ACTIVE'
@@ -401,12 +433,34 @@ const openEdit = (item) => {
   formOpen.value = true
 }
 
+const uploadQr = async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) return
+  if (file.size > 5 * 1024 * 1024) {
+    notify('二维码图片不能超过 5MB')
+    event.target.value = ''
+    return
+  }
+  qrUploading.value = true
+  try {
+    const res = await api.uploadFile(file)
+    form.wecomQrUrl = res?.url || ''
+    notify('二维码已上传')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    qrUploading.value = false
+    event.target.value = ''
+  }
+}
+
 const submit = async () => {
   saving.value = true
   try {
     if (form.id) {
       await api.updateStaff(form.id, {
         name: form.name, role: form.role, title: form.title, phone: form.phone,
+        wecomUserId: form.wecomUserId, wecomQrUrl: form.wecomQrUrl,
         campusId: form.campusId, password: form.password || null,
         status: statusLocked.value ? undefined : form.status
       })
@@ -414,7 +468,8 @@ const submit = async () => {
     } else {
       await api.createStaff({
         name: form.name, username: form.username, role: form.role, title: form.title,
-        phone: form.phone, campusId: form.campusId, password: form.password
+        phone: form.phone, wecomUserId: form.wecomUserId, wecomQrUrl: form.wecomQrUrl,
+        campusId: form.campusId, password: form.password
       })
       notify('员工已创建')
     }

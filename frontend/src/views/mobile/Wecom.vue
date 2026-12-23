@@ -59,6 +59,12 @@
               <em v-if="c.replyStatus === 'PENDING'" class="tag conv-tag tag-amber">待回复</em>
               <em v-else-if="c.replyStatus === 'AI_REPLIED'" class="tag conv-tag tag-plain">AI 已回</em>
               <em v-else-if="c.replyStatus === 'REPLIED'" class="tag conv-tag tag-jade">已回复</em>
+              <em v-if="c.platformHandoff && c.handoffStatus === 'QUEUED'" class="tag conv-tag tag-amber">待认领</em>
+              <em v-else-if="c.handoffStatus === 'HUMAN'" class="tag conv-tag tag-jade">
+                人工接待{{ c.assignedAgentName ? ' · ' + c.assignedAgentName : '' }}
+              </em>
+              <em v-else-if="c.platformHandoff && c.handoffStatus === 'CLOSED'" class="tag conv-tag tag-plain">人工已结束</em>
+              <em class="tag conv-tag tag-plain">{{ kfLabel(c) }}</em>
               <em class="tag conv-tag" :class="c.leadId ? 'tag-jade' : 'tag-plain'">
                 {{ c.leadId ? '线索 · ' + c.leadName : '未关联线索' }}
               </em>
@@ -97,6 +103,24 @@
                 @click="active.leadId ? goLead(active.leadId) : openPicker(active)">
           {{ active.leadId ? '线索：' + active.leadName + ' →' : '未关联线索 · 点击关联' }}
         </button>
+        <span class="spacer"></span>
+        <button class="link-btn" @click="openCard">发名片</button>
+        <button v-if="active.platformHandoff && activeHandoff === 'AI'" class="link-btn"
+                :disabled="handoffBusy" @click="claimHandoff">转人工</button>
+      </div>
+
+      <!-- 独立版平台内转人工状态条：AI 暂停，坐席认领 / 结束 / 交回 AI -->
+      <div v-if="active.platformHandoff && activeHandoff !== 'AI'" class="m-handoff-bar"
+           :class="'hs-' + activeHandoff.toLowerCase()">
+        <span class="handoff-text">
+          <b>{{ handoffLabel(activeHandoff) }}</b>
+          <template v-if="active.assignedAgentName"> · {{ active.assignedAgentName }}</template>
+          · AI 已暂停
+        </span>
+        <span class="spacer"></span>
+        <button v-if="canClaimActive" class="btn btn-sm btn-primary" :disabled="handoffBusy" @click="claimHandoff">认领</button>
+        <button v-if="activeHandoff === 'HUMAN'" class="btn btn-sm" :disabled="handoffBusy" @click="closeHandoff">结束</button>
+        <button class="btn btn-sm" :disabled="handoffBusy" @click="resumeHandoff">交回 AI</button>
       </div>
 
       <div v-if="analysis" class="analysis">
@@ -147,8 +171,16 @@
                 <Icon name="file" :size="15" />
                 <span>{{ m.fileName || '文件' }}</span>
               </a>
+              <div v-else-if="m.msgType === 'business_card'" class="msg-card">
+                <b><Icon name="work" :size="14" /> 企业微信名片</b>
+                <span>{{ (m.content || '').replace(/^企业微信名片\s*·\s*/, '') }}</span>
+                <em>点击名片可添加员工企业微信</em>
+              </div>
               <p v-else class="msg-text" v-html="chatHtml(m.content)"></p>
               <span class="msg-time">
+                <em v-if="m.sendStatus === 'FAILED'" class="auto-mark fail-mark">发送失败</em>
+                <em v-else-if="m.sendStatus === 'RECALLED'" class="auto-mark">已撤回</em>
+                <em v-if="m.senderName" class="auto-mark">{{ m.senderName }}</em>
                 <em v-if="m.autoReply" class="auto-mark">AI 自动</em>
                 {{ shortTime(m.sendTime) }}
               </span>
@@ -158,6 +190,21 @@
             <b>还没有消息</b>对方发来消息后可在下方直接回复
           </div>
         </template>
+      </div>
+
+      <div v-if="active && suggestEnabled" class="ai-suggest">
+        <div class="ai-suggest-head">
+          <span class="ai-label"><Icon name="spark" :size="12" /> AI 建议回复</span>
+          <span class="small muted suggest-tip">仅本平台聊天界面可见，企微/个人微信无此入口</span>
+          <span class="spacer"></span>
+          <button class="link-btn" :disabled="suggestLoading" @click="loadSuggestions(true)">
+            {{ suggestLoading ? '生成中…' : (suggestions.length ? '换一换' : '生成建议') }}
+          </button>
+        </div>
+        <div v-if="suggestError" class="small muted suggest-err">{{ suggestError }}</div>
+        <div v-else-if="suggestions.length" class="ai-suggest-list">
+          <button v-for="(s, i) in suggestions" :key="i" class="suggest-chip" @click="useSuggestion(s)">{{ s }}</button>
+        </div>
       </div>
 
       <div class="composer">
@@ -182,6 +229,42 @@
         </div>
       </div>
     </template>
+
+    <Teleport to="body">
+      <div v-if="cardOpen" class="picker-mask" @click.self="cardOpen = false">
+        <div class="picker-card">
+          <div class="row">
+            <b style="color: var(--pine-deep)">发送企业微信名片</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ghost" @click="cardOpen = false"><Icon name="close" :size="14" /></button>
+          </div>
+          <div v-if="cardLoading" class="small muted" style="margin-top: 10px">加载发送条件中…</div>
+          <template v-else-if="cardOptions">
+            <div class="info-line" style="margin-top: 10px">
+              本轮可发额度：剩余 {{ cardOptions.remainingQuota }} / {{ cardOptions.quotaLimit }} 条
+              <template v-if="!cardOptions.withinWindow"> · 家长 48 小时内未主动发消息</template>
+              <template v-else-if="!cardOptions.cardAvailable"> · 48 小时内已发过名片</template>
+            </div>
+            <div class="field" style="margin-top: 10px">
+              <label>选择员工</label>
+              <select v-model="cardStaffId" class="select" @change="onCardStaffChange">
+                <option v-for="s in cardOptions.staffOptions" :key="s.id" :value="s.id">
+                  {{ s.name }}（{{ s.roleLabel }}）{{ s.wecomUserIdConfigured ? ' · 企微名片' : '' }}{{ s.qrConfigured ? ' · 二维码' : '' }}
+                </option>
+              </select>
+            </div>
+            <div v-if="cardOptions.guideText" class="small muted card-guide">{{ cardOptions.guideText }}</div>
+            <div v-if="cardOptions.blockReason" class="small card-block">{{ cardOptions.blockReason }}</div>
+            <div class="row" style="margin-top: 10px; gap: 8px; flex-wrap: wrap">
+              <button class="btn btn-primary" :disabled="cardSending || !cardOptions.canSendAuto" @click="sendCard('AUTO')">
+                {{ cardSending ? '发送中…' : (cardOptions.recommendedMode === 'QR' ? '发送二维码' : '发送名片') }}
+              </button>
+              <button class="btn" :disabled="cardSending || !cardOptions.canSendQr" @click="sendCard('QR')">发二维码</button>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
 
     <Teleport to="body">
       <div v-if="previewUrl" class="image-mask" @click="previewUrl = ''">
@@ -219,6 +302,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+// AI 建议回复：仅本平台聊天界面底部展示，点击只填入输入框，不自动发送
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { chatHtml, QUICK_EMOJIS } from '../../utils/chat'
@@ -231,6 +315,11 @@ const messages = ref([])
 const active = ref(null)
 const keyword = ref('')
 const draft = ref('')
+const suggestions = ref([])
+const suggestLoading = ref(false)
+const suggestError = ref('')
+const suggestEnabled = ref(true)
+let suggestKey = ''
 const analysis = ref(null)
 const analyzing = ref(false)
 const listLoading = ref(false)
@@ -313,6 +402,134 @@ const bindLead = async (lead) => {
 const totalUnread = computed(() =>
   conversations.value.reduce((sum, c) => sum + Number(c.unread || 0), 0))
 
+// 独立版平台内转人工状态
+const handoffBusy = ref(false)
+const cardOpen = ref(false)
+const cardOptions = ref(null)
+const cardLoading = ref(false)
+const cardSending = ref(false)
+const cardStaffId = ref('')
+const activeHandoff = computed(() => active.value?.handoffStatus || 'AI')
+const canClaimActive = computed(() => {
+  if (!active.value || !active.value.platformHandoff) return false
+  if (activeHandoff.value === 'HUMAN') return !active.value.assignedAgentId
+  return true
+})
+
+const handoffLabel = (status) => {
+  if (status === 'QUEUED') return '待人工认领'
+  if (status === 'HUMAN') return '人工接待中'
+  if (status === 'CLOSED') return '人工已结束'
+  return 'AI 自动接待'
+}
+
+const applyHandoff = (result) => {
+  if (!active.value || !result) return
+  const patch = {}
+  ;['handoffStatus', 'handoffServicerUserId', 'assignedAgentId', 'assignedAgentName', 'handoffAt',
+    'claimedAt', 'handoffNote', 'replyStatus'].forEach((key) => {
+    if (result[key] !== undefined) patch[key] = result[key]
+  })
+  Object.assign(active.value, patch)
+  const matched = conversations.value.find((c) => c.externalUserId === active.value.externalUserId
+    && (c.openKfId || '') === (active.value.openKfId || ''))
+  if (matched) Object.assign(matched, patch)
+}
+
+const handoffPayload = () => ({ openKfId: active.value?.openKfId || '' })
+
+const claimHandoff = async () => {
+  if (!active.value || handoffBusy.value) return
+  handoffBusy.value = true
+  try {
+    applyHandoff(await api.wecomHandoffClaim(active.value.externalUserId, handoffPayload()))
+    notify('已接管会话，AI 自动回复已暂停')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    handoffBusy.value = false
+  }
+}
+
+const closeHandoff = async () => {
+  if (!active.value || handoffBusy.value) return
+  handoffBusy.value = true
+  try {
+    applyHandoff(await api.wecomHandoffClose(active.value.externalUserId, handoffPayload()))
+    notify('已结束人工接待')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    handoffBusy.value = false
+  }
+}
+
+const loadCardOptions = async (staffId) => {
+  if (!active.value) return
+  const params = { openKfId: active.value.openKfId || '' }
+  if (staffId) params.staffId = staffId
+  const data = await api.wecomCardOptions(active.value.externalUserId, params)
+  cardOptions.value = data
+  cardStaffId.value = data?.staff?.id || staffId || ''
+}
+
+const openCard = async () => {
+  if (!active.value) return
+  cardOpen.value = true
+  cardOptions.value = null
+  cardStaffId.value = ''
+  cardLoading.value = true
+  try {
+    await loadCardOptions()
+  } catch (e) {
+    notify(e.message)
+    cardOpen.value = false
+  } finally {
+    cardLoading.value = false
+  }
+}
+
+const onCardStaffChange = async () => {
+  try {
+    await loadCardOptions(cardStaffId.value)
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const sendCard = async (mode) => {
+  if (!active.value || cardSending.value) return
+  cardSending.value = true
+  try {
+    const result = await api.sendWecomBusinessCard(active.value.externalUserId, {
+      openKfId: active.value.openKfId || '',
+      staffId: cardStaffId.value || null,
+      mode
+    })
+    notify(result?.message || (result?.mode === 'QR' ? '已发送员工二维码' : '已发送企业微信名片'))
+    cardOpen.value = false
+    await loadMessages(active.value, true, true)
+    await loadConversations(true)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    cardSending.value = false
+  }
+}
+
+const resumeHandoff = async () => {
+  if (!active.value || handoffBusy.value) return
+  handoffBusy.value = true
+  try {
+    applyHandoff(await api.wecomHandoffResume(active.value.externalUserId, handoffPayload()))
+    notify('已交回 AI 自动接待')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    handoffBusy.value = false
+  }
+}
+
 const filtered = computed(() => {
   const kw = keyword.value.trim()
   const list = kw ? conversations.value.filter((c) => (c.nickname || '').includes(kw)) : conversations.value
@@ -354,6 +571,17 @@ const loadConversations = async (silent = false) => {
   }
   try {
     conversations.value = await api.wecomConversations()
+    // 同步当前会话的转人工状态 / 已回复状态，另一坐席认领或 AI 转人工后能及时反映
+    if (active.value) {
+      const matched = conversations.value.find((c) => c.externalUserId === active.value.externalUserId
+        && (c.openKfId || '') === (active.value.openKfId || ''))
+      if (matched) {
+        ;['platformHandoff', 'handoffStatus', 'handoffServicerUserId', 'assignedAgentId', 'assignedAgentName',
+          'handoffAt', 'claimedAt', 'handoffNote', 'replyStatus', 'mode'].forEach((key) => {
+          if (matched[key] !== undefined) active.value[key] = matched[key]
+        })
+      }
+    }
   } catch (e) {
     if (!silent) listError.value = e.message || '网络异常，请稍后重试'
   } finally {
@@ -367,6 +595,9 @@ const openConversation = async (conversation) => {
   active.value = conversation
   messages.value = []
   analysis.value = null
+  suggestions.value = []
+  suggestError.value = ''
+  suggestKey = ''
   emojiOpen.value = false
   messagesError.value = ''
   // 进入会话层压入一条历史：安卓返回先回列表，而不是直接离开站点
@@ -375,14 +606,58 @@ const openConversation = async (conversation) => {
   }
   await loadMessages(conversation, true, true)
   await maybeMarkRead()
+  loadSuggestions()
 }
 
-// 同一客户多条客服会话已在后端合并成一条，这里按 externalUserId 更新未读
-const applyUnread = (externalUserId, unread, total) => {
-  conversations.value.forEach((c) => {
-    if (c.externalUserId === externalUserId) c.unread = unread
+const suggestionKey = () => {
+  if (!active.value) return ''
+  const last = messages.value[messages.value.length - 1]
+  return `${active.value.externalUserId}|${active.value.openKfId || ''}|${last?.id || 0}`
+}
+
+const loadSuggestions = async (force = false) => {
+  if (!active.value || !suggestEnabled.value) return
+  const key = suggestionKey()
+  if (!force && key === suggestKey && suggestions.value.length) return
+  suggestLoading.value = true
+  suggestError.value = ''
+  try {
+    const res = await api.wecomAiSuggestions(active.value.externalUserId, { openKfId: active.value.openKfId })
+    if (res?.enabled === false) {
+      suggestEnabled.value = false
+      suggestions.value = []
+      return
+    }
+    suggestions.value = res?.suggestions || []
+    suggestKey = key
+  } catch (e) {
+    suggestions.value = []
+    suggestError.value = e.message || 'AI 建议生成失败'
+  } finally {
+    suggestLoading.value = false
+  }
+}
+
+const useSuggestion = (text) => {
+  draft.value = text
+  nextTick(() => {
+    const el = composerInput.value
+    if (el) {
+      el.focus()
+      el.setSelectionRange?.(el.value.length, el.value.length)
+    }
   })
-  if (active.value && active.value.externalUserId === externalUserId) active.value.unread = unread
+}
+
+// 同一客户可能对应多个客服会话：传了 openKfId 就只更新对应客服会话
+const applyUnread = (externalUserId, unread, total, openKfId) => {
+  conversations.value.forEach((c) => {
+    if (c.externalUserId === externalUserId && (!openKfId || c.openKfId === openKfId)) c.unread = unread
+  })
+  if (active.value && active.value.externalUserId === externalUserId
+      && (!openKfId || active.value.openKfId === openKfId)) {
+    active.value.unread = unread
+  }
   window.dispatchEvent(new Event('qm-badges-refresh'))
   if (typeof total === 'number') {
     window.dispatchEvent(new CustomEvent('qm-wecom-unread', { detail: total }))
@@ -404,16 +679,18 @@ const maybeMarkRead = async () => {
   if (!active.value) return
   if (!canAutoRead() || !isAtBottom()) return
   const externalUserId = active.value.externalUserId
+  const openKfId = active.value.openKfId || ''
   const newest = latestMessageId()
   if (!newest) return
   if ((readMarks.get(externalUserId) || 0) >= newest) return
   try {
-    const result = await api.readWecom(externalUserId, newest)
+    const result = await api.readWecom(externalUserId, newest, openKfId)
     readMarks.set(externalUserId, newest)
-    applyUnread(externalUserId, result?.unread ?? 0, result?.total)
+    applyUnread(externalUserId, result?.unread ?? 0, result?.total, openKfId)
     readChannel?.postMessage({
       type: 'read',
       externalUserId,
+      openKfId,
       unread: result?.unread ?? 0,
       total: result?.total
     })
@@ -448,6 +725,10 @@ const loadMessages = async (conversation, scroll = false, showLoading = false) =
   const stick = scroll || isAtBottom()
   try {
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
+    if (suggestKey && suggestionKey() !== suggestKey) {
+      suggestions.value = []
+      suggestKey = ''
+    }
     if (stick) await scrollBottom()
   } catch (e) {
     messagesError.value = e.message || '网络异常，请稍后重试'
@@ -459,6 +740,9 @@ const loadMessages = async (conversation, scroll = false, showLoading = false) =
 const closeConversation = () => {
   active.value = null
   messages.value = []
+  suggestions.value = []
+  suggestError.value = ''
+  suggestKey = ''
   analysis.value = null
   emojiOpen.value = false
   messagesError.value = ''
@@ -508,15 +792,31 @@ const analyze = async () => {
 
 const send = async () => {
   if (!active.value || !draft.value.trim()) return
+  const content = draft.value.trim()
   sending.value = true
   try {
+    // 发送前风险词预检：命中拦截词直接不发
+    try {
+      const check = await api.qualityPrecheck(content)
+      if (check?.blocked) {
+        notify(check.message || '消息包含风险词，请调整表述后再发送')
+        return
+      }
+      if (check?.warnWords?.length) {
+        notify(check.message)
+      }
+    } catch (e) {
+      // 预检异常不阻断发送，后端发送时还会再校验一次
+    }
     const message = await api.sendWecom({
       externalUserId: active.value.externalUserId,
       openKfId: active.value.openKfId,
-      content: draft.value.trim()
+      content
     })
     messages.value.push(message)
     draft.value = ''
+    suggestions.value = []
+    suggestKey = ''
     resetComposer()
     await scrollBottom()
     await maybeMarkRead()
@@ -587,11 +887,11 @@ onMounted(async () => {
   window.addEventListener('popstate', onPopState)
   timer = setInterval(async () => {
     try {
+      // 会话中也刷新一次列表，保证转人工状态（待认领 / 人工接待 / 已结束）及时更新
+      await loadConversations(true)
       if (active.value) {
         await loadMessages(active.value)
         await maybeMarkRead()
-      } else {
-        await loadConversations(true)
       }
     } catch (e) { /* 静默 */ }
   }, 20000)
@@ -601,7 +901,7 @@ onMounted(async () => {
     readChannel.onmessage = (event) => {
       const data = event.data || {}
       if (data.type === 'read') {
-        applyUnread(data.externalUserId, data.unread, data.total)
+        applyUnread(data.externalUserId, data.unread, data.total, data.openKfId)
       } else if (data.type === 'read-all') {
         conversations.value.forEach((c) => { c.unread = 0 })
         if (active.value) active.value.unread = 0
@@ -687,12 +987,25 @@ onBeforeUnmount(() => {
 /* 视觉高度 32，命中区补到 44，避免小 chip 难点 */
 .lead-chip::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
 .lead-chip.bound { border-color: var(--pine-soft); color: var(--pine); background: var(--pine-soft); }
+.m-handoff-bar { flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 10px; border-radius: 10px; background: #FFF7E8; border: 1px solid #F3D9A4; color: #7A4B00; margin-bottom: 8px; }
+.m-handoff-bar.hs-human { background: #EEF7F1; border-color: #BFE3CC; color: #1E5E3A; }
+.m-handoff-bar.hs-closed { background: #F4F4F2; border-color: var(--line); color: var(--ink-2); }
+.m-handoff-bar .handoff-text { font-size: 11.5px; line-height: 1.4; }
+.m-handoff-bar .btn-sm { height: 30px; min-height: 30px; padding: 0 10px; font-size: 11.5px; }
 
 .analysis { flex: none; max-height: 30%; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
 .analysis-head { display: flex; align-items: center; gap: 6px; }
 .analysis-text { margin: 5px 0 0; line-height: 1.6; }
 .reply-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .reply-chip { text-align: left; border: 1px dashed var(--line-2); background: var(--card); border-radius: 8px; padding: 6px 9px; font-size: 11.5px; color: var(--ink-2); }
+.ai-suggest { flex: none; padding: 6px 2px 0; border-top: 1px dashed var(--line-2); background: var(--paper); }
+.ai-suggest-head { display: flex; align-items: center; gap: 6px; }
+.ai-suggest-head .ai-label { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
+.suggest-tip { flex: 1; min-width: 0; font-size: 10px; line-height: 1.35; }
+.suggest-err { padding: 4px 0 2px; font-size: 10.5px; color: var(--cinnabar); }
+.ai-suggest-list { display: flex; flex-direction: column; gap: 5px; padding: 5px 0 3px; }
+.suggest-chip { text-align: left; border: 1px solid #CFE0D3; background: var(--card); border-radius: 9px; padding: 7px 9px; font-size: 11.5px; line-height: 1.45; color: var(--ink-2); }
+.suggest-chip:active { border-color: var(--pine); color: var(--pine); background: var(--pine-soft); }
 
 .msg-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 2px 0 12px; }
 .msg-row { display: flex; }
@@ -707,6 +1020,13 @@ onBeforeUnmount(() => {
 .bubble-out { background: var(--pine); color: var(--on-dark); border-top-right-radius: 4px; }
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
 .auto-mark { font-style: normal; font-size: 9.5px; background: rgba(255,255,255,.22); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+.auto-mark.fail-mark { color: var(--cinnabar); }
+.msg-card { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,.16); }
+.msg-card b { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
+.msg-card span { font-size: 12.5px; }
+.msg-card em { font-style: normal; font-size: 10.5px; opacity: .72; }
+.card-guide { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--paper); border: 1px dashed var(--line-2); line-height: 1.5; }
+.card-block { margin-top: 8px; color: #A15C00; line-height: 1.5; }
 
 .composer { flex: none; position: relative; display: flex; gap: 6px; align-items: flex-end; padding: 6px 0 8px; border-top: 1px solid var(--line); background: var(--paper); }
 .composer .icon-btn { width: 44px; height: 44px; }

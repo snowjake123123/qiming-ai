@@ -45,6 +45,7 @@ public class CheckinController {
     private final ScopeService scopeService;
     private final GrowthService growthService;
     private final com.qiming.ai.service.PointsService pointsService;
+    private final com.qiming.ai.service.AiQuotaService quotaService;
     private final ObjectMapper objectMapper;
 
     @GetMapping("/checkins")
@@ -234,6 +235,12 @@ public class CheckinController {
         int speak = visual ? 0
                 : request.speakCount() == null ? Math.max(1, duration / 25) : Math.max(1, request.speakCount());
 
+        com.qiming.ai.service.AiQuotaService.Hold asrHold = null;
+        if (!visual) {
+            // 成本管控：录音识别前先校验功能授权与四级额度并按录音秒数冻结，超额立即拦截（不建打卡、不调 ASR）
+            asrHold = quotaService.begin(UserContext.orgId(), UserContext.userId(),
+                    "asr_transcribe", duration, "CHECKIN", null);
+        }
         Checkin checkin = new Checkin();
         checkin.setOrgId(UserContext.orgId());
         checkin.setStudentId(student.getId());
@@ -253,10 +260,20 @@ public class CheckinController {
         } else {
             checkin.setScoreEstimated(1);
         }
-        checkinMapper.insert(checkin);
+        try {
+            checkinMapper.insert(checkin);
+        } catch (RuntimeException e) {
+            if (asrHold != null) {
+                quotaService.release(asrHold.id(), "保存打卡记录失败自动退回");
+            }
+            throw e;
+        }
+        if (asrHold != null) {
+            quotaService.bindBiz(asrHold.id(), checkin.getId());
+        }
         String asrMessage = null;
         if (!visual) {
-            asrMessage = applyVoiceRecognition(checkin, student);
+            asrMessage = applyVoiceRecognition(checkin, student, asrHold, duration);
             // 转写结果必须先落库：AI 点评会按 id 重新读取打卡记录
             checkinMapper.updateById(checkin);
         }
@@ -287,19 +304,24 @@ public class CheckinController {
     /**
      * 语音打卡：先转写，再把转写文本交给 AI 点评；识别失败不阻断提交，但要如实告知
      */
-    private String applyVoiceRecognition(Checkin checkin, Student student) {
+    private String applyVoiceRecognition(Checkin checkin, Student student,
+                                         com.qiming.ai.service.AiQuotaService.Hold asrHold, int durationSec) {
         checkin.setExpectedText(aiService.expectedFor(student));
         try {
             String transcript = asrService.transcribeUpload(checkin.getAudioKey());
             if (transcript == null || transcript.isBlank()) {
                 checkin.setAsrStatus("FAILED");
+                quotaService.release(asrHold == null ? null : asrHold.id(), "未识别到语音内容自动退回");
                 return "没有识别到语音内容，请靠近麦克风重新录一遍";
             }
             checkin.setTranscript(transcript);
             checkin.setAsrStatus("DONE");
+            quotaService.settle(asrHold == null ? null : asrHold.id(), Math.max(1, durationSec),
+                    "asr", 0, 0, "打卡录音识别成功");
             return null;
         } catch (BizException e) {
             checkin.setAsrStatus("FAILED");
+            quotaService.release(asrHold == null ? null : asrHold.id(), "录音识别失败自动退回");
             log.warn("checkin asr failed: {}", e.getMessage());
             return e.getMessage();
         }

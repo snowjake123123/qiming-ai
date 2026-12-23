@@ -243,16 +243,16 @@ const wecom = ref({})
 // 企微个人未读：与会话列表、移动端同一口径（/api/wecom/unread-summary）
 const wecomUnread = ref(0)
 let wecomTimer = null
-// 角色权限矩阵里配置的可见菜单：空数组表示不限制（校长 / 平台管理员始终不限制）
-const permissionMenus = ref([])
-// 待办 / 消息从「中心」收成两个一级入口：顶栏入口统一按路由 roles + 权限矩阵判断
+// 菜单可见性唯一来源：角色与权限里勾选的菜单（校长 / 平台管理员始终全量）
+const isFullAccessRole = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+const permissionMenus = ref(Array.isArray(auth.user?.menus) ? [...auth.user.menus] : [])
+// 待办 / 消息从「中心」收成两个一级入口：顶栏入口按菜单权限判断
 const todoPending = ref(0)
 const messageUnread = ref(0)
 const canSeePath = (path) => {
-  const roles = router.resolve(path)?.meta?.roles
-  if (roles && !roles.includes(auth.user?.role)) return false
-  if (permissionMenus.value.length && !permissionMenus.value.includes(path)) return false
-  return true
+  if (isFullAccessRole.value) return true
+  if (path === '/pc/dashboard') return true
+  return permissionMenus.value.includes(path)
 }
 const canSeeTodos = computed(() => canSeePath('/pc/todos'))
 const canSeeMessages = computed(() => canSeePath('/pc/message-center'))
@@ -338,7 +338,7 @@ const navGroups = [
     title: '校区与系统',
     items: [
       { path: '/pc/campuses', label: '校区管理', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/staff', label: '员工与岗位', icon: 'students', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+      { path: '/pc/staff', label: '角色与员工', icon: 'students', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/wechat-mp', label: '微信触达', icon: 'bell', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/knowledge', label: '机构知识库', icon: 'book', roles: ['BOSS', 'PLATFORM_ADMIN'] },
       { path: '/pc/import', label: '数据导入', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
@@ -349,24 +349,17 @@ const navGroups = [
   }
 ]
 
-// 菜单与路由的权限只认一个来源：优先取路由 meta.roles，菜单项里的 roles 仅作兜底。
-// 这样新增页面时只改 router，避免两份配置漏改（本轮就漏过 2 个）。
-const rolesOf = (item) => {
-  const metaRoles = router.resolve(item.path)?.meta?.roles
-  return metaRoles || item.roles
-}
-
+// 菜单可见性不再做第二层角色过滤：校长/平台管理员全量，其余角色严格按「角色与权限」勾选的菜单展示
 const visibleGroups = computed(() => navGroups
   .map((group) => ({
     title: group.title,
     items: group.items.filter((item) => {
       if (item.platform && !auth.user?.platformAdmin) return false
-      const roles = rolesOf(item)
-      if (roles && !roles.includes(auth.user?.role)) return false
       // 套餐未开通的功能不显示入口；后端同样会校验，避免直接调用接口绕过
       if (item.feature && features.value[item.feature] === false) return false
-      // 角色与权限里勾选了可见菜单时按配置隐藏；没配置（空）则按角色默认展示
-      if (permissionMenus.value.length && !permissionMenus.value.includes(item.path)) return false
+      if (!isFullAccessRole.value && item.path !== '/pc/dashboard' && !permissionMenus.value.includes(item.path)) {
+        return false
+      }
       return true
     })
   }))
@@ -501,7 +494,8 @@ const wecomTone = computed(() => {
   return wecom.value.autoReply === 0 ? 'pill-warn' : 'pill-on'
 })
 
-const roleName = (role) => ({ BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
+const roleName = (role) => auth.user?.roleLabel
+  || ({ BOSS: '校长', FINANCE: '财务', SALES: '招生顾问', TEACHER: '老师', PARENT: '家长' }[role] || role)
 
 const loadCampuses = async () => {
   try {
@@ -546,13 +540,24 @@ watch([() => route.path, () => visibleGroups.value.map((group) => group.title).j
   }
 }, { immediate: true })
 
-// 角色与权限：普通角色读取自己那份配置来隐藏菜单；校长 / 平台管理员不读也不隐藏
+// 角色与权限：普通角色 / 自定义角色读取自己那份菜单配置；校长 / 平台管理员全量
 const loadPermissionMenus = async () => {
-  if (['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role)) return
+  if (isFullAccessRole.value) {
+    permissionMenus.value = []
+    return
+  }
   try {
     const data = await permissionApi.get()
-    permissionMenus.value = data?.menus || []
-  } catch (e) { /* 接口异常时按角色默认菜单展示，避免整块导航消失 */ }
+    const menus = Array.isArray(data?.menus) ? data.menus : []
+    permissionMenus.value = menus
+    // 同步到本地登录信息，路由守卫按同一份菜单判断直达链接
+    if (auth.user) {
+      auth.user = { ...auth.user, menus }
+      localStorage.setItem('qm_user', JSON.stringify(auth.user))
+    }
+  } catch (e) {
+    permissionMenus.value = Array.isArray(auth.user?.menus) ? [...auth.user.menus] : []
+  }
 }
 
 // 企微未读：侧栏入口与招生顾问顶栏共用 /api/wecom/unread-summary，

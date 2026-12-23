@@ -22,15 +22,15 @@ public class PermissionSchemaMigration implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        if (widen("ALTER TABLE org_setting ALTER COLUMN setting_value SET DATA TYPE VARCHAR(4000)")) {
-            log.info("org_setting.setting_value widened to VARCHAR(4000)");
+        if (widen("ALTER TABLE org_setting ALTER COLUMN setting_value SET DATA TYPE VARCHAR(16000)")) {
+            log.info("org_setting.setting_value widened to VARCHAR(16000)");
             return;
         }
-        if (widen("ALTER TABLE org_setting MODIFY COLUMN setting_value VARCHAR(4000)")) {
-            log.info("org_setting.setting_value widened to VARCHAR(4000) (mysql syntax)");
+        if (widen("ALTER TABLE org_setting MODIFY COLUMN setting_value VARCHAR(16000)")) {
+            log.info("org_setting.setting_value widened to VARCHAR(16000) (mysql syntax)");
             return;
         }
-        log.warn("org_setting.setting_value 未能放宽，权限矩阵将受 500 字符限制");
+        log.warn("org_setting.setting_value 未能放宽，权限矩阵将受原列宽限制");
     }
 
     private boolean widen(String ddl) {

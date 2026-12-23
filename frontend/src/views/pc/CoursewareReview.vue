@@ -124,7 +124,12 @@
               <span class="small muted">v{{ compare.item.baseVersionNo || '-' }} · {{ compare.base?.pageCount || 0 }} 页</span>
             </div>
             <div class="compare-canvas">
-              <img v-if="compareImage('base')" :src="compareImage('base')" alt="基线页" />
+              <div v-if="compareImage('base')" class="compare-page" :style="pageStyles.base">
+                <img :src="compareImage('base')" alt="基线页" @load="onCompareImgLoad('base', $event)" />
+                <div class="compare-overlays">
+                  <div v-for="ov in overlaysFor('base')" :key="ov.id" class="compare-ov" :style="overlayStyle(ov)">{{ ov.text }}</div>
+                </div>
+              </div>
               <div v-else class="compare-empty">基线版本暂无页图</div>
             </div>
             <div class="compare-note small">
@@ -137,7 +142,12 @@
               <span class="small muted">v{{ compare.item.versionNo }} · {{ compare.mine?.pageCount || 0 }} 页 · {{ compare.item.teacherName }}</span>
             </div>
             <div class="compare-canvas">
-              <img v-if="compareImage('mine')" :src="compareImage('mine')" alt="改版页" />
+              <div v-if="compareImage('mine')" class="compare-page" :style="pageStyles.mine">
+                <img :src="compareImage('mine')" alt="改版页" @load="onCompareImgLoad('mine', $event)" />
+                <div class="compare-overlays">
+                  <div v-for="ov in overlaysFor('mine')" :key="ov.id" class="compare-ov" :style="overlayStyle(ov)">{{ ov.text }}</div>
+                </div>
+              </div>
               <div v-else class="compare-empty">改版页加载中…</div>
             </div>
             <div class="compare-note small">
@@ -193,6 +203,7 @@ const compare = reactive({
   open: false, item: null, base: null, mine: null, page: 1,
   comment: '', setAsBase: true, saving: false
 })
+const pageStyles = reactive({ base: {}, mine: {} })
 
 const notify = (text) => {
   toast.value = text
@@ -230,6 +241,38 @@ const compareImage = (side) => {
   if (!item) return ''
   return api.coursewarePageUrl(item.url, payload.playToken)
 }
+
+const onCompareImgLoad = (side, event) => {
+  const img = event.target
+  const box = img.closest('.compare-canvas')
+  if (!img?.naturalWidth || !box || !box.clientWidth || !box.clientHeight) return
+  const scale = Math.min(box.clientWidth / img.naturalWidth, box.clientHeight / img.naturalHeight)
+  pageStyles[side] = {
+    width: `${Math.max(60, Math.round(img.naturalWidth * scale))}px`,
+    height: `${Math.max(40, Math.round(img.naturalHeight * scale))}px`
+  }
+}
+
+const overlaysFor = (side) => {
+  const payload = side === 'base' ? compare.base : compare.mine
+  if (!payload) return []
+  return payload.overlays?.[String(compare.page)] || []
+}
+
+const overlayStyle = (ov) => ({
+  left: `${ov.x || 0}%`,
+  top: `${ov.y || 0}%`,
+  width: `${ov.w || 40}%`,
+  fontSize: `${ov.fontSize || 2.8}cqw`,
+  color: `#${ov.color || 'FFFFFF'}`,
+  background: ov.bg ? `#${ov.bg}D9` : 'transparent',
+  fontWeight: ov.bold ? 700 : 500,
+  padding: ov.bg ? '0.45em 0.65em' : '0.12em 0.28em',
+  borderRadius: '0.35em',
+  lineHeight: 1.35,
+  whiteSpace: 'pre-wrap',
+  boxSizing: 'border-box'
+})
 
 const openCompare = async (item, rejectMode) => {
   compare.open = true
@@ -331,8 +374,11 @@ onMounted(async () => {
 .compare-col { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--paper-2, #F7F4EC); }
 .compare-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; background: var(--card); border-bottom: 1px solid var(--line); }
 .compare-head b { font-size: 13px; color: var(--pine-deep); }
-.compare-canvas { aspect-ratio: 4 / 3; display: grid; place-items: center; background: #10161A; }
-.compare-canvas img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.compare-canvas { aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; background: #10161A; overflow: hidden; }
+.compare-page { position: relative; flex: none; container-type: inline-size; line-height: 0; }
+.compare-page img { width: 100%; height: 100%; object-fit: fill; display: block; }
+.compare-overlays { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.compare-ov { position: absolute; }
 .compare-empty { color: var(--sidebar-muted); font-size: 12px; }
 .compare-note { padding: 8px 11px; min-height: 46px; max-height: 92px; overflow-y: auto; color: var(--ink-2); line-height: 1.55; }
 .check { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); }

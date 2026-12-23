@@ -1,6 +1,7 @@
 package com.qiming.ai.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -23,6 +24,11 @@ public class SysUser {
     private Long studentId;
     private String phone;
     private String title;
+    /** 企业微信成员账号（userid），用于独立版发送 business_card 名片 */
+    @TableField("wecom_userid")
+    private String wecomUserId;
+    /** 企业微信名片二维码图片地址（/api/files/... 或 https://...），名片不可用时兜底发送 */
+    private String wecomQrUrl;
     private String status;
     /** 离职交接去向：交接后账号停用，数据归接收人 */
     private Long handoverToId;

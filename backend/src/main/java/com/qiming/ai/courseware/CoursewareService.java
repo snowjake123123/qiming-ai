@@ -3,7 +3,9 @@ package com.qiming.ai.courseware;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.qiming.ai.ai.AiGateway;
 import com.qiming.ai.auth.JwtUtil;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
@@ -11,12 +13,14 @@ import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Courseware;
 import com.qiming.ai.entity.CoursewareAccessLog;
+import com.qiming.ai.entity.CoursewareAnnotation;
 import com.qiming.ai.entity.CoursewareGrant;
 import com.qiming.ai.entity.CoursewareReview;
 import com.qiming.ai.entity.CoursewareVersion;
 import com.qiming.ai.entity.SysTodo;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.mapper.CoursewareAccessLogMapper;
+import com.qiming.ai.mapper.CoursewareAnnotationMapper;
 import com.qiming.ai.mapper.CoursewareGrantMapper;
 import com.qiming.ai.mapper.CoursewareMapper;
 import com.qiming.ai.mapper.CoursewareReviewMapper;
@@ -30,8 +34,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -45,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -67,6 +76,8 @@ public class CoursewareService {
     private final SysTodoMapper todoMapper;
     private final CoursewareStorageService storage;
     private final CoursewareConvertService convertService;
+    private final CoursewareAnnotationMapper annotationMapper;
+    private final AiGateway aiGateway;
     private final JwtUtil jwtUtil;
     private final TodoService todoService;
     private final ScopeService scopeService;
@@ -74,6 +85,10 @@ public class CoursewareService {
 
     @Value("${qiming.courseware.play-token-minutes:90}")
     private long playTokenMinutes;
+    @Value("${qiming.courseware.annotation-save-enabled:true}")
+    private boolean annotationSaveEnabled;
+    @Value("${qiming.clone-video.font:}")
+    private String pageFontPath;
 
     private static final AtomicLong TEMP_CLEAN_AT = new AtomicLong(0);
 
@@ -87,6 +102,7 @@ public class CoursewareService {
         view.put("token", result.token());
         view.put("pageCount", result.pageCount());
         view.put("sourceName", result.sourceName());
+        view.put("mediaCount", result.mediaCount());
         view.put("pages", previewPages(result.token(), result.pageCount()));
         return view;
     }
@@ -117,8 +133,8 @@ public class CoursewareService {
     public Map<String, Object> list(String keyword, String visibility, boolean mineOnly) {
         cleanTempIfNeeded();
         String role = UserContext.get().role();
-        if ("PARENT".equals(role) || "SALES".equals(role)) {
-            throw new BizException(403, "仅校长、老师与平台管理员可访问课件库");
+        if ("PARENT".equals(role) || !hasCoursewareAccess()) {
+            throw new BizException(403, "当前角色未开通课件库菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
         LambdaQueryWrapper<Courseware> query = new LambdaQueryWrapper<Courseware>()
                 .ne(Courseware::getStatus, "ARCHIVED")
@@ -354,6 +370,7 @@ public class CoursewareService {
         version.setOwnerId(courseware.getOrgId());
         version.setStatus("APPROVED");
         version.setPageCount(pages);
+        version.setMetaJson(readTempMetaJson(token, pages));
         version.setNote(trimToNull(note));
         version.setSourceName(trimToNull(sourceName));
         version.setCreatedBy(UserContext.userId());
@@ -379,8 +396,8 @@ public class CoursewareService {
         if (!"PLATFORM".equals(source.getVisibility())) {
             throw new BizException("只有平台公海课件才需要导入到机构私海");
         }
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "只有校长可以导入公海课件到本机构");
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.hasMenu("/pc/courseware-review")) {
+            throw new BizException(403, "当前角色未开通教研审核菜单权限，不能导入公海课件");
         }
         if (!orgGranted(source)) {
             throw new BizException(403, "该公海课件未授权给当前机构使用");
@@ -425,6 +442,7 @@ public class CoursewareService {
         version.setNote("从平台公海导入");
         version.setSourceName(sourceVersion.getSourceName());
         version.setContentJson(sourceVersion.getContentJson());
+        version.setMetaJson(sourceVersion.getMetaJson());
         version.setCreatedBy(UserContext.userId());
         version.setCreatedAt(LocalDateTime.now());
         version.setUpdatedAt(LocalDateTime.now());
@@ -452,8 +470,8 @@ public class CoursewareService {
 
     public Map<String, Object> derive(Long coursewareId, DeriveRequest request) {
         Courseware courseware = requireCourseware(coursewareId);
-        if (!scopeService.isTeacher()) {
-            throw new BizException(403, "只有老师可以在课件基础上做个人改版");
+        if (!hasCoursewareAccess()) {
+            throw new BizException(403, "当前角色未开通课件库菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
         if (!canTeach(courseware)) {
             throw new BizException(403, "该课件未授权给你使用");
@@ -492,6 +510,7 @@ public class CoursewareService {
         version.setNote(trimToNull(request.note()));
         version.setSourceName(replace ? trimToNull(request.sourceName()) : source.getSourceName());
         version.setContentJson(source.getContentJson());
+        version.setMetaJson(replace ? readTempMetaJson(request.token(), pages) : source.getMetaJson());
         version.setCreatedBy(UserContext.userId());
         version.setCreatedAt(LocalDateTime.now());
         version.setUpdatedAt(LocalDateTime.now());
@@ -507,26 +526,57 @@ public class CoursewareService {
     }
 
     public Map<String, Object> updateContent(Long versionId, VersionContent content) {
-        CoursewareVersion version = requireVersion(versionId);
-        Courseware courseware = requireCourseware(version.getCoursewareId());
-        boolean owner = Objects.equals(version.getCreatedBy(), UserContext.userId());
-        if (!owner && !canManage(courseware)) {
-            throw new BizException(403, "只能修改自己创建的版本");
-        }
-        if (!List.of("DRAFT", "REJECTED").contains(version.getStatus())) {
-            throw new BizException("已提交审核或已归档的版本不能修改，请重新派生一版");
-        }
+        CoursewareVersion version = requireEditableVersion(versionId);
+        VersionContent old = readContent(version.getContentJson());
+        int pageCount = version.getPageCount() == null ? 0 : version.getPageCount();
+        String summary = content != null && content.summary() != null
+                ? truncateText(content.summary().trim(), 2000) : (old == null ? null : old.summary());
+        Map<String, String> notes = content != null && content.notes() != null
+                ? sanitizeNotes(content.notes(), pageCount) : (old == null ? null : old.notes());
+        Map<String, List<PageOverlay>> overlays = content != null && content.overlays() != null
+                ? sanitizeOverlays(content.overlays(), pageCount) : (old == null ? null : old.overlays());
+        VersionContent merged = new VersionContent(summary,
+                notes == null ? new LinkedHashMap<>() : notes,
+                overlays == null ? new LinkedHashMap<>() : overlays);
         try {
-            version.setContentJson(objectMapper.writeValueAsString(content));
+            version.setContentJson(objectMapper.writeValueAsString(merged));
         } catch (Exception e) {
-            throw new BizException("备注保存失败");
+            throw new BizException("内容保存失败");
         }
         version.setUpdatedAt(LocalDateTime.now());
         versionMapper.updateById(version);
         return versionBrief(version);
     }
 
-    public record VersionContent(String summary, Map<String, String> notes) {
+    public static class VersionContent {
+        public String summary;
+        public Map<String, String> notes = new LinkedHashMap<>();
+        public Map<String, List<PageOverlay>> overlays = new LinkedHashMap<>();
+
+        public VersionContent() {
+        }
+
+        public VersionContent(String summary, Map<String, String> notes, Map<String, List<PageOverlay>> overlays) {
+            this.summary = summary;
+            this.notes = notes == null ? new LinkedHashMap<>() : notes;
+            this.overlays = overlays == null ? new LinkedHashMap<>() : overlays;
+        }
+
+        public String summary() {
+            return summary;
+        }
+
+        public Map<String, String> notes() {
+            return notes;
+        }
+
+        public Map<String, List<PageOverlay>> overlays() {
+            return overlays;
+        }
+    }
+
+    public record PageOverlay(String id, String text, Double x, Double y, Double w,
+                              Double fontSize, String color, String bg, Boolean bold) {
     }
 
     public Map<String, Object> submit(Long versionId) {
@@ -554,8 +604,8 @@ public class CoursewareService {
     // ---------------- 教研审核 ----------------
 
     public List<Map<String, Object>> reviewQueue() {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "只有校长或平台管理员可以审核课件");
+        if (!canReview()) {
+            throw new BizException(403, "当前角色未开通教研审核菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
         List<CoursewareVersion> versions = versionMapper.selectList(new LambdaQueryWrapper<CoursewareVersion>()
                 .eq(CoursewareVersion::getStatus, "REVIEW")
@@ -605,8 +655,8 @@ public class CoursewareService {
      * 已审记录：通过 / 驳回都留痕，校长随时回看审核结论与意见
      */
     public List<Map<String, Object>> reviewHistory(Integer days) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "只有校长或平台管理员可以查看审核记录");
+        if (!canReview()) {
+            throw new BizException(403, "当前角色未开通教研审核菜单权限，不能查看审核记录");
         }
         int span = days == null || days <= 0 ? 30 : Math.min(days, 365);
         List<CoursewareReview> reviews = reviewMapper.selectList(new LambdaQueryWrapper<CoursewareReview>()
@@ -676,7 +726,7 @@ public class CoursewareService {
             pending = versions.stream().filter(v -> allowed.contains(v.getCoursewareId())).count();
         }
         long reviewedToday = 0;
-        if (scopeService.isBoss() || scopeService.isPlatformAdmin()) {
+        if (canReview()) {
             reviewedToday = reviewMapper.selectCount(new LambdaQueryWrapper<CoursewareReview>()
                     .eq(CoursewareReview::getOrgId, UserContext.orgId())
                     .ge(CoursewareReview::getCreatedAt, LocalDateTime.now().toLocalDate().atStartOfDay()));
@@ -885,7 +935,7 @@ public class CoursewareService {
         }
         // 校长/平台的预览与审核对比不计入老师授课日志，日志只看真实使用
         CoursewareAccessLog accessLog = null;
-        if (scopeService.isTeacher() && !platformPreview) {
+        if (!canManage(courseware) && !platformPreview) {
             accessLog = new CoursewareAccessLog();
             accessLog.setOrgId(UserContext.orgId());
             accessLog.setCoursewareId(coursewareId);
@@ -906,11 +956,14 @@ public class CoursewareService {
         String tail = phone.length() >= 4 ? phone.substring(phone.length() - 4) : phone;
 
         int pageCount = version.getPageCount() == null ? 0 : version.getPageCount();
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, pageCount);
         List<Map<String, Object>> pages = new ArrayList<>();
         for (int i = 1; i <= pageCount; i++) {
             Map<String, Object> page = new LinkedHashMap<>();
             page.put("no", i);
             page.put("url", "/api/coursewares/pages/" + version.getId() + "/" + i);
+            page.put("media", mediaViews(version.getId(), meta, i));
             pages.add(page);
         }
         VersionContent content = readContent(version.getContentJson());
@@ -936,6 +989,8 @@ public class CoursewareService {
         view.put("watermark", watermark);
         view.put("notes", content == null || content.notes() == null ? Map.of() : content.notes());
         view.put("summary", content == null ? "" : (content.summary() == null ? "" : content.summary()));
+        view.put("overlays", content == null || content.overlays() == null ? Map.of() : content.overlays());
+        view.put("annotationSaveEnabled", annotationSaveEnabled && !platformPreview);
         return view;
     }
 
@@ -1044,8 +1099,8 @@ public class CoursewareService {
      */
     public Map<String, Object> logs(Long coursewareId, Long versionId, Long userId, Integer days,
                                     long page, long size) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "只有校长或平台管理员可以查看课件访问日志");
+        if (!canViewLogs()) {
+            throw new BizException(403, "当前角色未开通课件访问日志菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
         int span = days == null || days <= 0 ? 7 : Math.min(days, 90);
         long current = Math.max(1, page);
@@ -1116,7 +1171,1132 @@ public class CoursewareService {
                 .eq(userId != null, CoursewareAccessLog::getUserId, userId);
     }
 
+    // ---------------- 在线轻编辑 / PPT 媒体 / AI 改版建议 / 批注 ----------------
+
+    public Map<String, Object> editData(Long versionId) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        Courseware courseware = requireCourseware(version.getCoursewareId());
+        int pageCount = version.getPageCount() == null ? 0 : version.getPageCount();
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, pageCount);
+        VersionContent content = contentSafe(version);
+        String playToken = jwtUtil.generatePlayToken(UserContext.userId(), UserContext.orgId(),
+                version.getId(), null, playTokenMinutes);
+        List<Map<String, Object>> pages = new ArrayList<>();
+        for (int i = 1; i <= pageCount; i++) {
+            Map<String, Object> page = new LinkedHashMap<>();
+            page.put("no", i);
+            page.put("url", "/api/coursewares/pages/" + version.getId() + "/" + i);
+            page.put("media", mediaViews(version.getId(), meta, i));
+            pages.add(page);
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("coursewareId", courseware.getId());
+        view.put("title", courseware.getTitle());
+        view.put("subject", courseware.getSubject());
+        view.put("stage", courseware.getStage());
+        view.put("versionId", version.getId());
+        view.put("versionNo", version.getVersionNo());
+        view.put("versionStatus", version.getStatus());
+        view.put("pageCount", pageCount);
+        view.put("playToken", playToken);
+        view.put("pages", pages);
+        view.put("notes", content.notes());
+        view.put("summary", content.summary() == null ? "" : content.summary());
+        view.put("overlays", content.overlays());
+        view.put("pageTexts", meta.pageTexts);
+        return view;
+    }
+
+    public record TextPageRequest(String title, List<String> bullets, Integer index) {
+    }
+
+    public Map<String, Object> addTextPage(Long versionId, TextPageRequest request) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        String title = request == null ? null : trimToNull(request.title());
+        if (title == null) {
+            throw new BizException("请填写新页面的标题");
+        }
+        title = truncateText(title, 40);
+        List<String> bullets = cleanBullets(request.bullets());
+        for (String bullet : bullets) {
+            if (bullet.length() > 120) {
+                throw new BizException("每一条要点最多 120 个字");
+            }
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        VersionContent content = contentSafe(version);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        normalizeMeta(meta, count);
+        if (count >= 300) {
+            throw new BizException("课件最多 300 页");
+        }
+        int index = request.index() == null ? count + 1 : Math.max(1, Math.min(count + 1, request.index()));
+        int[] ref = referenceSize(version.getDirRef(), count);
+        try {
+            insertTextPageAt(version, meta, content, index, title, bullets, ref, count);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("add text page failed: {}", e.getMessage());
+            throw new BizException(500, "新增文字页失败，请稍后重试");
+        }
+        saveVersionEdits(version, meta, content);
+        return editData(versionId);
+    }
+
+    public Map<String, Object> addImagePage(Long versionId, org.springframework.web.multipart.MultipartFile file, Integer index) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        if (file == null || file.isEmpty()) {
+            throw new BizException("请选择要新增的页面图片");
+        }
+        if (file.getSize() > 20L * 1024 * 1024) {
+            throw new BizException("单页图片不能超过 20MB");
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        VersionContent content = contentSafe(version);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        normalizeMeta(meta, count);
+        if (count >= 300) {
+            throw new BizException("课件最多 300 页");
+        }
+        int insertAt = index == null ? count + 1 : Math.max(1, Math.min(count + 1, index));
+        Path temp = null;
+        try {
+            temp = Files.createTempFile("cw-page-add-", ".jpg");
+            try (InputStream in = file.getInputStream()) {
+                convertService.convertImageToPage(in, temp);
+            }
+            shiftPagesUp(version.getDirRef(), count, insertAt);
+            Files.move(temp, storage.pageFile(version.getDirRef(), insertAt), StandardCopyOption.REPLACE_EXISTING);
+            meta.pageTexts.add(insertAt - 1, "");
+            meta.media = shiftPageMapInsert(meta.media, insertAt);
+            content.notes = shiftPageMapInsert(content.notes, insertAt);
+            content.overlays = shiftPageMapInsert(content.overlays, insertAt);
+            version.setPageCount(count + 1);
+            saveVersionEdits(version, meta, content);
+            return editData(versionId);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("add image page failed: {}", e.getMessage());
+            throw new BizException(500, "新增页面失败，请确认上传的是 JPG / PNG / WEBP 图片");
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (Exception ignored) {
+                    // 忽略临时文件清理
+                }
+            }
+        }
+    }
+
+    public Map<String, Object> replacePageImage(Long versionId, int pageNo, org.springframework.web.multipart.MultipartFile file) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        if (file == null || file.isEmpty()) {
+            throw new BizException("请选择替换后的页面图片");
+        }
+        if (file.getSize() > 20L * 1024 * 1024) {
+            throw new BizException("单页图片不能超过 20MB");
+        }
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        if (pageNo < 1 || pageNo > count) {
+            throw new BizException("页码超出范围");
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, count);
+        VersionContent content = contentSafe(version);
+        Path temp = null;
+        try {
+            temp = Files.createTempFile("cw-page-replace-", ".jpg");
+            try (InputStream in = file.getInputStream()) {
+                convertService.convertImageToPage(in, temp);
+            }
+            Files.move(temp, storage.pageFile(version.getDirRef(), pageNo), StandardCopyOption.REPLACE_EXISTING);
+            meta.pageTexts.set(pageNo - 1, "");
+            meta.media.remove(String.valueOf(pageNo));
+            content.overlays.remove(String.valueOf(pageNo));
+            saveVersionEdits(version, meta, content);
+            return editData(versionId);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("replace page failed: {}", e.getMessage());
+            throw new BizException(500, "替换页面失败，请确认上传的是 JPG / PNG / WEBP 图片");
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (Exception ignored) {
+                    // 忽略
+                }
+            }
+        }
+    }
+
+    public Map<String, Object> deletePage(Long versionId, int pageNo) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        if (count <= 1) {
+            throw new BizException("课件至少保留 1 页");
+        }
+        if (pageNo < 1 || pageNo > count) {
+            throw new BizException("页码超出范围");
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, count);
+        VersionContent content = contentSafe(version);
+        try {
+            Files.deleteIfExists(storage.pageFile(version.getDirRef(), pageNo));
+            for (int n = pageNo + 1; n <= count; n++) {
+                Path src = storage.pageFile(version.getDirRef(), n);
+                Path dst = storage.pageFile(version.getDirRef(), n - 1);
+                if (Files.exists(src)) {
+                    Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        } catch (Exception e) {
+            throw new BizException(500, "删除页面失败，请稍后重试");
+        }
+        if (pageNo - 1 < meta.pageTexts.size()) {
+            meta.pageTexts.remove(pageNo - 1);
+        }
+        meta.media = shiftPageMapDelete(meta.media, pageNo);
+        content.notes = shiftPageMapDelete(content.notes, pageNo);
+        content.overlays = shiftPageMapDelete(content.overlays, pageNo);
+        version.setPageCount(count - 1);
+        saveVersionEdits(version, meta, content);
+        return editData(versionId);
+    }
+
+    public Map<String, Object> movePage(Long versionId, int pageNo, String direction) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        if (pageNo < 1 || pageNo > count) {
+            throw new BizException("页码超出范围");
+        }
+        String dir = direction == null ? "" : direction.trim().toUpperCase();
+        int target = "UP".equals(dir) ? pageNo - 1 : ("DOWN".equals(dir) ? pageNo + 1 : pageNo);
+        if (target == pageNo) {
+            throw new BizException("移动方向不正确");
+        }
+        if (target < 1 || target > count) {
+            throw new BizException("UP".equals(dir) ? "已经是第一页" : "已经是最后一页");
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, count);
+        VersionContent content = contentSafe(version);
+        try {
+            Path a = storage.pageFile(version.getDirRef(), pageNo);
+            Path b = storage.pageFile(version.getDirRef(), target);
+            Path tmp = storage.versionDir(version.getDirRef()).resolve("p-swap-" + UUID.randomUUID().toString().replace("-", "") + ".jpg");
+            Files.move(a, tmp, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(b, a, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(tmp, b, StandardCopyOption.REPLACE_EXISTING);
+        } catch (Exception e) {
+            throw new BizException(500, "调整页序失败，请稍后重试");
+        }
+        String textA = meta.pageTexts.get(pageNo - 1);
+        meta.pageTexts.set(pageNo - 1, meta.pageTexts.get(target - 1));
+        meta.pageTexts.set(target - 1, textA);
+        meta.media = swapPageMap(meta.media, pageNo, target);
+        content.notes = swapPageMap(content.notes, pageNo, target);
+        content.overlays = swapPageMap(content.overlays, pageNo, target);
+        saveVersionEdits(version, meta, content);
+        return editData(versionId);
+    }
+
+    public record MediaFile(Path path, String contentType) {
+    }
+
+    public MediaFile media(String playToken, Long versionId, String name) {
+        JwtUtil.PlayClaim claim = jwtUtil.parsePlayToken(playToken);
+        if (!Objects.equals(claim.userId(), UserContext.userId())) {
+            throw new BizException(403, "播放凭证与当前账号不匹配");
+        }
+        if (!Objects.equals(claim.versionId(), versionId)) {
+            throw new BizException(403, "播放凭证与课件版本不匹配");
+        }
+        CoursewareVersion version = requireVersion(versionId);
+        requireCourseware(version.getCoursewareId());
+        if (name == null || !name.matches("[A-Za-z0-9._-]{1,160}") || name.contains("..")) {
+            throw new BizException(400, "媒体参数不正确");
+        }
+        Path mediaDir = storage.versionDir(version.getDirRef()).resolve("media").normalize();
+        Path file = mediaDir.resolve(name).normalize();
+        if (!file.startsWith(mediaDir) || !Files.isRegularFile(file)) {
+            throw new BizException(404, "课件音视频不存在");
+        }
+        String lower = name.toLowerCase();
+        String type = lower.endsWith(".mp4") ? "video/mp4"
+                : lower.endsWith(".m4v") ? "video/x-m4v"
+                : lower.endsWith(".webm") ? "video/webm"
+                : lower.endsWith(".mov") ? "video/quicktime"
+                : lower.endsWith(".mp3") ? "audio/mpeg"
+                : lower.endsWith(".m4a") ? "audio/mp4"
+                : lower.endsWith(".wav") ? "audio/wav"
+                : lower.endsWith(".ogg") ? "audio/ogg"
+                : lower.endsWith(".aac") ? "audio/aac"
+                : "application/octet-stream";
+        return new MediaFile(file, type);
+    }
+
+    // ---------------- AI 课件改版建议 ----------------
+
+    public record AiChange(String type, Integer pageNo, Integer afterPage, String content,
+                           String style, String title, List<String> bullets) {
+    }
+
+    public record AiApplyRequest(String title, List<AiChange> changes) {
+    }
+
+    public Map<String, Object> aiSuggest(Long versionId) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        Courseware courseware = requireCourseware(version.getCoursewareId());
+        int pageCount = version.getPageCount() == null ? 0 : version.getPageCount();
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, pageCount);
+        VersionContent content = contentSafe(version);
+
+        Map<String, Object> fallback = fallbackAiResult(courseware, pageCount);
+        String fallbackJson;
+        try {
+            fallbackJson = objectMapper.writeValueAsString(fallback);
+        } catch (Exception e) {
+            throw new BizException(500, "AI 改版建议生成失败");
+        }
+
+        StringBuilder facts = new StringBuilder();
+        facts.append("课件名称：").append(courseware.getTitle()).append("\n");
+        if (courseware.getSubject() != null && !courseware.getSubject().isBlank()) {
+            facts.append("学科：").append(courseware.getSubject()).append("\n");
+        }
+        if (courseware.getStage() != null && !courseware.getStage().isBlank()) {
+            facts.append("阶段：").append(courseware.getStage()).append("\n");
+        }
+        if (courseware.getDescription() != null && !courseware.getDescription().isBlank()) {
+            facts.append("课件说明：").append(truncateText(courseware.getDescription(), 300)).append("\n");
+        }
+        facts.append("总页数：").append(pageCount).append("\n");
+        if (content.summary() != null && !content.summary().isBlank()) {
+            facts.append("当前改版说明：").append(truncateText(content.summary(), 400)).append("\n");
+        }
+        int limitPages = Math.min(pageCount, 30);
+        for (int i = 1; i <= limitPages; i++) {
+            String text = i - 1 < meta.pageTexts.size() ? meta.pageTexts.get(i - 1) : "";
+            String note = content.notes().getOrDefault(String.valueOf(i), "");
+            List<PageOverlay> ovs = content.overlays().getOrDefault(String.valueOf(i), List.of());
+            String overlayText = ovs.stream().map(PageOverlay::text).filter(Objects::nonNull)
+                    .collect(Collectors.joining("；"));
+            if (text.isBlank() && note.isBlank() && overlayText.isBlank()) {
+                continue;
+            }
+            facts.append("第").append(i).append("页：");
+            if (!text.isBlank()) {
+                facts.append("页面内容=").append(truncateText(text, 260)).append(" ");
+            }
+            if (!note.isBlank()) {
+                facts.append("讲授备注=").append(truncateText(note, 140)).append(" ");
+            }
+            if (!overlayText.isBlank()) {
+                facts.append("页面贴片=").append(truncateText(overlayText, 120));
+            }
+            facts.append("\n");
+        }
+        String factsText = facts.length() > 6500 ? facts.substring(0, 6500) : facts.toString();
+        String system = "你是教培机构教研员，负责帮助老师优化课件改版。只输出一个 JSON 对象，不要 markdown 代码块、不要解释文字。"
+                + "JSON 结构：{\"summary\":\"总体诊断，80字内\",\"suggestions\":["
+                + "{\"id\":\"s1\",\"title\":\"方案名（12字内）\",\"focus\":\"教学节奏/课堂互动/分层练习/表达优化 之一\","
+                + "\"reason\":\"针对哪些页、解决什么问题（80字内）\",\"items\":[\"要点1\",\"要点2\",\"要点3\"],"
+                + "\"basis\":[\"依据1：第X页页面内容\",\"依据2：教材常规教学法或课程标准\"],"
+                + "\"changes\":["
+                + "{\"type\":\"NOTE\",\"pageNo\":1,\"content\":\"补充的讲授备注\"},"
+                + "{\"type\":\"OVERLAY\",\"pageNo\":1,\"content\":\"可贴在页面上的简洁提示（40字内）\",\"style\":\"TOP/BOTTOM/CENTER\"},"
+                + "{\"type\":\"NEW_PAGE\",\"afterPage\":1,\"title\":\"补充页标题\",\"bullets\":[\"要点1\",\"要点2\"]}"
+                + "]}]}。"
+                + "固定输出 3 个方案，分别侧重教学节奏、课堂互动、分层练习；pageNo/afterPage 必须在 1 到总页数之间；"
+                + "每个方案 changes 1~4 条；basis 写清实际参考的页码内容或教学法依据；所有内容必须基于【课件依据】与公开教材通用教学法"
+                + "（导入—呈现—操练—输出—总结、互动反馈、分层练习），不得编造未出现的教材知识点；"
+                + "不得评价学生；不得承诺提分；如依据不足用通用教学改进表述。";
+        AiGateway.AiText text = aiGateway.chat("courseware_revision", system,
+                "【课件依据】\n" + factsText + "\n请输出 3 个改版方案 JSON。", fallbackJson, 3000);
+        Map<String, Object> result = normalizeAiResult(text.content(), fallback, pageCount);
+        result.put("source", text.source());
+        return result;
+    }
+
+    public Map<String, Object> aiApply(Long versionId, AiApplyRequest request) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        if (request == null || request.changes() == null || request.changes().isEmpty()) {
+            throw new BizException("请选择要采纳的改版建议");
+        }
+        int originalCount = version.getPageCount() == null ? 0 : version.getPageCount();
+        if (originalCount <= 0) {
+            throw new BizException("课件还没有页面");
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, originalCount);
+        VersionContent content = contentSafe(version);
+        int[] ref = referenceSize(version.getDirRef(), originalCount);
+        int applied = 0;
+        List<AiChange> newPages = new ArrayList<>();
+        for (AiChange ch : request.changes()) {
+            if (ch == null || ch.type() == null) {
+                continue;
+            }
+            String type = ch.type().trim().toUpperCase();
+            if ("NOTE".equals(type)) {
+                Integer page = clampPage(ch.pageNo(), originalCount);
+                String text = truncateText(ch.content() == null ? "" : ch.content().trim(), 300);
+                if (page == null || text.isEmpty()) {
+                    continue;
+                }
+                String key = String.valueOf(page);
+                String old = content.notes().getOrDefault(key, "");
+                if (!old.contains(text)) {
+                    content.notes().put(key, old.isBlank() ? text : old + "\n" + text);
+                }
+                applied++;
+            } else if ("OVERLAY".equals(type)) {
+                Integer page = clampPage(ch.pageNo(), originalCount);
+                String text = truncateText(ch.content() == null ? "" : ch.content().trim(), 80);
+                if (page == null || text.isEmpty()) {
+                    continue;
+                }
+                String style = ch.style() == null ? "BOTTOM" : ch.style().trim().toUpperCase();
+                if (!List.of("TOP", "BOTTOM", "CENTER").contains(style)) {
+                    style = "BOTTOM";
+                }
+                String key = String.valueOf(page);
+                List<PageOverlay> list = content.overlays().computeIfAbsent(key, k -> new ArrayList<>());
+                if (list.size() >= 20) {
+                    list.remove(0);
+                }
+                list.add(overlayForStyle(text, style));
+                applied++;
+            } else if ("NEW_PAGE".equals(type)) {
+                newPages.add(ch);
+            }
+        }
+        // 新增页按插入位置从后往前处理，避免前面的插入影响后面的页号
+        newPages.sort(Comparator.comparingInt((AiChange ch) ->
+                ch.afterPage() == null ? originalCount : ch.afterPage()).reversed());
+        int currentCount = originalCount;
+        for (AiChange ch : newPages) {
+            if (currentCount >= 300) {
+                break;
+            }
+            String title = trimToNull(ch.title());
+            if (title == null) {
+                title = "课堂补充";
+            }
+            title = truncateText(title, 30);
+            List<String> bullets = cleanBullets(ch.bullets()).stream().map(b -> truncateText(b, 120)).toList();
+            if (bullets.isEmpty() && ch.content() != null && !ch.content().isBlank()) {
+                bullets = List.of(truncateText(ch.content().trim(), 120));
+            }
+            int after = ch.afterPage() == null ? originalCount : Math.max(1, Math.min(originalCount, ch.afterPage()));
+            int index = Math.min(currentCount + 1, after + 1);
+            try {
+                insertTextPageAt(version, meta, content, index, title, bullets, ref, currentCount);
+                currentCount++;
+                applied++;
+            } catch (Exception e) {
+                log.warn("ai apply new page failed: {}", e.getMessage());
+                throw new BizException(500, "AI 补充页生成失败，请稍后重试");
+            }
+        }
+        saveVersionEdits(version, meta, content);
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("versionId", version.getId());
+        view.put("applied", applied);
+        view.put("pageCount", version.getPageCount());
+        return view;
+    }
+
+    // ---------------- 授课批注层 ----------------
+
+    public Map<String, Object> annotations(Long versionId) {
+        CoursewareVersion version = requireVersion(versionId);
+        Courseware courseware = requireCourseware(version.getCoursewareId());
+        requirePlayerAccess(version, courseware);
+        CoursewareAnnotation row = annotationMapper.selectOne(new LambdaQueryWrapper<CoursewareAnnotation>()
+                .eq(CoursewareAnnotation::getVersionId, versionId)
+                .eq(CoursewareAnnotation::getUserId, UserContext.userId())
+                .last("limit 1"));
+        Object pages = Map.of();
+        if (row != null && row.getPagesJson() != null && !row.getPagesJson().isBlank()) {
+            try {
+                pages = objectMapper.readValue(row.getPagesJson(), Map.class);
+            } catch (Exception ignored) {
+                pages = Map.of();
+            }
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("enabled", annotationSaveEnabled);
+        view.put("pages", pages);
+        return view;
+    }
+
+    public Map<String, Object> saveAnnotations(Long versionId, Map<String, Object> body) {
+        if (!annotationSaveEnabled) {
+            throw new BizException(403, "批注保存功能未开启");
+        }
+        CoursewareVersion version = requireVersion(versionId);
+        Courseware courseware = requireCourseware(version.getCoursewareId());
+        requirePlayerAccess(version, courseware);
+        Object pages = body == null ? null : body.get("pages");
+        if (!(pages instanceof Map<?, ?> map)) {
+            throw new BizException("批注数据格式不正确");
+        }
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(map);
+        } catch (Exception e) {
+            throw new BizException("批注保存失败");
+        }
+        if (json.length() > 1_500_000) {
+            throw new BizException("批注内容过大，请清理部分页面批注后再保存");
+        }
+        CoursewareAnnotation row = annotationMapper.selectOne(new LambdaQueryWrapper<CoursewareAnnotation>()
+                .eq(CoursewareAnnotation::getVersionId, versionId)
+                .eq(CoursewareAnnotation::getUserId, UserContext.userId())
+                .last("limit 1"));
+        LocalDateTime now = LocalDateTime.now();
+        if (row == null) {
+            row = new CoursewareAnnotation();
+            row.setOrgId(UserContext.orgId());
+            row.setCoursewareId(courseware.getId());
+            row.setVersionId(versionId);
+            row.setUserId(UserContext.userId());
+            row.setPagesJson(json);
+            row.setUpdatedAt(now);
+            annotationMapper.insert(row);
+        } else {
+            row.setPagesJson(json);
+            row.setUpdatedAt(now);
+            annotationMapper.updateById(row);
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("ok", true);
+        view.put("updatedAt", now);
+        return view;
+    }
+
     // ---------------- 内部工具 ----------------
+
+    private CoursewareDocMeta readMeta(CoursewareVersion version) {
+        if (version == null || version.getMetaJson() == null || version.getMetaJson().isBlank()) {
+            return new CoursewareDocMeta();
+        }
+        try {
+            CoursewareDocMeta meta = objectMapper.readValue(version.getMetaJson(), CoursewareDocMeta.class);
+            if (meta.pageTexts == null) {
+                meta.pageTexts = new ArrayList<>();
+            }
+            if (meta.media == null) {
+                meta.media = new LinkedHashMap<>();
+            }
+            return meta;
+        } catch (Exception e) {
+            return new CoursewareDocMeta();
+        }
+    }
+
+    private void normalizeMeta(CoursewareDocMeta meta, int pageCount) {
+        if (meta.pageTexts == null) {
+            meta.pageTexts = new ArrayList<>();
+        }
+        while (meta.pageTexts.size() < pageCount) {
+            meta.pageTexts.add("");
+        }
+        if (meta.pageTexts.size() > pageCount) {
+            meta.pageTexts = new ArrayList<>(meta.pageTexts.subList(0, pageCount));
+        }
+        Map<String, List<CoursewareDocMeta.Media>> fixed = new LinkedHashMap<>();
+        if (meta.media != null) {
+            for (Map.Entry<String, List<CoursewareDocMeta.Media>> entry : meta.media.entrySet()) {
+                try {
+                    int pageNo = Integer.parseInt(entry.getKey());
+                    if (pageNo >= 1 && pageNo <= pageCount && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                        fixed.put(String.valueOf(pageNo), entry.getValue());
+                    }
+                } catch (Exception ignored) {
+                    // 忽略非法页码
+                }
+            }
+        }
+        meta.media = fixed;
+    }
+
+    private String readTempMetaJson(String token, int pages) {
+        if (token == null || !token.matches("[a-zA-Z0-9]{8,64}")) {
+            return null;
+        }
+        Path file = storage.tempPages(token).resolve("meta.json");
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            CoursewareDocMeta meta = objectMapper.readValue(Files.readString(file), CoursewareDocMeta.class);
+            normalizeMeta(meta, pages);
+            return objectMapper.writeValueAsString(meta);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private List<Map<String, Object>> mediaViews(Long versionId, CoursewareDocMeta meta, int pageNo) {
+        List<CoursewareDocMeta.Media> list = meta.media.get(String.valueOf(pageNo));
+        if (list == null || list.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> views = new ArrayList<>();
+        for (CoursewareDocMeta.Media media : list) {
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("name", media.name);
+            view.put("type", media.type);
+            view.put("mime", media.mime);
+            view.put("label", media.label);
+            view.put("url", "/api/coursewares/pages/" + versionId + "/media/" + media.name);
+            views.add(view);
+        }
+        return views;
+    }
+
+    private CoursewareVersion requireEditableVersion(Long versionId) {
+        CoursewareVersion version = requireVersion(versionId);
+        Courseware courseware = requireCourseware(version.getCoursewareId());
+        boolean owner = Objects.equals(version.getCreatedBy(), UserContext.userId())
+                || Objects.equals(version.getOwnerId(), UserContext.userId());
+        if (!owner && !canManage(courseware)) {
+            throw new BizException(403, "只能修改自己创建的版本");
+        }
+        if (!List.of("DRAFT", "REJECTED").contains(version.getStatus())) {
+            throw new BizException("已提交审核或已生效的版本不能在线修改，请重新派生一版");
+        }
+        return version;
+    }
+
+    private void requirePlayerAccess(CoursewareVersion version, Courseware courseware) {
+        String role = UserContext.get().role();
+        if ("PARENT".equals(role) || !hasCoursewareAccess()) {
+            throw new BizException(403, "当前角色未开通课件库菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
+        }
+        boolean mine = "PERSONAL".equals(version.getOwnerType())
+                && Objects.equals(version.getOwnerId(), UserContext.userId());
+        if (mine || canManage(courseware)) {
+            return;
+        }
+        if (!"APPROVED".equals(version.getStatus())) {
+            throw new BizException(403, "该版本尚未通过审核");
+        }
+        if (!canTeach(courseware)) {
+            throw new BizException(403, "该课件未授权给你使用");
+        }
+    }
+
+    private VersionContent contentSafe(CoursewareVersion version) {
+        VersionContent raw = readContent(version.getContentJson());
+        Map<String, String> notes = raw == null || raw.notes() == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(raw.notes());
+        Map<String, List<PageOverlay>> overlays = new LinkedHashMap<>();
+        if (raw != null && raw.overlays() != null) {
+            for (Map.Entry<String, List<PageOverlay>> entry : raw.overlays().entrySet()) {
+                overlays.put(entry.getKey(), new ArrayList<>(entry.getValue() == null ? List.of() : entry.getValue()));
+            }
+        }
+        return new VersionContent(raw == null || raw.summary() == null ? "" : raw.summary(), notes, overlays);
+    }
+
+    private Map<String, String> sanitizeNotes(Map<String, String> notes, int pageCount) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (notes == null) {
+            return out;
+        }
+        for (Map.Entry<String, String> entry : notes.entrySet()) {
+            try {
+                int pageNo = Integer.parseInt(entry.getKey());
+                if (pageNo < 1 || pageNo > Math.max(1, pageCount)) {
+                    continue;
+                }
+                String value = entry.getValue() == null ? "" : truncateText(entry.getValue().trim(), 2000);
+                if (!value.isEmpty()) {
+                    out.put(String.valueOf(pageNo), value);
+                }
+            } catch (Exception ignored) {
+                // 忽略非法页码
+            }
+        }
+        return out;
+    }
+
+    private Map<String, List<PageOverlay>> sanitizeOverlays(Map<String, List<PageOverlay>> overlays, int pageCount) {
+        Map<String, List<PageOverlay>> out = new LinkedHashMap<>();
+        if (overlays == null) {
+            return out;
+        }
+        for (Map.Entry<String, List<PageOverlay>> entry : overlays.entrySet()) {
+            try {
+                int pageNo = Integer.parseInt(entry.getKey());
+                if (pageNo < 1 || pageNo > Math.max(1, pageCount)) {
+                    continue;
+                }
+                List<PageOverlay> list = new ArrayList<>();
+                List<PageOverlay> source = entry.getValue();
+                if (source != null) {
+                    for (PageOverlay ov : source) {
+                        if (ov == null) {
+                            continue;
+                        }
+                        String text = truncateText(ov.text() == null ? "" : ov.text().trim(), 500);
+                        if (text.isEmpty()) {
+                            continue;
+                        }
+                        String id = ov.id() == null || ov.id().isBlank()
+                                ? "ov-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8)
+                                : truncateText(ov.id().trim(), 40);
+                        list.add(new PageOverlay(id, text,
+                                clampNum(ov.x(), 0, 98, 10),
+                                clampNum(ov.y(), 0, 98, 50),
+                                clampNum(ov.w(), 4, 100, 40),
+                                clampNum(ov.fontSize(), 1.0, 12.0, 2.8),
+                                validHex(ov.color(), "FFFFFF"),
+                                validHex(ov.bg(), ""),
+                                ov.bold() != null && ov.bold()));
+                        if (list.size() >= 20) {
+                            break;
+                        }
+                    }
+                }
+                if (!list.isEmpty()) {
+                    out.put(String.valueOf(pageNo), list);
+                }
+            } catch (Exception ignored) {
+                // 忽略非法页码
+            }
+        }
+        return out;
+    }
+
+    private void saveVersionEdits(CoursewareVersion version, CoursewareDocMeta meta, VersionContent content) {
+        try {
+            version.setMetaJson(objectMapper.writeValueAsString(meta));
+            version.setContentJson(objectMapper.writeValueAsString(content));
+        } catch (Exception e) {
+            throw new BizException(500, "课件内容保存失败");
+        }
+        version.setUpdatedAt(LocalDateTime.now());
+        versionMapper.updateById(version);
+    }
+
+    private int[] referenceSize(String dirRef, int count) {
+        int width = 1280;
+        int height = 720;
+        try {
+            if (count > 0) {
+                Path first = storage.pageFile(dirRef, 1);
+                if (Files.isRegularFile(first)) {
+                    BufferedImage image = ImageIO.read(first.toFile());
+                    if (image != null) {
+                        width = image.getWidth();
+                        height = image.getHeight();
+                        image.flush();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 读取参考尺寸失败时使用默认 16:9
+        }
+        return new int[]{width, height};
+    }
+
+    private void shiftPagesUp(String dirRef, int count, int index) throws Exception {
+        for (int n = count; n >= index; n--) {
+            Path src = storage.pageFile(dirRef, n);
+            Path dst = storage.pageFile(dirRef, n + 1);
+            if (Files.exists(src)) {
+                Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    }
+
+    private void insertTextPageAt(CoursewareVersion version, CoursewareDocMeta meta, VersionContent content,
+                                  int index, String title, List<String> bullets, int[] ref, int count) throws Exception {
+        Path dir = storage.versionDir(version.getDirRef());
+        Path temp = dir.resolve("p-new-" + UUID.randomUUID().toString().replace("-", "") + ".jpg");
+        try {
+            CoursewarePageRenderer.render(temp, title, bullets, ref[0], ref[1], pageFontPath);
+            shiftPagesUp(version.getDirRef(), count, index);
+            Files.move(temp, storage.pageFile(version.getDirRef(), index), StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (Exception ignored) {
+                // 忽略临时文件
+            }
+        }
+        meta.pageTexts.add(index - 1, buildPageText(title, bullets));
+        meta.media = shiftPageMapInsert(meta.media, index);
+        content.notes = shiftPageMapInsert(content.notes, index);
+        content.overlays = shiftPageMapInsert(content.overlays, index);
+        version.setPageCount(count + 1);
+    }
+
+    private String buildPageText(String title, List<String> bullets) {
+        String text = title + (bullets == null || bullets.isEmpty() ? "" : " " + String.join(" ", bullets));
+        return truncateText(text, 2000);
+    }
+
+    private <T> Map<String, T> shiftPageMapInsert(Map<String, T> source, int index) {
+        Map<String, T> out = new LinkedHashMap<>();
+        if (source != null) {
+            for (Map.Entry<String, T> entry : source.entrySet()) {
+                try {
+                    int pageNo = Integer.parseInt(entry.getKey());
+                    if (pageNo < 1) {
+                        continue;
+                    }
+                    out.put(String.valueOf(pageNo >= index ? pageNo + 1 : pageNo), entry.getValue());
+                } catch (Exception ignored) {
+                    // 忽略非法页码
+                }
+            }
+        }
+        return out;
+    }
+
+    private <T> Map<String, T> shiftPageMapDelete(Map<String, T> source, int deletedPage) {
+        Map<String, T> out = new LinkedHashMap<>();
+        if (source != null) {
+            for (Map.Entry<String, T> entry : source.entrySet()) {
+                try {
+                    int pageNo = Integer.parseInt(entry.getKey());
+                    if (pageNo < 1 || pageNo == deletedPage) {
+                        continue;
+                    }
+                    out.put(String.valueOf(pageNo > deletedPage ? pageNo - 1 : pageNo), entry.getValue());
+                } catch (Exception ignored) {
+                    // 忽略非法页码
+                }
+            }
+        }
+        return out;
+    }
+
+    private <T> Map<String, T> swapPageMap(Map<String, T> source, int pageA, int pageB) {
+        Map<String, T> out = new LinkedHashMap<>();
+        if (source != null) {
+            for (Map.Entry<String, T> entry : source.entrySet()) {
+                try {
+                    int pageNo = Integer.parseInt(entry.getKey());
+                    int next = pageNo == pageA ? pageB : (pageNo == pageB ? pageA : pageNo);
+                    out.put(String.valueOf(next), entry.getValue());
+                } catch (Exception ignored) {
+                    // 忽略非法页码
+                }
+            }
+        }
+        return out;
+    }
+
+    private List<String> cleanBullets(List<String> source) {
+        List<String> out = new ArrayList<>();
+        if (source != null) {
+            for (String value : source) {
+                if (value == null) {
+                    continue;
+                }
+                String text = value.trim();
+                if (!text.isEmpty()) {
+                    out.add(text);
+                }
+                if (out.size() >= 8) {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private Integer clampPage(Integer pageNo, int pageCount) {
+        if (pageCount <= 0) {
+            return null;
+        }
+        int value = pageNo == null ? 1 : pageNo;
+        return Math.max(1, Math.min(pageCount, value));
+    }
+
+    private PageOverlay overlayForStyle(String text, String style) {
+        String id = "ov-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        return switch (style) {
+            case "TOP" -> new PageOverlay(id, text, 8.0, 6.0, 84.0, 2.6, "FFFFFF", "0F172A", false);
+            case "CENTER" -> new PageOverlay(id, text, 14.0, 38.0, 72.0, 3.0, "FFFFFF", "0F172A", false);
+            default -> new PageOverlay(id, text, 8.0, 78.0, 84.0, 2.6, "FFFFFF", "0F172A", false);
+        };
+    }
+
+    private Map<String, Object> fallbackAiResult(Courseware courseware, int pageCount) {
+        int total = Math.max(1, pageCount);
+        int first = 1;
+        int mid = Math.max(1, Math.min(total, (total + 1) / 2));
+        int last = total;
+        String subject = courseware.getSubject() == null || courseware.getSubject().isBlank()
+                ? "本课" : courseware.getSubject();
+
+        List<Map<String, Object>> suggestions = new ArrayList<>();
+        suggestions.add(suggestion("教学节奏优化", "教学节奏",
+                "围绕开场复习、重点讲解与收尾回顾，给当前课件补上可执行的节奏提示",
+                List.of("开场 2 分钟回顾旧知", "重点页放慢节奏并增加提问", "结尾留 2 分钟复述与作业说明"),
+                List.of(noteChange(first, "开场先用 1-2 分钟回顾上节内容，再自然过渡到本页主题。"),
+                        noteChange(mid, "讲解到本页重点时放慢节奏，先提问再总结，确认学生理解后再翻页。")),
+                List.of("第 " + first + " / " + mid + " 页页面内容与讲授备注", "公开教材通用教学法：导入—呈现—操练—输出—总结")));
+        suggestions.add(suggestion("课堂互动设计", "课堂互动",
+                "在关键页增加可操作的互动提问与即时反馈，提升学生开口与参与度",
+                List.of("重点页加入一问一答", "两人一组练习", "随机抽查并给出具体表扬"),
+                List.of(overlayChange(mid, "互动提问：请用" + subject + "本课重点说一句完整的话", "BOTTOM"),
+                        noteChange(mid, "本页安排 2 分钟同伴互问互答，老师巡场纠正发音与表达。")),
+                List.of("第 " + mid + " 页页面内容", "公开教材通用教学法：同伴互动与即时反馈")));
+        Map<String, Object> newPage = new LinkedHashMap<>();
+        newPage.put("type", "NEW_PAGE");
+        newPage.put("afterPage", last);
+        newPage.put("title", "课堂巩固与分层练习");
+        newPage.put("bullets", List.of("回顾本课核心词汇与句型", "完成 3 道基础巩固题", "分层挑战：用本课重点说 2-3 句话"));
+        suggestions.add(suggestion("补充分层练习页", "分层练习",
+                "在课件结尾补充一页课堂巩固与分层练习，方便当堂检测与课后布置",
+                List.of("基础题覆盖核心句型", "挑战题鼓励完整表达", "页面可直接投屏或圈画讲解"),
+                List.of(newPage),
+                List.of("当前课件共 " + total + " 页的页面文本", "公开教材通用教学法：课堂巩固与分层练习")));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("summary", "当前课件共 " + total + " 页，可从教学节奏、课堂互动、分层练习三个方向优化。");
+        result.put("suggestions", suggestions);
+        return result;
+    }
+
+    private Map<String, Object> suggestion(String title, String focus, String reason,
+                                           List<String> items, List<Map<String, Object>> changes,
+                                           List<String> basis) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("title", title);
+        s.put("focus", focus);
+        s.put("reason", reason);
+        s.put("items", items);
+        s.put("basis", basis);
+        s.put("changes", changes);
+        return s;
+    }
+
+    private Map<String, Object> noteChange(int pageNo, String content) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "NOTE");
+        m.put("pageNo", pageNo);
+        m.put("content", content);
+        return m;
+    }
+
+    private Map<String, Object> overlayChange(int pageNo, String content, String style) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", "OVERLAY");
+        m.put("pageNo", pageNo);
+        m.put("content", content);
+        m.put("style", style);
+        return m;
+    }
+
+    private Map<String, Object> normalizeAiResult(String content, Map<String, Object> fallback, int pageCount) {
+        JsonNode root = parseJsonNode(content);
+        List<Map<String, Object>> modelSuggestions = new ArrayList<>();
+        String summary = "";
+        if (root != null) {
+            summary = root.path("summary").asText("").trim();
+            JsonNode arr = root.path("suggestions");
+            if (arr.isArray()) {
+                for (JsonNode node : arr) {
+                    Map<String, Object> s = normalizeSuggestion(node, modelSuggestions.size() + 1, pageCount);
+                    if (s != null) {
+                        modelSuggestions.add(s);
+                    }
+                    if (modelSuggestions.size() >= 3) {
+                        break;
+                    }
+                }
+            }
+        }
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> fb = (List<Map<String, Object>>) fallback.getOrDefault("suggestions", List.of());
+        for (Map<String, Object> item : fb) {
+            if (modelSuggestions.size() >= 3) {
+                break;
+            }
+            modelSuggestions.add(item);
+        }
+        for (int i = 0; i < modelSuggestions.size(); i++) {
+            modelSuggestions.get(i).putIfAbsent("id", "s" + (i + 1));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("summary", summary.isBlank() ? String.valueOf(fallback.getOrDefault("summary", "")) : truncateText(summary, 200));
+        out.put("suggestions", modelSuggestions);
+        return out;
+    }
+
+    private Map<String, Object> normalizeSuggestion(JsonNode node, int index, int pageCount) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        String title = truncateText(node.path("title").asText("").trim(), 30);
+        if (title.isBlank()) {
+            title = "优化方案 " + index;
+        }
+        String focus = truncateText(node.path("focus").asText("").trim(), 20);
+        String reason = truncateText(node.path("reason").asText("").trim(), 160);
+        List<String> items = new ArrayList<>();
+        JsonNode itemsNode = node.path("items");
+        if (itemsNode.isArray()) {
+            for (JsonNode item : itemsNode) {
+                String text = truncateText(item.asText("").trim(), 120);
+                if (!text.isBlank()) {
+                    items.add(text);
+                }
+                if (items.size() >= 5) {
+                    break;
+                }
+            }
+        }
+        List<String> basis = new ArrayList<>();
+        JsonNode basisNode = node.path("basis");
+        if (basisNode.isArray()) {
+            for (JsonNode item : basisNode) {
+                String text = truncateText(item.asText("").trim(), 100);
+                if (!text.isBlank()) {
+                    basis.add(text);
+                }
+                if (basis.size() >= 4) {
+                    break;
+                }
+            }
+        }
+        if (basis.isEmpty()) {
+            basis.add("当前课件页面文本与讲授备注");
+            basis.add("公开教材通用教学法");
+        }
+        List<Map<String, Object>> changes = new ArrayList<>();
+        JsonNode changesNode = node.path("changes");
+        if (changesNode.isArray()) {
+            for (JsonNode change : changesNode) {
+                String type = change.path("type").asText("").trim().toUpperCase();
+                if ("NOTE".equals(type)) {
+                    Integer page = clampPage(change.path("pageNo").asInt(1), pageCount);
+                    String text = truncateText(change.path("content").asText("").trim(), 300);
+                    if (page != null && !text.isBlank()) {
+                        Map<String, Object> ch = new LinkedHashMap<>();
+                        ch.put("type", "NOTE");
+                        ch.put("pageNo", page);
+                        ch.put("content", text);
+                        changes.add(ch);
+                    }
+                } else if ("OVERLAY".equals(type)) {
+                    Integer page = clampPage(change.path("pageNo").asInt(1), pageCount);
+                    String text = truncateText(change.path("content").asText("").trim(), 80);
+                    String style = change.path("style").asText("BOTTOM").trim().toUpperCase();
+                    if (!List.of("TOP", "BOTTOM", "CENTER").contains(style)) {
+                        style = "BOTTOM";
+                    }
+                    if (page != null && !text.isBlank()) {
+                        Map<String, Object> ch = new LinkedHashMap<>();
+                        ch.put("type", "OVERLAY");
+                        ch.put("pageNo", page);
+                        ch.put("content", text);
+                        ch.put("style", style);
+                        changes.add(ch);
+                    }
+                } else if ("NEW_PAGE".equals(type)) {
+                    String newTitle = truncateText(change.path("title").asText("").trim(), 30);
+                    List<String> bullets = new ArrayList<>();
+                    JsonNode bulletsNode = change.path("bullets");
+                    if (bulletsNode.isArray()) {
+                        for (JsonNode bullet : bulletsNode) {
+                            String text = truncateText(bullet.asText("").trim(), 80);
+                            if (!text.isBlank()) {
+                                bullets.add(text);
+                            }
+                            if (bullets.size() >= 6) {
+                                break;
+                            }
+                        }
+                    }
+                    if (newTitle.isBlank() && bullets.isEmpty()) {
+                        continue;
+                    }
+                    Integer afterPage = clampPage(change.path("afterPage").asInt(pageCount), pageCount);
+                    Map<String, Object> ch = new LinkedHashMap<>();
+                    ch.put("type", "NEW_PAGE");
+                    ch.put("afterPage", afterPage == null ? 1 : afterPage);
+                    ch.put("title", newTitle.isBlank() ? "课堂补充" : newTitle);
+                    ch.put("bullets", bullets);
+                    changes.add(ch);
+                }
+                if (changes.size() >= 4) {
+                    break;
+                }
+            }
+        }
+        if (changes.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("id", "s" + index);
+        s.put("title", title);
+        s.put("focus", focus.isBlank() ? "改版优化" : focus);
+        s.put("reason", reason);
+        s.put("items", items);
+        s.put("basis", basis);
+        s.put("changes", changes);
+        return s;
+    }
+
+    private JsonNode parseJsonNode(String content) {
+        if (content == null || content.isBlank()) {
+            return null;
+        }
+        String text = content.trim();
+        if (text.startsWith("```")) {
+            text = text.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "");
+        }
+        int start = text.indexOf('{');
+        int end = text.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(text.substring(start, end + 1));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String truncateText(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+
+    private double clampNum(Double value, double min, double max, double fallback) {
+        double num = value == null || value.isNaN() ? fallback : value;
+        return Math.max(min, Math.min(max, num));
+    }
+
+    private String validHex(String value, String fallback) {
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        String hex = value.trim();
+        if (hex.startsWith("#")) {
+            hex = hex.substring(1);
+        }
+        return hex.matches("[0-9a-fA-F]{6}") ? hex.toUpperCase() : fallback;
+    }
 
     public Courseware requireCourseware(Long id) {
         Courseware courseware = id == null ? null : coursewareMapper.selectById(id);
@@ -1146,27 +2326,30 @@ public class CoursewareService {
         if ("PLATFORM".equals(courseware.getVisibility())) {
             return scopeService.isPlatformAdmin();
         }
-        return scopeService.isBoss() || scopeService.isPlatformAdmin();
+        if (scopeService.isBoss() || scopeService.isPlatformAdmin()) {
+            return true;
+        }
+        return scopeService.hasMenu("/pc/courseware-review");
     }
 
     private boolean canTeach(Courseware courseware) {
         if (canManage(courseware)) {
             return true;
         }
-        if (!scopeService.isTeacher()) {
-            return false;
+        if (scopeService.hasMenu("/pc/coursewares")) {
+            return matchesGrant(courseware, false);
         }
-        return matchesGrant(courseware, false);
+        return false;
     }
 
     private boolean canDerive(Courseware courseware) {
         if (canManage(courseware)) {
             return true;
         }
-        if (!scopeService.isTeacher()) {
-            return false;
+        if (scopeService.hasMenu("/pc/coursewares")) {
+            return matchesGrant(courseware, true);
         }
-        return matchesGrant(courseware, true);
+        return false;
     }
 
     /**
@@ -1256,16 +2439,34 @@ public class CoursewareService {
         }
     }
 
+    /** 课件查看 / 授课 / 改版：校长、平台管理员，或角色菜单里勾选了课件库 / 教研审核 */
+    private boolean hasCoursewareAccess() {
+        return scopeService.isBoss() || scopeService.isPlatformAdmin()
+                || scopeService.hasMenu("/pc/coursewares") || scopeService.hasMenu("/pc/courseware-review");
+    }
+
+    /** 教研审核 / 基线维护 / 授权 / 导入私海：校长、平台管理员，或勾选了教研审核菜单 */
+    private boolean canReview() {
+        return scopeService.isBoss() || scopeService.isPlatformAdmin()
+                || scopeService.hasMenu("/pc/courseware-review");
+    }
+
+    /** 访问日志：校长、平台管理员，或勾选了访问日志菜单 */
+    private boolean canViewLogs() {
+        return scopeService.isBoss() || scopeService.isPlatformAdmin()
+                || scopeService.hasMenu("/pc/courseware-logs");
+    }
+
     private void requireManager() {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可执行该操作");
+        if (!canReview()) {
+            throw new BizException(403, "当前角色未开通教研审核菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
     }
 
     private void requireCoursewareRole() {
         String role = UserContext.get().role();
-        if ("PARENT".equals(role) || "SALES".equals(role)) {
-            throw new BizException(403, "仅校长、老师与平台管理员可操作课件");
+        if ("PARENT".equals(role) || !hasCoursewareAccess()) {
+            throw new BizException(403, "当前角色未开通课件库菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
     }
 

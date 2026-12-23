@@ -91,7 +91,8 @@ public class CreditController {
         return Result.ok(creditService.recharges(readableOrgId(orgId), limit));
     }
 
-    public record RuleRequest(String name, Integer credits, Boolean enabled, String description, Long orgId) {
+    public record RuleRequest(String name, Integer credits, Boolean enabled, String description, Long orgId,
+                              String billingMode, Boolean highCost, List<String> authorizedRoles) {
     }
 
     @PutMapping("/credits/rules/{action}")
@@ -102,9 +103,10 @@ public class CreditController {
         http.setAttribute(OperationLogInterceptor.AUDIT_ORG_ATTR, org.getId());
         Map<String, Object> before = ruleSnapshot(org.getId(), action);
         Map<String, Object> result = creditService.updateRule(org.getId(), action, request.name(),
-                request.credits(), request.enabled(), request.description());
+                request.credits(), request.enabled(), request.description(), request.billingMode(),
+                request.highCost(), request.authorizedRoles());
         http.setAttribute(OperationLogInterceptor.AUDIT_DETAIL_ATTR,
-                "目标企业：" + orgLabel(org) + "；扣分规则「" + action + "」"
+                "目标企业：" + orgLabel(org) + "；功能计费规则「" + action + "」"
                         + snapshotText(before) + " → " + ruleText(result)
                         + "；操作人：" + operatorLabel());
         return Result.ok(result);
@@ -271,6 +273,7 @@ public class CreditController {
                     Map<String, Object> view = new LinkedHashMap<>();
                     view.put("credits", rule.getCredits());
                     view.put("enabled", rule.getEnabled() == null || rule.getEnabled() == 1);
+                    view.put("billingMode", CreditService.normalizeMode(rule.getBillingMode()));
                     return view;
                 })
                 .orElse(null);
@@ -280,11 +283,13 @@ public class CreditController {
         if (before == null) {
             return "新建规则";
         }
-        return "扣分 " + before.get("credits") + "、" + enabledText(Boolean.TRUE.equals(before.get("enabled")));
+        return "单价 " + before.get("credits") + " 积分/" + CreditService.billingUnitName(String.valueOf(before.get("billingMode")))
+                + "、" + enabledText(Boolean.TRUE.equals(before.get("enabled")));
     }
 
     private String ruleText(Map<String, Object> rule) {
-        return "扣分 " + rule.get("credits") + "、" + enabledText(Boolean.TRUE.equals(rule.get("enabled")));
+        return "单价 " + rule.get("credits") + " 积分/" + rule.get("unitName")
+                + "、" + enabledText(Boolean.TRUE.equals(rule.get("enabled")));
     }
 
     private String orgLabel(Org org) {
@@ -311,8 +316,8 @@ public class CreditController {
     }
 
     private void requireManage() {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可查看积分与套餐");
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.hasMenu("/pc/credits")) {
+            throw new BizException(403, "当前角色未开通 AI 积分与套餐菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
     }
 }

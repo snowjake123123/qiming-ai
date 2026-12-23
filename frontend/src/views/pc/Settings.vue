@@ -877,7 +877,7 @@
           <span v-if="unitDirtyCount('action-perms')" class="dirty-badge">动作已改 {{ unitDirtyCount('action-perms') }} 项</span>
         </div>
         <span class="spacer"></span>
-        <span class="small muted">同一角色的菜单、字段与动作同页维护、一起保存；不改变登录账号的角色</span>
+        <span class="small muted">同一角色的菜单、字段与动作同页维护、一起保存；新增角色后到「角色与员工」给员工分配角色</span>
       </div>
       <div v-if="unitStatus['role-perm'] === 'error' || unitStatus['action-perms'] === 'error'" class="unit-error">
         {{ unitStatus['role-perm'] === 'error' ? '权限配置' : '动作权限' }}读取失败：
@@ -886,8 +886,8 @@
                 @click="reloadUnit(unitStatus['role-perm'] === 'error' ? 'role-perm' : 'action-perms')">重试读取</button>
       </div>
       <div class="small muted" style="margin-top: 4px">
-        校长与平台管理员始终拥有全部菜单与字段，不可编辑；菜单与字段在下次登录生效。
-        动作权限对校长也可调整，但「改权限配置」「改角色」不能关闭，避免把机构锁死。
+        校长与平台管理员始终拥有全部菜单与字段，不可编辑；菜单与字段在下次登录或刷新后生效。
+        菜单只按本页勾选结果展示，不再做第二层角色过滤；动作权限对校长也可调整，但「改权限配置」「改角色」不能关闭，避免把机构锁死。
       </div>
 
       <div class="role-grid" style="margin-top: 14px">
@@ -917,16 +917,18 @@
         <div class="perm-block">
           <div class="perm-block-title">菜单可见</div>
           <div class="row" style="gap: 8px; flex-wrap: wrap; margin-top: 8px">
-            <button type="button" class="seg-toggle" :class="{ on: permMenuAll }" @click="toggleAllMenus">
-              {{ permMenuAll ? '✓ 全部菜单（不限制）' : '全部菜单（不限制）' }}
-            </button>
-            <span class="small muted">{{ permMenuAll ? '该角色可见全部菜单' : `已限定 ${permForm.menus.length} 个菜单` }}</span>
+            <span class="small muted">
+              已选 {{ permForm.menus.length }} / {{ permMenus.length }} 个菜单；勾选哪些，该角色登录后就只看到并进入哪些菜单
+            </span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-sm" @click="toggleAllMenusChecked(true)">全选</button>
+            <button type="button" class="btn btn-sm" @click="toggleAllMenusChecked(false)">清空</button>
+          </div>
+          <div class="small muted" style="margin-top: 4px">
+            工作台为登录默认页始终可见；保存后该角色的账号下次登录或刷新后生效，不勾选任何菜单时保存后仅可见工作台。
           </div>
           <div v-if="permErrors.menus" class="field-error">{{ permErrors.menus }}</div>
-          <div v-if="permMenuAll" class="info-line" style="margin-top: 10px">
-            当前为「全部菜单（不限制）」：该角色可见全部菜单，不做单项限制。关闭上方开关后，可按分组勾选需要显示的菜单。
-          </div>
-          <div v-else class="perm-menu-groups">
+          <div class="perm-menu-groups">
             <label class="perm-menu-item perm-menu-all">
               <input type="checkbox" :checked="permMenuAllSelected" :indeterminate.prop="permMenuPartSelected"
                      @change="toggleAllMenusChecked($event.target.checked)" />
@@ -940,8 +942,10 @@
                 <span class="small muted">{{ menuGroupCount(group.items) }} / {{ group.items.length }}</span>
               </label>
               <div class="perm-menus">
-                <label v-for="menu in group.items" :key="menu.path" class="perm-menu-item">
-                  <input v-model="permForm.menus" type="checkbox" :value="menu.path" @change="permMenuAll = false" />
+                <label v-for="menu in group.items" :key="menu.path" class="perm-menu-item"
+                       :class="{ 'is-locked': menu.path === '/pc/dashboard' }">
+                  <input v-model="permForm.menus" type="checkbox" :value="menu.path"
+                         :disabled="menu.path === '/pc/dashboard'" />
                   <span>{{ menu.label }}</span>
                 </label>
               </div>
@@ -1103,7 +1107,7 @@
     <div class="card" style="margin-top: 16px" id="set-links">
       <div class="card-title">其他设置入口</div>
       <div class="small muted" style="margin-top: 4px">
-        员工与岗位、客服账号、机构知识库、营销数据、礼品与体验课在左侧导航均有同名入口，本页不再重复列出。
+        角色与员工、客服账号、机构知识库、营销数据、礼品与体验课在左侧导航均有同名入口，本页不再重复列出。
         设置页只保留规则、收款、权限与维护类配置。
       </div>
     </div>
@@ -2368,14 +2372,14 @@ onMounted(async () => {
 const permRoles = ref({})
 const permMenus = ref([])
 const permRole = ref('SALES')
-// 菜单按业务分组展示，组头与全选支持半选状态，避免 52 项平铺无从下手
+// 菜单按业务分组展示，组头与全选支持半选状态；覆盖后端 MENU_CATALOG 全部菜单
 const MENU_GROUP_RULES = [
-  { title: '工作台', paths: ['/pc/dashboard', '/pc/todos'] },
-  { title: '线索与营销', paths: ['/pc/leads', '/pc/dormant', '/pc/channels', '/pc/intake', '/pc/quality', '/pc/scripts', '/pc/trials', '/pc/referrals', '/pc/assets', '/pc/marketing', '/pc/marketing-data', '/pc/wecom'] },
-  { title: '教务与课程', paths: ['/pc/courses', '/pc/coursewares', '/pc/lessons', '/pc/courseware-review', '/pc/courseware-logs', '/pc/classes', '/pc/schedule-board', '/pc/one-on-one'] },
-  { title: '学员与考勤', paths: ['/pc/students', '/pc/leave', '/pc/makeups', '/pc/student-changes', '/pc/message-center', '/pc/checkin', '/pc/feedback', '/pc/homework', '/pc/album', '/pc/assessments', '/pc/assessment', '/pc/growth', '/pc/survey', '/pc/parent-meetings'] },
-  { title: '财务与订单', paths: ['/pc/orders', '/pc/renewals', '/pc/inventory', '/pc/purchase', '/pc/notices', '/pc/reports', '/pc/payroll', '/pc/credits'] },
-  { title: '组织与设置', paths: ['/pc/campuses', '/pc/staff', '/pc/wecom-accounts', '/pc/wechat-mp', '/pc/knowledge', '/pc/import', '/pc/settings', '/pc/platform'] }
+  { title: '概览与消息', paths: ['/pc/dashboard', '/pc/todos', '/pc/message-center', '/pc/reports', '/pc/month-close', '/pc/pay-reconcile', '/pc/tv'] },
+  { title: '招生与营销', paths: ['/pc/leads', '/pc/trials', '/pc/channels', '/pc/intake', '/pc/dormant', '/pc/wecom', '/pc/wecom-accounts', '/pc/quality', '/pc/scripts', '/pc/referrals', '/pc/assets', '/pc/marketing', '/pc/marketing-data'] },
+  { title: '教学教务', paths: ['/pc/courses', '/pc/materials', '/pc/coursewares', '/pc/lessons', '/pc/courseware-review', '/pc/courseware-logs', '/pc/classes', '/pc/schedule-board', '/pc/one-on-one'] },
+  { title: '学员与家校', paths: ['/pc/students', '/pc/leave', '/pc/notices', '/pc/makeups', '/pc/student-changes', '/pc/checkin', '/pc/feedback', '/pc/homework', '/pc/album', '/pc/assessments', '/pc/assessment', '/pc/growth', '/pc/survey', '/pc/parent-meetings'] },
+  { title: '财务与物资', paths: ['/pc/orders', '/pc/renewals', '/pc/promotions', '/pc/shop', '/pc/payroll', '/pc/inventory', '/pc/purchase'] },
+  { title: '组织与系统', paths: ['/pc/campuses', '/pc/staff', '/pc/wechat-mp', '/pc/knowledge', '/pc/import', '/pc/credits', '/pc/settings', '/pc/platform'] }
 ]
 const permMenuGroups = computed(() => {
   const groups = MENU_GROUP_RULES.map((rule) => ({
@@ -2394,13 +2398,17 @@ const menuGroupPart = (items) => {
   const count = menuGroupCount(items)
   return count > 0 && count < items.length
 }
-const permMenuAllSelected = computed(() => permMenus.value.length > 0 && permForm.menus.length === permMenus.value.length)
-const permMenuPartSelected = computed(() => permForm.menus.length > 0 && permForm.menus.length < permMenus.value.length)
+const permMenuAllSelected = computed(() => permMenus.value.length > 0
+  && permMenus.value.every((menu) => permForm.menus.includes(menu.path)))
+const permMenuPartSelected = computed(() => !permMenuAllSelected.value
+  && permMenus.value.some((menu) => permForm.menus.includes(menu.path)))
 const toggleAllMenusChecked = (checked) => {
-  permForm.menus = checked ? permMenus.value.map((menu) => menu.path) : []
+  delete permErrors.menus
+  permForm.menus = checked ? permMenus.value.map((menu) => menu.path) : ['/pc/dashboard']
 }
 const toggleMenuGroup = (items, checked) => {
-  const paths = items.map((item) => item.path)
+  // 工作台是登录默认页，始终保留勾选，避免出现“看不到工作台”的配置
+  const paths = items.map((item) => item.path).filter((path) => path !== '/pc/dashboard')
   if (checked) permForm.menus = [...new Set([...permForm.menus, ...paths])]
   else permForm.menus = permForm.menus.filter((path) => !paths.includes(path))
 }
@@ -2409,39 +2417,24 @@ const permSaving = ref(false)
 const permReason = ref('')
 const permErrors = reactive({})
 const permForm = reactive({ menus: [], export: true, studentPhone: true, builtin: false, custom: false })
-// 菜单“全选”显式化：一个都不勾选的旧语义是“不限制”，容易被误读为“全部禁止”
-const permMenuAll = ref(true)
 
 const permHint = computed(() => {
   if (permForm.builtin) {
     return `菜单与字段全量 · 动作${actionRoleConfigurable.value ? '可调整' : '不适用'}`
   }
-  const menuText = permMenuAll.value ? '全部菜单' : `限定 ${permForm.menus.length} 个菜单`
-  return `${menuText} · 导出${permForm.export ? '允许' : '禁止'} · 家长手机号${permForm.studentPhone ? '明文' : '脱敏'}`
+  return `已选 ${permForm.menus.length} 个菜单 · 导出${permForm.export ? '允许' : '禁止'} · 家长手机号${permForm.studentPhone ? '明文' : '脱敏'}`
 })
 
 // 切换角色时把表单同步成该角色已保存的配置
 const applyRole = () => {
   const config = permRoles.value[permRole.value]
   if (!config) return
-  permForm.menus = [...(config.menus || [])]
+  // 菜单勾选哪些就生效哪些（allowlist）；工作台固定保留
+  permForm.menus = [...new Set(['/pc/dashboard', ...(config.menus || [])])]
   permForm.export = config.export !== false
   permForm.studentPhone = (config.fields || {}).studentPhone !== false
   permForm.builtin = Boolean(config.builtin)
   permForm.custom = Boolean(config.custom)
-  permMenuAll.value = permForm.menus.length === 0
-}
-
-const toggleAllMenus = () => {
-  delete permErrors.menus
-  if (permMenuAll.value) {
-    // 从“不限”切到“限定”：先列出全部菜单，再由用户取消不需要的项
-    permMenuAll.value = false
-    permForm.menus = permMenus.value.map((menu) => menu.path)
-  } else {
-    permMenuAll.value = true
-    permForm.menus = []
-  }
 }
 
 watch(permRole, () => {
@@ -2529,7 +2522,7 @@ const addRole = async () => {
   permSaving.value = true
   try {
     const data = await permissionApi.save({
-      role, label: role, menus: [], export: true, fields: { studentPhone: true }
+      role, label: role, menus: ['/pc/dashboard'], export: true, fields: { studentPhone: true }
     }, permReason.value.trim())
     permRoles.value = data.roles || permRoles.value
     permMenus.value = data.menus || permMenus.value
@@ -2540,7 +2533,7 @@ const addRole = async () => {
     permReason.value = ''
     applyRole()
     markUnitReady('role-perm')
-    notify('角色已新增，勾选菜单后使用底部保存条保存即可生效')
+    notify('角色已新增，请勾选该角色可见菜单并保存；之后到「角色与员工」给员工分配该角色')
   } catch (e) {
     notify(e.message)
   } finally {
@@ -2551,7 +2544,7 @@ const addRole = async () => {
 const removeRole = async () => {
   const confirmed = await openDialog({
     title: '删除自建角色',
-    message: `删除角色「${permRole.value}」的权限配置？删除后该角色恢复默认权限。`,
+    message: `删除角色「${permRole.value}」？删除后该角色将从「角色与员工」的角色下拉中移除；若仍有员工使用该角色会先被拦截。`,
     confirmText: '删除角色',
     danger: true
   })
@@ -2917,13 +2910,9 @@ const cancelSave = () => {
   return error
 }
 
-// 显式勾选模式下不允许空列表：后端把空菜单当成“不限制”，会与界面语义相反
+// 菜单为显式 allowlist：允许只保留工作台（相当于除了工作台看不到其他菜单）
 const validateRolePerm = () => {
   const reasonOk = validatePermReason()
-  if (!permMenuAll.value && !permForm.menus.length) {
-    permErrors.menus = '至少选择一个菜单；若不想限制菜单，请开启「全部菜单（不限制）」'
-    return false
-  }
   delete permErrors.menus
   return reasonOk
 }

@@ -4,7 +4,10 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -152,6 +155,78 @@ public class CoursewareController {
                                        @RequestParam("pt") String playToken,
                                        HttpServletRequest request) {
         return image(coursewareService.page(playToken, versionId, pageNo, request));
+    }
+
+    @GetMapping("/pages/{versionId}/media/{name}")
+    public ResponseEntity<Resource> media(@PathVariable Long versionId, @PathVariable String name,
+                                          @RequestParam("pt") String playToken) {
+        CoursewareService.MediaFile file = coursewareService.media(playToken, versionId, name);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(file.contentType()))
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .body(new FileSystemResource(file.path()));
+    }
+
+    // ---------------- 在线轻编辑 / AI 改版建议 / 批注层 ----------------
+
+    @GetMapping("/versions/{versionId}/edit")
+    public Result<Map<String, Object>> editData(@PathVariable Long versionId) {
+        return Result.ok(coursewareService.editData(versionId));
+    }
+
+    @PostMapping("/versions/{versionId}/pages/text")
+    public Result<Map<String, Object>> addTextPage(@PathVariable Long versionId,
+                                                   @RequestBody CoursewareService.TextPageRequest request) {
+        return Result.ok(coursewareService.addTextPage(versionId, request));
+    }
+
+    @PostMapping("/versions/{versionId}/pages/image")
+    public Result<Map<String, Object>> addImagePage(@PathVariable Long versionId,
+                                                    @RequestParam("file") MultipartFile file,
+                                                    @RequestParam(required = false) Integer index) {
+        return Result.ok(coursewareService.addImagePage(versionId, file, index));
+    }
+
+    @PostMapping("/versions/{versionId}/pages/{pageNo}/replace")
+    public Result<Map<String, Object>> replacePage(@PathVariable Long versionId, @PathVariable int pageNo,
+                                                   @RequestParam("file") MultipartFile file) {
+        return Result.ok(coursewareService.replacePageImage(versionId, pageNo, file));
+    }
+
+    @DeleteMapping("/versions/{versionId}/pages/{pageNo}")
+    public Result<Map<String, Object>> deletePage(@PathVariable Long versionId, @PathVariable int pageNo) {
+        return Result.ok(coursewareService.deletePage(versionId, pageNo));
+    }
+
+    @PostMapping("/versions/{versionId}/pages/{pageNo}/move")
+    public Result<Map<String, Object>> movePage(@PathVariable Long versionId, @PathVariable int pageNo,
+                                                @RequestBody Map<String, Object> body) {
+        String direction = body == null ? null : String.valueOf(body.getOrDefault("direction", ""));
+        return Result.ok(coursewareService.movePage(versionId, pageNo, direction));
+    }
+
+    @PostMapping("/versions/{versionId}/ai-suggest")
+    public Result<Map<String, Object>> aiSuggest(@PathVariable Long versionId) {
+        return Result.ok(coursewareService.aiSuggest(versionId));
+    }
+
+    @PostMapping("/versions/{versionId}/ai-apply")
+    public Result<Map<String, Object>> aiApply(@PathVariable Long versionId,
+                                               @RequestBody CoursewareService.AiApplyRequest request) {
+        return Result.ok(coursewareService.aiApply(versionId, request));
+    }
+
+    @GetMapping("/versions/{versionId}/annotations")
+    public Result<Map<String, Object>> annotations(@PathVariable Long versionId) {
+        return Result.ok(coursewareService.annotations(versionId));
+    }
+
+    @PutMapping("/versions/{versionId}/annotations")
+    public Result<Map<String, Object>> saveAnnotations(@PathVariable Long versionId,
+                                                       @RequestBody Map<String, Object> body) {
+        return Result.ok(coursewareService.saveAnnotations(versionId, body));
     }
 
     @PostMapping("/access")

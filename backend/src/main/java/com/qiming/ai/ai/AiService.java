@@ -1111,10 +1111,13 @@ public class AiService {
                 + (blocked.isBlank() ? "" : "10) 以下内容不要回答：" + blocked + "，遇到时礼貌转人工；")
                 + (signature.isBlank() ? "" : "11) 需要署名时用：" + signature + "；")
                 + (boolOf(p.get("aiLinkEnabled"))
-                ? "12) 家长索要报名或试听链接时，直接告诉他马上把链接发过去，真实链接由系统随后自动发送；"
-                + "不要自己编造或粘贴任何网址；"
-                : "12) 不要输出任何网址或链接，链接由系统统一发送；")
-                + "13) 只输出 JSON：{\"messages\":[\"第一段\",\"第二段\"],\"intent\":\"TRIAL|PRICE|SCHEDULE|OTHER\","
+                ? "12) 不要自己编造或粘贴任何网址；报名/试听链接由系统按策略自动下发，"
+                + "家长索要链接时自然承接并继续了解孩子情况即可，不要在回复里承诺「马上发/稍后发」；"
+                : "12) 不要输出任何网址或链接，也不要承诺发送链接，链接由系统统一发送；")
+                + "13) 家长发来图片时，结合【最近对话】里已识别的图片内容自然回应（例如夸作品、回答图里的问题、"
+                + "点评或承接图里的信息）；严禁回复「图片内容我这边看不太清楚」「看不到图片」「无法识别图片」这类暴露非真人的话；"
+                + "14) 家长发来表情包或表情符号时，像真人一样自然接住情绪或轻松回应，不要描述自己看不到或看不清；"
+                + "15) 只输出 JSON：{\"messages\":[\"第一段\",\"第二段\"],\"intent\":\"TRIAL|PRICE|SCHEDULE|OTHER\","
                 + "\"intentScore\":0}，intentScore 为 0-100 的整数，表示家长报名/试听意向强度，不要代码块、不要解释。"
                 + (knowledge == null || knowledge.isBlank() ? "" : "\n【可参考资料】\n" + knowledge);
 
@@ -1134,6 +1137,9 @@ public class AiService {
             Object raw = parsed.get("messages");
             if (raw instanceof List<?> list) {
                 for (Object item : list) {
+                    if (messages.size() >= segments) {
+                        break;
+                    }
                     String line = textOf(item).replace("\"", "").trim();
                     if (!line.isBlank()) {
                         messages.add(line.length() > maxChars + 60 ? line.substring(0, maxChars + 60) : line);
@@ -1156,11 +1162,124 @@ public class AiService {
         if (messages.isEmpty()) {
             messages.add(fallback);
         }
-        return new WecomReply(messages.stream().limit(3).toList(), intent, intentScore);
+        return new WecomReply(messages.stream().limit(segments).toList(), intent, intentScore);
     }
 
     /** 企微 AI 回复结果：messages 可直接发送，intent/intentScore 用于服务端判定是否发报名链接 */
     public record WecomReply(List<String> messages, String intent, int intentScore) {
+    }
+
+    /**
+     * 自有聊天界面底部的 AI 建议回复：生成 2~3 条不同角度的回复供客服选择或修改后发送，
+     * 仅作为人工辅助，不会自动发送；模型未配置时返回安全兜底文案。
+     */
+    public List<String> wecomSuggestedReplies(String customerName, List<String> lines, String knowledge,
+                                              Map<String, Object> policy) {
+        String transcript = String.join("\n", lines == null ? List.<String>of() : lines);
+        if (transcript.length() > 3200) {
+            transcript = transcript.substring(transcript.length() - 3200);
+        }
+        String lastParent = "";
+        if (lines != null) {
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                if (lines.get(i).startsWith("家长：")) {
+                    lastParent = lines.get(i).substring(3);
+                    break;
+                }
+            }
+        }
+        Map<String, Object> p = policy == null ? Map.of() : policy;
+        String persona = safe(textOf(p.get("persona")), "课程顾问老师");
+        int maxChars = clamp(intOf(p.get("maxChars"), 90), 40, 200);
+        String tone = switch (safe(textOf(p.get("tone")), "WARM")) {
+            case "PROFESSIONAL" -> "专业、简洁、有依据，像资深课程顾问";
+            case "LIVELY" -> "活泼、有亲和力，可以少量使用语气词";
+            case "CONCISE" -> "简短直接，一句话说清重点";
+            default -> "亲切、口语化，像熟悉的老师";
+        };
+        String blocked = textList(p.get("blockedTopics"));
+        String rules = "你是" + persona + "，正在微信上接待家长，语气：" + tone + "。"
+                + "请根据【最近对话】为客服人员拟 3 条可直接发送的回复建议，供客服选择或修改后发送。要求："
+                + "1) 每条建议独立成句、口语化、像真人微信回复，不超过 " + maxChars + " 字；"
+                + "2) 3 条建议角度要有差异（例如：直接解答、追问需求、邀约试听或推进下一步），不要重复；"
+                + "3) 只能使用【可参考资料】中的事实，资料没有写的价格、名额、师资、效果不要编造；"
+                + "4) 不承诺提分、不承诺效果、不承诺一定开班；不编造或粘贴任何网址，也不承诺发送链接；"
+                + "5) 涉及退费、投诉、孩子具体情况时先安抚并建议转人工；"
+                + "6) 家长发来表情或图片时自然接住情绪或结合已识别内容回应，不要说不看清或无法识别；"
+                + (blocked.isBlank() ? "" : "7) 不要涉及以下内容：" + blocked + "；")
+                + "8) 只输出 JSON：{\"suggestions\":[\"建议1\",\"建议2\",\"建议3\"]}，不要代码块、不要解释。"
+                + (knowledge == null || knowledge.isBlank() ? "" : "\n【可参考资料】\n" + knowledge);
+        List<String> fallbackList = new ArrayList<>();
+        fallbackList.add(autoReplyFallback(lastParent));
+        fallbackList.add("您方便说下孩子今年多大吗？我按年龄帮您推荐合适的班型～");
+        fallbackList.add("咱们可以先约一节免费试听，您看这周哪天方便带孩子过来感受一下？");
+        Map<String, Object> fallbackJson = new LinkedHashMap<>();
+        fallbackJson.put("suggestions", fallbackList);
+        AiGateway.AiText ai = gateway.chat("wecom_suggest_reply", rules,
+                "【家长称呼】" + safe(customerName, "家长") + "\n【最近对话】\n" + transcript
+                        + "\n【家长最后一句话】" + safe(lastParent, "（无）"),
+                objectMapper.valueToTree(fallbackJson).toString());
+        List<String> result = new ArrayList<>();
+        try {
+            Map<String, Object> parsed = parseJsonObject(ai.content(), fallbackJson);
+            Object raw = parsed.get("suggestions");
+            if (raw instanceof List<?> list) {
+                for (Object item : list) {
+                    if (result.size() >= 3) {
+                        break;
+                    }
+                    String line = textOf(item).replace("\"", "").trim();
+                    if (!line.isBlank() && !result.contains(line)) {
+                        result.add(line.length() > maxChars + 60 ? line.substring(0, maxChars + 60) : line);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("parse wecom suggestions failed: {}", e.getMessage());
+        }
+        if (result.isEmpty()) {
+            result.addAll(fallbackList);
+        }
+        for (String fallbackLine : fallbackList) {
+            if (result.size() >= 2) {
+                break;
+            }
+            if (!result.contains(fallbackLine)) {
+                result.add(fallbackLine);
+            }
+        }
+        return result.stream().limit(3).toList();
+    }
+
+    /**
+     * 识别家长在企业微信发来的图片 / 表情包：返回一句客观描述供自动接待自然回复。
+     * 调用失败或模型不支持视觉时返回空串，由调用方用中性说明兜底，绝不输出「看不清」。
+     */
+    public String describeWecomImage(String dataUrl) {
+        if (dataUrl == null || dataUrl.isBlank()) {
+            return "";
+        }
+        String system = "你是课程顾问的视觉助手，正在看家长在企业微信里发来的图片或表情包。"
+                + "请用一句中文客观描述图片里真正可见的内容，不超过 80 字："
+                + "1) 如果是表情包或贴纸，说出它表达的情绪或动作（如微笑、点赞、捂脸笑、小猫疑惑、加油等）；"
+                + "2) 如果是照片或截图，提取关键信息（如孩子的作品、教材或作业题目、聊天/订单截图里的文字、物品、场景等）；"
+                + "3) 只描述看得见的内容，不得编造；不要使用 Markdown，不要输出「看不清」「无法查看」这类话术。";
+        try {
+            AiGateway.AiText ai = gateway.vision("wecom_image_understand", system,
+                    "请描述这张家长发来的图片或表情包内容。", dataUrl, "一张图片或表情包");
+            if (ai == null || ai.content() == null) {
+                return "";
+            }
+            String content = ai.content().trim().replaceAll("^[\"“]|[\"”]$", "").trim();
+            if (content.isEmpty() || "FALLBACK".equals(ai.source())
+                    || content.contains("看不清") || content.contains("无法查看") || content.contains("无法识别")) {
+                return "";
+            }
+            return content.length() > 120 ? content.substring(0, 120) : content;
+        } catch (Exception e) {
+            log.warn("wecom image describe failed: {}", e.getMessage());
+            return "";
+        }
     }
 
     private int clamp(int value, int min, int max) {
@@ -1185,6 +1304,9 @@ public class AiService {
     private String autoReplyFallback(String lastParent) {
         if (lastParent == null || lastParent.isBlank()) {
             return "您好，我是豆豆藤少儿英语的老师，请问孩子今年几岁啦？我帮您看看适合哪个班型。";
+        }
+        if (lastParent.startsWith("[图片") || lastParent.startsWith("[家长发来一张图片")) {
+            return "看到啦～有想了解的地方随时跟我说，我再帮您具体看看。";
         }
         if (lastParent.contains("价格") || lastParent.contains("多少钱") || lastParent.contains("贵")) {
             return "价格跟课时和班型有关，我这边先帮您安排一次免费试听，孩子体验完我把具体方案和费用一起发您，您看周三还是周六方便？";

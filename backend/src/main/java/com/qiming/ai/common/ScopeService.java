@@ -12,6 +12,7 @@ import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.WecomConversationMapper;
 import com.qiming.ai.service.ActionPermissionService;
+import com.qiming.ai.service.PermissionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -35,6 +36,21 @@ public class ScopeService {
     private final LeadMapper leadMapper;
     private final WecomConversationMapper conversationMapper;
     private final ActionPermissionService actionPermissionService;
+    private final PermissionService permissionService;
+
+    private static final List<String> BUILTIN_ROLES = List.of(
+            "BOSS", "SALES", "TEACHER", "FINANCE", "PARENT", "PLATFORM_ADMIN");
+
+    /** 通过「角色与权限」新增的自定义角色，不是账号枚举里的内置角色 */
+    public boolean isCustomRole() {
+        String current = role();
+        return current != null && !current.isBlank() && !BUILTIN_ROLES.contains(current);
+    }
+
+    /** 当前自定义角色是否勾选了某个菜单（菜单权限唯一事实源） */
+    public boolean hasMenu(String path) {
+        return permissionService.hasMenu(UserContext.orgId(), role(), path);
+    }
 
     public String role() {
         return UserContext.get().role();
@@ -82,9 +98,9 @@ public class ScopeService {
     public static final String ACTION_REPORT_VIEW_ALL = "report.viewAll";
     public static final String ACTION_REPORT_EXPORT = "report.export";
 
-    /** 报表查看的角色基线：校长、财务、平台管理员（销售 / 老师 / 家长没有报表入口） */
+    /** 报表查看：校长、平台管理员，或角色菜单里勾选了教务报表（内置财务默认预置已包含） */
     public boolean canViewReport() {
-        return isBoss() || isFinance() || isPlatformAdmin();
+        return isBoss() || isPlatformAdmin() || hasMenu("/pc/reports");
     }
 
     public void requireReportView() {
@@ -104,6 +120,9 @@ public class ScopeService {
     public ReportScope reportScope() {
         if (isSales() || isTeacher() || isParent()) {
             return ReportScope.SELF;
+        }
+        if (isCustomRole()) {
+            return ReportScope.CAMPUS;
         }
         return canViewAllReports() ? ReportScope.ORG : ReportScope.CAMPUS;
     }
@@ -154,10 +173,11 @@ public class ScopeService {
     }
 
     /**
-     * 校长、招生顾问、平台管理员可以查看企微会话；招生顾问只读和回复
+     * 企微会话：校长、平台管理员，或角色菜单里勾选了企微会话 / 客服账号
      */
     public boolean canSeeWecom() {
-        return isBoss() || isSales() || isPlatformAdmin();
+        return isBoss() || isPlatformAdmin()
+                || hasMenu("/pc/wecom") || hasMenu("/pc/wecom-accounts");
     }
 
     /**
@@ -215,12 +235,16 @@ public class ScopeService {
                         .isNotNull(Lead::getExternalUserId)
                         .ne(Lead::getExternalUserId, ""))
                 .stream().map(Lead::getExternalUserId).collect(Collectors.toSet());
+        Long me = UserContext.userId();
         conversationMapper.selectList(new LambdaQueryWrapper<WecomConversation>()
                         .eq(WecomConversation::getOrgId, UserContext.orgId())
                         .isNotNull(WecomConversation::getExternalUserId)
                         .ne(WecomConversation::getExternalUserId, ""))
                 .forEach(conversation -> {
-                    if (!bound.contains(conversation.getExternalUserId())) {
+                    // 独立版平台内转人工：分配给我或待认领的会话，即使线索归属他人也要让坐席看到
+                    boolean mine = me != null && me.equals(conversation.getAssignedAgentId());
+                    boolean queued = "QUEUED".equals(conversation.getHandoffStatus());
+                    if (!bound.contains(conversation.getExternalUserId()) || mine || queued) {
                         visible.add(conversation.getExternalUserId());
                     }
                 });

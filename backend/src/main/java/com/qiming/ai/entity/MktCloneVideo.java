@@ -35,6 +35,8 @@ public class MktCloneVideo {
     /** PENDING / GENERATING / DONE / FAILED */
     private String status;
     private String errorMsg;
+    /** 生成前冻结的额度流水 id，成功后按成片时长结算，失败自动退回 */
+    private Long holdId;
     private LocalDateTime createdAt;
     private LocalDateTime finishedAt;
 }

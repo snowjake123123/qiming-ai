@@ -108,8 +108,8 @@ public class InventoryController {
      * 校长、平台管理员、老师可看库存；招生顾问与家长没有教具盘点业务
      */
     private void requireView() {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.isTeacher()) {
-            throw new BizException(403, "无权访问教具库存");
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.hasMenu("/pc/inventory")) {
+            throw new BizException(403, "当前角色未开通教具库存菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
     }
 

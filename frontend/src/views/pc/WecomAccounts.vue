@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">客服账号</div>
-        <div class="page-sub">客服账号增删改、AI 自动回复配置、接待人员与会话转接</div>
+        <div class="page-sub">{{ isStandalone ? '客服账号增删改、AI 自动回复配置（独立版转人工由平台坐席处理）' : '客服账号增删改、AI 自动回复配置、接待人员与会话转接' }}</div>
       </div>
       <div class="page-actions">
         <button class="btn btn-sm" :disabled="loading" @click="loadAll">
@@ -16,6 +16,11 @@
     </div>
 
     <ModuleTabs :items="moduleTabs" label="企微模块" />
+
+    <div v-if="ready && isStandalone" class="info-line" style="margin-bottom: 12px">
+      当前为微信客服独立版：企微没有「接待人员 / 通讯录」接口，页面已自动隐藏接待人员管理；
+      转人工由本平台在职员工在「企微会话」中认领 / 分配后直接回复。
+    </div>
 
     <div v-if="!ready" class="card">
       <div class="empty">
@@ -42,11 +47,11 @@
           <button class="btn btn-sm" @click="makeLink(kf)">生成客服链接</button>
           <button class="btn btn-sm" @click="openRename(kf)">改名</button>
           <button class="btn btn-sm btn-pine" @click="openAi(kf)">AI 回复配置</button>
-          <button class="btn btn-sm" @click="openServicers(kf)">接待人员（{{ (servicersMap[kf.openKfId] || []).length }}）</button>
+          <button v-if="!isStandalone" class="btn btn-sm" @click="openServicers(kf)">接待人员（{{ (servicersMap[kf.openKfId] || []).length }}）</button>
           <button class="btn btn-sm btn-ghost danger" @click="removeKf(kf)">删除</button>
         </div>
 
-        <div class="servicer-box">
+        <div v-if="!isStandalone" class="servicer-box">
           <div class="row" style="margin-bottom: 5px">
             <b class="small">接待人员</b>
             <span class="spacer"></span>
@@ -58,11 +63,26 @@
           </div>
           <div v-else-if="(servicersMap[kf.openKfId] || []).length" class="row">
             <span v-for="s in servicersMap[kf.openKfId]" :key="s.userId" class="tag tag-plain">
-              {{ s.name }}{{ s.status === 0 ? ' · 在线' : '' }}
+              {{ s.name }}{{ s.status === 0 ? ' · 接待中' : ' · 停止接待' }}
             </span>
           </div>
           <div v-else-if="servicerLoading[kf.openKfId]" class="small muted">接待人员加载中…</div>
           <div v-else class="small muted">还没有添加接待人员，家长消息只能由 AI 或管理员处理</div>
+        </div>
+
+        <!-- 独立版：按客服账号指定默认转人工坐席，实现多客服分流 -->
+        <div v-if="isStandalone" class="servicer-box">
+          <div class="row" style="margin-bottom: 5px">
+            <b class="small">默认接待坐席（按客服账号分流）</b>
+          </div>
+          <select class="select" :value="kfAi(kf).handoffAgentId || ''"
+                  @change="saveKfHandoffAgent(kf, $event.target.value)">
+            <option value="">不指定（线索负责人 → 招生顾问 → 校长）</option>
+            <option v-for="a in agents" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.roleLabel }}）</option>
+          </select>
+          <div class="small muted" style="margin-top: 4px">
+            独立版转人工时优先分配给该坐席；留空按线索负责人 → 在职招生顾问（按对接配置里选择的「最少接待中 / 轮询」策略）→ 校长自动分配，都没有则进入待认领队列。
+          </div>
         </div>
       </div>
 
@@ -115,6 +135,9 @@
             {{ servicerBusy ? '重试中…' : '重试' }}
           </button>
         </div>
+        <div class="info-line" v-if="!isStandalone">
+          联合版自动转人工只会从「接待中」且已在本系统「角色与员工」填写相同企业微信成员账号（userid）的在职员工中，按对接配置里的「最少接待中 / 轮询」策略分配；状态为「停止接待」的接待人员和未填写成员账号的员工不会被自动分配。接待人员在企业微信客户端接入 / 转接 / 结束会话会实时回写平台会话状态。
+        </div>
         <div>
           <b class="small">已添加</b>
           <div class="stack" style="gap: 6px; margin-top: 8px">
@@ -124,7 +147,7 @@
                 <b class="small">{{ s.name }}</b>
                 <div class="small muted mono">{{ s.userId }}</div>
               </div>
-              <span class="tag" :class="s.status === 0 ? 'tag-jade' : 'tag-plain'">{{ s.status === 0 ? '接待中' : '空闲' }}</span>
+              <span class="tag" :class="s.status === 0 ? 'tag-jade' : 'tag-plain'">{{ s.status === 0 ? '接待中' : '停止接待' }}</span>
               <button class="btn btn-sm btn-ghost danger" @click="removeServicer(s)">移除</button>
             </div>
             <div v-if="servicerBusy && !currentServicers.length" class="empty" style="padding: 14px">接待人员加载中…</div>
@@ -647,6 +670,9 @@ const moduleTabs = [
 
 const ready = ref(false)
 const loading = ref(false)
+// 微信客服版本：STANDALONE 独立版下隐藏企微接待人员 / 通讯录管理等联合版能力
+const mode = ref('WECOM')
+const isStandalone = computed(() => mode.value === 'STANDALONE')
 const accounts = ref([])
 const servicersMap = reactive({})
 const servicerLoading = reactive({})
@@ -677,6 +703,8 @@ const linkOpen = ref(false)
 const linkUrl = ref('')
 
 const kfConfigs = ref({})
+// 独立版默认接待坐席候选
+const agents = ref([])
 const aiOpen = ref(false)
 const aiKf = ref(null)
 const aiSaving = ref(false)
@@ -922,8 +950,10 @@ const kfAi = (kf) => {
     aiEnabled: conf.aiEnabled !== 0,
     aiPrompt: conf.aiPrompt || '',
     aiMax: conf.aiMax == null ? '' : conf.aiMax,
-    aiScope: conf.aiScope || defaultScopeKeys.join(','),
-    aiConfig: conf.aiConfig || {}
+    // 空串表示用户明确取消全部知识源，不能回落到默认勾选；只有 undefined/null 才用默认值
+    aiScope: conf.aiScope == null ? defaultScopeKeys.join(',') : conf.aiScope,
+    aiConfig: conf.aiConfig || {},
+    handoffAgentId: conf.handoffAgentId || ''
   }
 }
 
@@ -1172,14 +1202,27 @@ const resetQuick = () => {
   aiForm.aiConfig.quickQuestions = [...defaultQuickQuestions]
 }
 
+const saveKfHandoffAgent = async (kf, value) => {
+  try {
+    await api.saveWecomKfAi({ openKfId: kf.openKfId, handoffAgentId: value || null })
+    const conf = kfConfigs.value[kf.openKfId] || {}
+    kfConfigs.value = {
+      ...kfConfigs.value,
+      [kf.openKfId]: { ...conf, handoffAgentId: value ? Number(value) : null }
+    }
+    notify(value ? '默认接待坐席已保存' : '已改为自动分配')
+  } catch (e) {
+    notify(e.message)
+    loadAll()
+  }
+}
+
 const availableMembers = computed(() => {
   const used = new Set(currentServicers.value.map((s) => s.userId))
   return members.value.filter((m) => !used.has(m.userId))
 })
 
-const qrSrc = computed(() => linkUrl.value
-  ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(linkUrl.value)}`
-  : '')
+const qrSrc = computed(() => (linkUrl.value ? api.wecomKfLinkQr(linkUrl.value) : ''))
 
 const notify = (text) => {
   toast.value = text
@@ -1191,6 +1234,7 @@ const loadAll = async () => {
   try {
     const config = await api.wecomConfig()
     ready.value = config.configured
+    mode.value = config.mode || 'WECOM'
     welcome.value = config.welcomeMessage || ''
     const map = {}
     ;(config.kfList || []).forEach((item) => {
@@ -1199,6 +1243,14 @@ const loadAll = async () => {
     kfConfigs.value = map
     if (!config.configured) return
     accounts.value = await api.wecomRemoteKf()
+    if (isStandalone.value) {
+      try {
+        agents.value = await api.wecomAgents()
+      } catch (e) {
+        agents.value = []
+      }
+      return
+    }
     for (const kf of accounts.value) {
       loadServicers(kf.openKfId)
     }

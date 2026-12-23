@@ -138,7 +138,7 @@
             <option v-for="u in assigneeOptions" :key="u.id" :value="u.id">{{ u.name }}</option>
           </select>
           <div v-if="!canPickAssignee" class="small muted" style="margin-top: 4px">
-            当前岗位没有员工列表权限，负责人只能在本人与已有待办负责人中选择
+            当前角色没有员工列表权限，负责人只能在本人与已有待办负责人中选择
           </div>
         </div>
         <div class="field"><label>截止时间</label><input v-model="form.dueAt" type="datetime-local" class="input" /></div>
@@ -169,9 +169,9 @@ import Toast from '../../components/Toast.vue'
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-// 员工列表接口只有校长 / 平台管理员有权限，其他岗位请求会 403，这里直接不请求
+// 员工列表接口只有校长 / 平台管理员有权限，其他角色请求会 403，这里直接不请求
 const canPickAssignee = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
-// 待分班选班与员工列表同权限：只放给校长 / 平台管理员，其他岗位不显示也不请求班级
+// 待分班选班与员工列表同权限：只放给校长 / 平台管理员，其他角色不显示也不请求班级
 const canAssign = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
 
 const items = ref([])

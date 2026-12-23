@@ -1,6 +1,7 @@
 package com.qiming.ai.wecom;
 
 import com.qiming.ai.ai.AiService;
+import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.WecomMessage;
@@ -31,6 +32,7 @@ public class WecomController {
     private final com.qiming.ai.common.ScopeService scopeService;
     private final com.qiming.ai.service.LeadCommunicationService communicationService;
     private final com.qiming.ai.service.StudentWecomService studentWecomService;
+    private final com.qiming.ai.service.QrCodeService qrCodeService;
 
     @GetMapping("/config")
     public Result<Map<String, Object>> config(HttpServletRequest request) {
@@ -87,6 +89,13 @@ public class WecomController {
         return Result.ok(service.aiSourceStats(UserContext.orgId()));
     }
 
+    @PostMapping("/conversations/{externalUserId}/ai-suggestions")
+    public Result<Map<String, Object>> aiSuggestions(@PathVariable String externalUserId,
+                                                     @RequestBody(required = false) Map<String, Object> body) {
+        String openKfId = body == null ? "" : Objects.toString(body.get("openKfId"), "");
+        return Result.ok(service.aiSuggestions(UserContext.orgId(), externalUserId, openKfId));
+    }
+
     @PostMapping("/conversations/{externalUserId}/memory")
     public Result<Map<String, Object>> refreshMemory(@PathVariable String externalUserId,
                                                      @RequestBody(required = false) Map<String, Object> body) {
@@ -97,8 +106,9 @@ public class WecomController {
     @PutMapping("/kf-accounts/ai")
     public Result<Map<String, Object>> saveKfAi(@RequestBody Map<String, Object> body, HttpServletRequest request) {
         // 知识源与报名链接开关会直接影响对外话术与价格口径，仅校长 / 平台管理员可改
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new com.qiming.ai.common.BizException(403, "只有校长或平台管理员可以修改 AI 接待配置");
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()
+                && !scopeService.hasMenu("/pc/wecom-accounts")) {
+            throw new com.qiming.ai.common.BizException(403, "当前角色未开通客服账号菜单权限，不能修改 AI 接待配置");
         }
         Map<String, Object> saved = service.saveKfAi(UserContext.orgId(), body);
         Object rawConfig = body.get("aiConfig");
@@ -125,6 +135,25 @@ public class WecomController {
                 Objects.toString(body.get("openKfId"), ""),
                 Objects.toString(body.get("scene"), "qiming"));
         return Result.ok(Map.of("url", url));
+    }
+
+    /**
+     * 客服链接二维码：服务端用 ZXing 生成 PNG，避免依赖外网二维码服务导致图片加载失败
+     */
+    @GetMapping(value = "/kf-accounts/link/qrcode", produces = MediaType.IMAGE_PNG_VALUE)
+    public ResponseEntity<byte[]> contactWayQr(@RequestParam("url") String url) {
+        String text = url == null ? "" : url.trim();
+        if (text.length() > 800) {
+            throw new BizException("二维码内容过长");
+        }
+        if (!text.matches("^https?://[^\\s]+$")) {
+            throw new BizException("二维码内容不是合法链接");
+        }
+        byte[] png = qrCodeService.png(text, 360);
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .contentType(MediaType.IMAGE_PNG)
+                .body(png);
     }
 
     @GetMapping("/kf-accounts/{openKfId}/servicers")
@@ -163,6 +192,77 @@ public class WecomController {
                 Objects.toString(body.get("externalUserId"), ""),
                 Objects.toString(body.get("servicerUserId"), ""));
         return Result.ok();
+    }
+
+    // ==================== 独立版：平台内转人工 ====================
+
+    /** 可接待的平台坐席列表（本机构在职招生顾问 / 校长 / 老师） */
+    @GetMapping("/agents")
+    public Result<List<Map<String, Object>>> agents() {
+        return Result.ok(service.agents(UserContext.orgId()));
+    }
+
+    /** 独立版发名片前校验：48 小时窗口、48 小时名片冷却、5 条额度、可用员工 */
+    @GetMapping("/conversations/{externalUserId}/card-options")
+    public Result<Map<String, Object>> cardOptions(@PathVariable String externalUserId,
+                                                   @RequestParam(required = false) String openKfId,
+                                                   @RequestParam(required = false) Long staffId) {
+        return Result.ok(service.cardOptions(UserContext.orgId(), externalUserId, openKfId, staffId));
+    }
+
+    /** 独立版手动发送企业微信名片 / 员工二维码 */
+    @PostMapping("/conversations/{externalUserId}/business-card")
+    public Result<Map<String, Object>> sendBusinessCard(@PathVariable String externalUserId,
+                                                        @RequestBody(required = false) Map<String, Object> body) {
+        String rawStaffId = bodyText(body, "staffId");
+        Long staffId = null;
+        if (!rawStaffId.isBlank()) {
+            try {
+                staffId = Long.valueOf(rawStaffId.trim());
+            } catch (NumberFormatException e) {
+                throw new BizException("员工参数不正确");
+            }
+        }
+        return Result.ok(service.sendBusinessCard(UserContext.orgId(), externalUserId,
+                bodyText(body, "openKfId"), staffId, bodyText(body, "mode")));
+    }
+
+    @PostMapping("/conversations/{externalUserId}/handoff/claim")
+    public Result<Map<String, Object>> handoffClaim(@PathVariable String externalUserId,
+                                                    @RequestBody(required = false) Map<String, Object> body) {
+        return Result.ok(service.claimHandoff(UserContext.orgId(), externalUserId, bodyText(body, "openKfId")));
+    }
+
+    @PostMapping("/conversations/{externalUserId}/handoff/assign")
+    public Result<Map<String, Object>> handoffAssign(@PathVariable String externalUserId,
+                                                     @RequestBody(required = false) Map<String, Object> body) {
+        String rawAgentId = bodyText(body, "agentId");
+        Long agentId = null;
+        if (!rawAgentId.isBlank()) {
+            try {
+                agentId = Long.valueOf(rawAgentId.trim());
+            } catch (NumberFormatException e) {
+                throw new BizException("请选择要分配的坐席");
+            }
+        }
+        return Result.ok(service.assignHandoff(UserContext.orgId(), externalUserId,
+                bodyText(body, "openKfId"), agentId));
+    }
+
+    @PostMapping("/conversations/{externalUserId}/handoff/close")
+    public Result<Map<String, Object>> handoffClose(@PathVariable String externalUserId,
+                                                    @RequestBody(required = false) Map<String, Object> body) {
+        return Result.ok(service.closeHandoff(UserContext.orgId(), externalUserId, bodyText(body, "openKfId")));
+    }
+
+    @PostMapping("/conversations/{externalUserId}/handoff/resume")
+    public Result<Map<String, Object>> handoffResume(@PathVariable String externalUserId,
+                                                     @RequestBody(required = false) Map<String, Object> body) {
+        return Result.ok(service.resumeHandoff(UserContext.orgId(), externalUserId, bodyText(body, "openKfId")));
+    }
+
+    private String bodyText(Map<String, Object> body, String key) {
+        return body == null ? "" : Objects.toString(body.get(key), "");
     }
 
     @SuppressWarnings("unchecked")
@@ -285,7 +385,15 @@ public class WecomController {
         Long orgId = UserContext.orgId();
         Long userId = UserContext.userId();
         String externalUserId = Objects.toString(body.get("externalUserId"), "");
-        int unread = readService.markRead(orgId, userId, externalUserId, parseId(body.get("lastReadMessageId")));
+        String openKfId = Objects.toString(body.get("openKfId"), "");
+        readService.markRead(orgId, userId, externalUserId, parseId(body.get("lastReadMessageId")));
+        int unread;
+        if (openKfId.isBlank()) {
+            unread = readService.unreadForCustomer(orgId, userId, externalUserId);
+        } else {
+            Map<String, Integer> perConversation = readService.unreadByConversation(orgId, userId, List.of(externalUserId));
+            unread = perConversation.getOrDefault(WecomReadService.conversationKey(externalUserId, openKfId), 0);
+        }
         long total = readService.totalUnread(orgId, userId, scopeService.visibleWecomExternalUserIds());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("unread", unread);

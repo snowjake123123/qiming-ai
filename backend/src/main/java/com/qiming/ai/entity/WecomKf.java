@@ -39,6 +39,8 @@ public class WecomKf {
      * 客服绑定校区：AI 识别试听意向时优先用该校区承接，为空时回落到机构默认校区
      */
     private Long campusId;
+    /** 独立版平台内转人工默认坐席：指定后该客服账号转人工优先分配给此坐席，为空按负责人→顾问→校长 */
+    private Long handoffAgentId;
     private String syncCursor;
     private LocalDateTime lastSyncAt;
 }

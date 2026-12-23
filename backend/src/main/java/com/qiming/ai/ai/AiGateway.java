@@ -1,18 +1,18 @@
 package com.qiming.ai.ai;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.common.LoginUser;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.AiCallLog;
 import com.qiming.ai.entity.AiQuota;
 import com.qiming.ai.entity.OrgAiConfig;
 import com.qiming.ai.mapper.AiCallLogMapper;
-import com.qiming.ai.mapper.AiQuotaMapper;
 import com.qiming.ai.mapper.OrgAiConfigMapper;
+import com.qiming.ai.service.AiQuotaService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -24,7 +24,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Slf4j
@@ -35,9 +34,9 @@ public class AiGateway {
     private final AiProperties properties;
     private final ObjectMapper objectMapper;
     private final AiCallLogMapper callLogMapper;
-    private final AiQuotaMapper quotaMapper;
     private final OrgAiConfigMapper orgAiConfigMapper;
     private final com.qiming.ai.service.CreditService creditService;
+    private final AiQuotaService quotaService;
 
     public record AiText(String content, String source, int promptTokens, int completionTokens) {
     }
@@ -53,7 +52,7 @@ public class AiGateway {
     }
 
     public AiSettings settings(Long orgId) {
-        OrgAiConfig own = orgAiConfigMapper.selectOne(new LambdaQueryWrapper<OrgAiConfig>()
+        OrgAiConfig own = orgAiConfigMapper.selectOne(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<OrgAiConfig>()
                 .eq(OrgAiConfig::getOrgId, orgId).last("limit 1"));
         if (own != null && (own.getEnabled() == null || own.getEnabled() == 1)
                 && own.getApiKey() != null && !own.getApiKey().isBlank()) {
@@ -89,12 +88,17 @@ public class AiGateway {
 
     private AiText chatInternal(Long orgId, String scene, String systemPrompt, String userPrompt,
                                 String fallback, boolean consumeQuota, int minMaxTokens) {
+        Long actorId = currentUserId();
+        Long holdId = null;
         if (consumeQuota) {
-            checkQuota(orgId);
+            // 生成前：校验功能开关/岗位授权/四级额度并冻结预估积分
+            holdId = quotaService.begin(orgId, actorId, scene,
+                    estimateTokens(systemPrompt, userPrompt), bizTypeOf(scene), null).id();
         }
         AiSettings settings = settings(orgId);
         if (!settings.configured()) {
-            record(orgId, scene, "template", 0, 0, true, null, consumeQuota);
+            record(orgId, scene, "template", 0, 0, true, null);
+            quotaService.release(holdId, "模板兜底不计费");
             return new AiText(fallback, "TEMPLATE", 0, 0);
         }
         try {
@@ -109,12 +113,23 @@ public class AiGateway {
             ArrayNode messages = body.putArray("messages");
             messages.addObject().put("role", "system").put("content", systemPrompt);
             messages.addObject().put("role", "user").put("content", userPrompt);
-            return invoke(orgId, scene, settings, body, fallback, consumeQuota);
+            AiText text = invoke(orgId, scene, settings, body, fallback);
+            if (consumeQuota && holdId != null) {
+                if ("MODEL".equals(text.source())) {
+                    quotaService.settle(holdId, text.promptTokens() + text.completionTokens(), settings.model(),
+                            text.promptTokens(), text.completionTokens(), "AI 调用成功");
+                } else {
+                    quotaService.release(holdId, "AI 未返回有效结果自动退回");
+                }
+            }
+            return text;
         } catch (BizException e) {
+            quotaService.release(holdId, "AI 调用失败自动退回");
             throw e;
         } catch (Exception e) {
             log.warn("ai call failed", e);
-            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200), consumeQuota);
+            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200));
+            quotaService.release(holdId, "AI 调用异常自动退回");
             throw new BizException(502, "AI 调用失败：" + e.getMessage());
         }
     }
@@ -133,9 +148,14 @@ public class AiGateway {
     public AiText visionMulti(String scene, String systemPrompt, String userPrompt,
                               java.util.List<String> dataUrls, String fallback) {
         Long orgId = UserContext.orgId();
-        checkQuota(orgId);
+        Long actorId = currentUserId();
+        int images = dataUrls == null ? 0 : dataUrls.size();
+        Long holdId = quotaService.begin(orgId, actorId, scene,
+                estimateTokens(systemPrompt, userPrompt) + Math.max(1, images) * 1000,
+                bizTypeOf(scene), null).id();
         AiSettings settings = settings(orgId);
         if (!settings.configured()) {
+            quotaService.release(holdId, "未配置模型自动退回");
             throw new BizException(502, "尚未配置 AI 模型，无法识别图片，请先联系平台管理员配置模型");
         }
         try {
@@ -143,6 +163,9 @@ public class AiGateway {
             body.put("model", settings.model());
             body.put("temperature", Math.min(settings.temperature(), 0.3));
             body.put("max_tokens", Math.max(settings.maxTokens(), 4096));
+            if (settings.baseUrl() != null && settings.baseUrl().contains("volces.com")) {
+                body.putObject("thinking").put("type", "disabled");
+            }
             ArrayNode messages = body.putArray("messages");
             messages.addObject().put("role", "system").put("content", systemPrompt);
             ObjectNode user = messages.addObject();
@@ -156,32 +179,37 @@ public class AiGateway {
                 content.addObject().put("type", "image_url")
                         .putObject("image_url").put("url", dataUrl);
             }
-            AiText text = invoke(orgId, scene, settings, body, fallback, true);
+            AiText text = invoke(orgId, scene, settings, body, fallback);
             if ("FALLBACK".equals(text.source())) {
+                quotaService.release(holdId, "AI 未返回图片识别结果自动退回");
                 throw new BizException(502, "AI 没有返回图片识别结果，请换一张更清晰的照片再试");
             }
+            quotaService.settle(holdId, text.promptTokens() + text.completionTokens(), settings.model(),
+                    text.promptTokens(), text.completionTokens(), "AI 图片识别成功");
             return text;
         } catch (BizException e) {
+            quotaService.release(holdId, "AI 图片识别失败自动退回");
             throw new BizException(502, e.getMessage() + "；若当前模型不支持图片识别，请换用支持视觉的模型或让老师人工批改");
         } catch (Exception e) {
             log.warn("ai vision call failed", e);
-            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200), true);
+            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200));
+            quotaService.release(holdId, "AI 图片识别异常自动退回");
             throw new BizException(502, "AI 图片识别失败：" + e.getMessage());
         }
     }
 
     private AiText invoke(Long orgId, String scene, AiSettings settings, ObjectNode body,
-                          String fallback, boolean consumeQuota) throws Exception {
+                          String fallback) throws Exception {
         HttpResponse<String> response = post(settings, body);
         for (int attempt = 0; attempt < 2; attempt++) {
             if (response.statusCode() >= 500) {
                 record(orgId, scene, settings.model(), 0, 0, false,
-                        "gateway " + response.statusCode(), consumeQuota);
+                        "gateway " + response.statusCode());
                 log.warn("ai gateway {} -> fallback, body={}", response.statusCode(), truncate(response.body(), 200));
                 return new AiText(fallback, "FALLBACK", 0, 0);
             }
             if (response.statusCode() >= 300) {
-                record(orgId, scene, settings.model(), 0, 0, false, truncate(response.body(), 240), consumeQuota);
+                record(orgId, scene, settings.model(), 0, 0, false, truncate(response.body(), 240));
                 throw new BizException(502, "AI 网关返回 " + response.statusCode()
                         + "，请检查该企业的模型地址 / 密钥 / 模型名");
             }
@@ -190,8 +218,7 @@ public class AiGateway {
             int promptTokens = root.path("usage").path("prompt_tokens").asInt(0);
             int completionTokens = root.path("usage").path("completion_tokens").asInt(0);
             if (!content.isBlank()) {
-                record(orgId, scene, settings.model(), promptTokens, completionTokens,
-                        true, null, consumeQuota);
+                record(orgId, scene, settings.model(), promptTokens, completionTokens, true, null);
                 return new AiText(content.trim(), "MODEL", promptTokens, completionTokens);
             }
             // 推理模型可能把 token 预算全用在思考过程上导致正文为空：放大输出预算重试一次
@@ -202,8 +229,7 @@ public class AiGateway {
                 response = post(settings, body);
                 continue;
             }
-            record(orgId, scene, settings.model(), promptTokens, completionTokens,
-                    false, "empty completion", consumeQuota);
+            record(orgId, scene, settings.model(), promptTokens, completionTokens, false, "empty completion");
             return new AiText(fallback, "FALLBACK", promptTokens, completionTokens);
         }
         return new AiText(fallback, "FALLBACK", 0, 0);
@@ -235,12 +261,15 @@ public class AiGateway {
         }
     }
 
+    /**
+     * 调用日志只记模型用量；积分冻结/结算/退回统一由 AiQuotaService 写入额度流水与积分明细
+     */
     private void record(Long orgId, String scene, String model, int promptTokens, int completionTokens,
-                        boolean success, String error, boolean consumeQuota) {
+                        boolean success, String error) {
         try {
             AiCallLog logRow = new AiCallLog();
             logRow.setOrgId(orgId);
-            logRow.setUserId(UserContext.userId());
+            logRow.setUserId(currentUserId());
             logRow.setScene(scene);
             logRow.setModel(model);
             logRow.setPromptTokens(promptTokens);
@@ -250,16 +279,20 @@ public class AiGateway {
             logRow.setErrorMsg(error);
             logRow.setCreatedAt(LocalDateTime.now());
             callLogMapper.insert(logRow);
-
-            if (!consumeQuota) {
-                return;
-            }
-            // 按动作扣积分并写积分明细：动作、模型、token、扣分与扣后余额都能追溯
-            creditService.consume(orgId, UserContext.userId(), scene, model, promptTokens,
-                    completionTokens, success, bizTypeOf(scene), null);
         } catch (Exception e) {
             log.warn("failed to record ai usage", e);
         }
+    }
+
+    private Long currentUserId() {
+        LoginUser user = UserContext.current();
+        return user == null ? null : user.id();
+    }
+
+    private double estimateTokens(String systemPrompt, String userPrompt) {
+        int systemLen = systemPrompt == null ? 0 : systemPrompt.length();
+        int userLen = userPrompt == null ? 0 : userPrompt.length();
+        return Math.max(200, (systemLen + userLen) * 0.75 + 500);
     }
 
     /**
@@ -270,8 +303,8 @@ public class AiGateway {
             return "AI";
         }
         return switch (scene) {
-            case "wecom_auto_reply", "sales_opening", "lead_reply", "parent_reply", "wecom_analysis",
-                 "wecom_memory", "quality_check", "script_generate" -> "RECEPTION";
+            case "wecom_auto_reply", "wecom_image_understand", "wecom_suggest_reply", "sales_opening", "lead_reply", "parent_reply",
+                 "wecom_analysis", "wecom_memory", "quality_check", "script_generate" -> "RECEPTION";
             case "lesson_plan" -> "LESSON_PLAN";
             case "courseware_revision", "content_pack", "material_analyze", "material_ocr" -> "COURSEWARE";
             case "homework_review", "checkin_comment", "checkin_comment_image", "checkin_audio", "quiz_voice" -> "HOMEWORK";

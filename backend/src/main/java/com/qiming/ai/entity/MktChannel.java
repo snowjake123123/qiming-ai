@@ -19,6 +19,8 @@ public class MktChannel {
     private String code;
     private String type;
     private String scene;
+    /** 绑定的微信客服账号 open_kfid，为空时使用企微对接配置里的默认客服 */
+    private String openKfId;
     private Long ownerId;
     private String qrUrl;
     private Integer scanCount;

@@ -39,6 +39,7 @@ public class OrgController {
     private final PlatformAccessLogMapper accessLogMapper;
     private final com.qiming.ai.service.TodoService todoService;
     private final com.qiming.ai.service.ActionPermissionService actionPermissionService;
+    private final com.qiming.ai.service.PermissionService permissionService;
 
     private void requirePlatformAdmin() {
         if (!"PLATFORM_ADMIN".equals(UserContext.get().role())) {
@@ -168,6 +169,24 @@ public class OrgController {
                     return item;
                 }).toList());
         result.put("defaultCampusId", defaultCampusId(id));
+        // 角色下拉：内置角色 + 该企业「角色与权限」中新建的自定义角色
+        List<Map<String, Object>> roles = new ArrayList<>();
+        for (String code : List.of("BOSS", "SALES", "TEACHER", "FINANCE")) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("code", code);
+            item.put("name", permissionService.labelFor(id, code));
+            item.put("custom", false);
+            roles.add(item);
+        }
+        for (Map<String, Object> custom : permissionService.customRoles(id)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("code", custom.get("code"));
+            item.put("name", custom.get("name"));
+            item.put("custom", true);
+            item.put("menuCount", custom.get("menuCount"));
+            roles.add(item);
+        }
+        result.put("roles", roles);
         return Result.ok(result);
     }
 
@@ -189,8 +208,8 @@ public class OrgController {
         if (userMapper.selectCount(new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username)) > 0) {
             throw new BizException("账号已被占用：" + username);
         }
-        String role = notBlank(request.role()) ? request.role() : "SALES";
-        if (!List.of("BOSS", "SALES", "TEACHER").contains(role)) {
+        String role = notBlank(request.role()) ? request.role().trim().toUpperCase() : "SALES";
+        if (!permissionService.roleExists(id, role)) {
             throw new BizException("角色不合法");
         }
         SysUser user = new SysUser();
@@ -202,7 +221,7 @@ public class OrgController {
         user.setPassword(PasswordUtil.encode(
                 notBlank(request.password()) ? request.password() : "123456", username + "-salt"));
         user.setRole(role);
-        user.setTitle(notBlank(request.title()) ? request.title() : roleTitle(role));
+        user.setTitle(notBlank(request.title()) ? request.title() : permissionService.labelFor(id, role));
         user.setPhone(request.phone());
         user.setStatus("ACTIVE");
         user.setCreatedAt(LocalDateTime.now());
@@ -224,10 +243,11 @@ public class OrgController {
         }
         if (notBlank(request.name())) user.setName(request.name().trim());
         if (notBlank(request.role())) {
-            if (!List.of("BOSS", "SALES", "TEACHER").contains(request.role())) {
+            String role = request.role().trim().toUpperCase();
+            if (!permissionService.roleExists(orgId, role)) {
                 throw new BizException("角色不合法");
             }
-            user.setRole(request.role());
+            user.setRole(role);
         }
         if (request.title() != null) user.setTitle(request.title());
         if (request.phone() != null) user.setPhone(request.phone());
@@ -417,6 +437,7 @@ public class OrgController {
         view.put("name", user.getName());
         view.put("username", user.getUsername());
         view.put("role", user.getRole());
+        view.put("roleName", permissionService.labelFor(user.getOrgId(), user.getRole()));
         view.put("title", user.getTitle());
         view.put("phone", user.getPhone());
         view.put("status", user.getStatus() == null ? "ACTIVE" : user.getStatus());
@@ -462,9 +483,10 @@ public class OrgController {
     }
 
     private String roleTitle(String role) {
-        return switch (role) {
+        return switch (role == null ? "" : role) {
             case "BOSS" -> "校长";
             case "TEACHER" -> "老师";
+            case "FINANCE" -> "财务";
             default -> "招生顾问";
         };
     }

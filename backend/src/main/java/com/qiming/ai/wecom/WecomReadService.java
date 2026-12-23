@@ -50,6 +50,39 @@ public class WecomReadService {
     }
 
     /**
+     * 会话维度未读：key = externalUserId|openKfId，同一家长咨询多个客服时各会话各自显示未读
+     */
+    public static String conversationKey(String externalUserId, String openKfId) {
+        return (externalUserId == null ? "" : externalUserId) + "|" + (openKfId == null ? "" : openKfId);
+    }
+
+    public Map<String, Integer> unreadByConversation(Long orgId, Long userId, Collection<String> externalUserIds) {
+        List<String> ids = externalUserIds == null ? List.of() : externalUserIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (ids.isEmpty() || userId == null) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        String sql = "SELECT m.external_user_id, COALESCE(m.open_kf_id, '') AS kf_id, COUNT(*) FROM wecom_message m "
+                + "LEFT JOIN wecom_conversation_read r ON r.org_id = m.org_id AND r.user_id = ? "
+                + "AND r.external_user_id = m.external_user_id "
+                + "WHERE m.org_id = ? AND m.direction = 'IN' AND m.external_user_id IN (" + placeholders + ") "
+                + "AND m.id > COALESCE(r.last_read_message_id, 0) "
+                + "GROUP BY m.external_user_id, COALESCE(m.open_kf_id, '')";
+        List<Object> args = new ArrayList<>();
+        args.add(userId);
+        args.add(orgId);
+        args.addAll(ids);
+        Map<String, Integer> result = new LinkedHashMap<>();
+        RowCallbackHandler handler = rs -> result.put(conversationKey(rs.getString(1), rs.getString(2)),
+                Math.min(rs.getInt(3), MAX_UNREAD_PER_CUSTOMER));
+        jdbcTemplate.query(sql, handler, args.toArray());
+        return result;
+    }
+
+    /**
      * 批量取个人未读数：key = externalUserId，value = 未读条数（没读过的客户按 0 水位算）
      */
     public Map<String, Integer> unreadByCustomer(Long orgId, Long userId, Collection<String> externalUserIds) {

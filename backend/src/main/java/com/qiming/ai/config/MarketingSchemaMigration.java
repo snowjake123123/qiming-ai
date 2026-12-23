@@ -37,7 +37,8 @@ public class MarketingSchemaMigration implements ApplicationRunner {
                 new Column("crm_lead", "channel_code", "ALTER TABLE crm_lead ADD COLUMN channel_code VARCHAR(64)"),
                 new Column("crm_lead", "claimed_at", "ALTER TABLE crm_lead ADD COLUMN claimed_at DATETIME"),
                 new Column("crm_lead", "intent_score", "ALTER TABLE crm_lead ADD COLUMN intent_score INT DEFAULT 0"),
-                new Column("crm_lead", "profile_json", "ALTER TABLE crm_lead ADD COLUMN profile_json TEXT")
+                new Column("crm_lead", "profile_json", "ALTER TABLE crm_lead ADD COLUMN profile_json TEXT"),
+                new Column("mkt_channel", "open_kf_id", "ALTER TABLE mkt_channel ADD COLUMN open_kf_id VARCHAR(64)")
         );
         for (Column column : columns) {
             if (!existsTable(column.table()) || existsColumn(column.table(), column.name())) {

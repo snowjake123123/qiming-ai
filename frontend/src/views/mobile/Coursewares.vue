@@ -13,7 +13,7 @@
         <input v-model="filter.keyword" class="input" style="flex: 1" placeholder="搜索课件" @keyup.enter="load" />
         <button class="btn btn-sm" @click="load">搜索</button>
       </div>
-      <div class="small muted" style="margin-top: 7px">课件只在线播放，不能下载；画面带本人水印</div>
+      <div class="small muted" style="margin-top: 7px">课件只在线播放，不能下载；支持白板批注与 PPT 内嵌音视频，画面带本人水印</div>
     </div>
 
     <div class="m-list" style="margin-top: 10px">
@@ -57,10 +57,10 @@
           </div>
           <div v-if="deriveForm.mode === 'REPLACE'" class="row" style="gap: 8px; margin-top: 12px">
             <button class="btn btn-sm" :disabled="uploading" @click="pickFile">
-              {{ uploading ? '转换中…' : '选择 PDF / PPT' }}
+              {{ uploading ? '转换中…' : '选择 PDF / PPT / PPTX' }}
             </button>
             <span class="small muted">{{ deriveFileTip }}</span>
-            <input ref="fileInput" type="file" accept=".pdf,.ppt,.pptx,image/*" hidden @change="onFile" />
+            <input ref="fileInput" type="file" accept=".pdf,.ppt,.pptx,.pptm,.ppsx,image/*" hidden @change="onFile" />
           </div>
           <textarea v-model="deriveForm.note" class="input" rows="3" style="margin-top: 12px"
                     placeholder="这次改了什么？例如：补充热身游戏、放慢节奏"></textarea>

@@ -62,6 +62,7 @@ public class CloneVideoService {
     private final TtsService ttsService;
     private final OmniHumanClient omniClient;
     private final CloneVideoMediaSigner mediaSigner;
+    private final AiQuotaService quotaService;
 
     @Value("${qiming.upload-dir:./uploads}")
     private String uploadDir;
@@ -159,6 +160,7 @@ public class CloneVideoService {
                 task.setErrorMsg("服务重启导致生成中断，请重新生成");
                 task.setFinishedAt(LocalDateTime.now());
                 taskMapper.updateById(task);
+                quotaService.release(task.getHoldId(), "服务重启导致生成中断，冻结自动退回");
             }
             if (!stale.isEmpty()) {
                 log.info("clone video: {} interrupted tasks marked failed", stale.size());
@@ -188,6 +190,13 @@ public class CloneVideoService {
             task.setFinishedAt(LocalDateTime.now());
             taskMapper.updateById(task);
             log.info("clone video done id={} org={} duration={}s", taskId, task.getOrgId(), result.durationSeconds());
+            try {
+                // 成功后按成片实际秒数结算，生成前冻结的预估值多退少补
+                quotaService.settle(task.getHoldId(), result.durationSeconds(), "clone_video:" + task.getEngine(),
+                        0, 0, "克隆人视频生成成功，按成片时长结算");
+            } catch (Exception billingError) {
+                log.warn("clone video settle failed id={}: {}", taskId, billingError.getMessage());
+            }
         } catch (Exception e) {
             String message = e instanceof BizException ? e.getMessage() : "视频生成失败，请稍后重试";
             log.error("clone video failed id={} org={}: {}", taskId, task.getOrgId(), e.getMessage(), e);
@@ -196,6 +205,8 @@ public class CloneVideoService {
                 task.setErrorMsg(truncate(message, 480));
                 task.setFinishedAt(LocalDateTime.now());
                 taskMapper.updateById(task);
+                // 生成失败 / 超时：冻结额度自动退回，不计入已用
+                quotaService.release(task.getHoldId(), "视频生成失败自动退回");
             } catch (Exception updateError) {
                 log.warn("clone video mark failed error: {}", updateError.getMessage());
             }

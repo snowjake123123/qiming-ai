@@ -295,7 +295,7 @@
             <div style="flex: 1; min-width: 0">
               <div class="row">
                 <b class="small">{{ user.name }}</b>
-                <span class="tag tag-plain">{{ roleName(user.role) }}</span>
+                <span class="tag tag-plain">{{ user.roleName || roleName(user.role) }}</span>
                 <span class="tag tag-plain">{{ user.campusName || '总部' }}</span>
                 <span class="tag" :class="user.status === 'ACTIVE' ? 'tag-jade' : 'tag-plain'">
                   {{ user.status === 'ACTIVE' ? '启用' : '停用' }}
@@ -322,9 +322,9 @@
           <div class="field">
             <label>角色</label>
             <select v-model="userForm.role" class="select">
-              <option value="BOSS">校长</option>
-              <option value="SALES">招生顾问</option>
-              <option value="TEACHER">老师</option>
+              <option v-for="r in orgRoles" :key="r.code" :value="r.code">
+                {{ r.name }}{{ r.custom ? '（自定义）' : '' }}
+              </option>
             </select>
           </div>
           <div class="field"><label>职位</label><input v-model="userForm.title" class="input" placeholder="如：教学主管" /></div>
@@ -475,6 +475,7 @@ const auth = useAuthStore()
 const orgs = ref([])
 const users = ref([])
 const orgCampuses = ref([])
+const orgRoles = ref([])
 const loading = ref(false)
 const toast = ref('')
 
@@ -763,6 +764,7 @@ const openUsers = async (org) => {
     const data = await api.orgUsers(org.id)
     users.value = data.items || []
     orgCampuses.value = data.campuses || []
+    orgRoles.value = data.roles || []
   } catch (e) {
     notify(e.message)
   }
@@ -822,7 +824,8 @@ const removeUser = async (user) => {
   }
 }
 
-const roleName = (role) => ({ BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', PLATFORM_ADMIN: '平台管理员' }[role] || role)
+const roleName = (role) => orgRoles.value.find((r) => r.code === role)?.name
+  || ({ BOSS: '校长', SALES: '招生顾问', TEACHER: '老师', FINANCE: '财务', PLATFORM_ADMIN: '平台管理员' }[role] || role)
 const roleColor = (role) => ({ BOSS: 'var(--cinnabar)', SALES: 'var(--pine)', TEACHER: 'var(--jade)' }[role] || 'var(--ink-3)')
 
 const openAi = async (org) => {

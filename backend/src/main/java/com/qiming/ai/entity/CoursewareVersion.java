@@ -24,8 +24,10 @@ public class CoursewareVersion {
     private Long ownerId;
     /** DRAFT / REVIEW / APPROVED / REJECTED / ARCHIVED */
     private String status;
-    /** 每页讲授备注等结构化内容 */
+    /** 每页讲授备注、文字贴片等结构化内容 */
     private String contentJson;
+    /** 逐页提取文本、内嵌音视频映射等扩展元数据 */
+    private String metaJson;
     /** 页图目录：orgId/coursewareId/versionId */
     private String dirRef;
     /** 原始文件名，仅记录不对外下载 */

@@ -20,7 +20,7 @@
 
     <div class="card pad-sm">
       <div class="small muted">
-        校长可用顶栏切换校区看数据；老师和顾问只看到自己校区的学员、班级与线索。各校区人员在「员工与岗位」里维护。
+        校长可用顶栏切换校区看数据；老师和顾问只看到自己校区的学员、班级与线索。各校区人员在「角色与员工」里维护。
       </div>
       <div v-if="campuses.length" class="table-wrap" style="margin-top: 10px">
         <table class="table">

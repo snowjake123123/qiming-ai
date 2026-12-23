@@ -109,8 +109,8 @@ public class WechatMpController {
      */
     @PostMapping("/wechat-mp/send-notices")
     public Result<Map<String, Object>> sendNotices(@RequestBody(required = false) SendNoticeRequest request) {
-        if (scopeService.isParent() || scopeService.isSales()) {
-            throw new BizException(403, "仅校长、老师或平台管理员可推送微信提醒");
+        if (scopeService.isParent() || (!scopeService.hasMenu("/pc/wechat-mp") && !scopeService.isTeacher())) {
+            throw new BizException(403, "当前角色未开通微信触达菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
         SysWechatMpConfig config = wechatMpService.requireUsable(UserContext.orgId());
         if (config.getEnabled() == null || config.getEnabled() != 1) {
@@ -209,8 +209,8 @@ public class WechatMpController {
     }
 
     private void requireManager(String action) {
-        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
-            throw new BizException(403, "仅校长或平台管理员可" + action);
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.hasMenu("/pc/wechat-mp")) {
+            throw new BizException(403, "仅校长、平台管理员或已开通微信触达菜单的角色可" + action);
         }
     }
 

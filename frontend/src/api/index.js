@@ -477,14 +477,29 @@ export const api = {
   wecomAiSources: () => http.get('/wecom/ai-sources'),
   wecomAiPreview: (payload) => http.post('/wecom/ai-preview', payload),
   wecomRefreshMemory: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/memory`, payload),
+  wecomAiSuggestions: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/ai-suggestions`, payload),
   deleteWecomKf: (openKfId) => http.delete(`/wecom/kf-accounts/${openKfId}`),
   wecomKfLink: (payload) => http.post('/wecom/kf-accounts/link', payload),
+  wecomKfLinkQr: (url) => {
+    const token = localStorage.getItem('qm_token') || ''
+    return `${base}api/wecom/kf-accounts/link/qrcode?url=${encodeURIComponent(url || '')}`
+      + `&token=${encodeURIComponent(token)}`
+  },
   wecomServicers: (openKfId) => http.get(`/wecom/kf-accounts/${openKfId}/servicers`),
   addWecomServicer: (openKfId, userIds) => http.post(`/wecom/kf-accounts/${openKfId}/servicers`, { userIds }),
   deleteWecomServicer: (openKfId, userIds) => http.delete(`/wecom/kf-accounts/${openKfId}/servicers`, { data: { userIds } }),
   wecomMembers: () => http.get('/wecom/members'),
   wecomServiceState: (payload) => http.post('/wecom/service-state', payload),
   wecomTransfer: (payload) => http.post('/wecom/transfer', payload),
+  // 独立版：平台内转人工（坐席认领 / 分配转交 / 结束人工 / 交回 AI）
+  wecomAgents: () => http.get('/wecom/agents'),
+  wecomHandoffClaim: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/handoff/claim`, payload),
+  wecomHandoffAssign: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/handoff/assign`, payload),
+  wecomHandoffClose: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/handoff/close`, payload),
+  wecomHandoffResume: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/handoff/resume`, payload),
+  // 独立版：企业微信名片 / 员工二维码兜底
+  wecomCardOptions: (externalUserId, params) => http.get(`/wecom/conversations/${externalUserId}/card-options`, { params }),
+  sendWecomBusinessCard: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/business-card`, payload),
   saveWecomConfig: (payload) => http.put('/wecom/config', payload),
   testWecom: () => http.post('/wecom/test'),
   syncWecom: () => http.post('/wecom/sync'),
@@ -513,7 +528,7 @@ export const api = {
   createCampus: (payload) => http.post('/campuses', payload),
   updateCampus: (id, payload) => http.put(`/campuses/${id}`, payload),
   deleteCampus: (id) => http.delete(`/campuses/${id}`),
-  // 员工与岗位：按校区维护校长 / 招生顾问 / 老师
+  // 角色与员工：按校区维护员工账号与角色（内置角色 + 自定义角色）
   staff: (params) => http.get('/staff', { params }),
   createStaff: (payload) => http.post('/staff', payload),
   updateStaff: (id, payload) => http.put(`/staff/${id}`, payload),
@@ -539,7 +554,8 @@ export const api = {
   recommendGift: (leadId) => http.post('/marketing/gifts/recommend', { leadId }),
   marketingOverview: () => http.get('/marketing/overview'),
   analyzeWecom: (externalUserId, openKfId) => http.post('/wecom/analyze', { externalUserId, openKfId }),
-  readWecom: (externalUserId, lastReadMessageId) => http.post('/wecom/read', { externalUserId, lastReadMessageId }),
+  readWecom: (externalUserId, lastReadMessageId, openKfId) => http.post('/wecom/read',
+    { externalUserId, lastReadMessageId, openKfId }),
   wecomUnreadSummary: () => http.get('/wecom/unread-summary'),
   wecomReadAll: () => http.post('/wecom/read-all'),
 
@@ -595,6 +611,28 @@ export const api = {
   rollbackCourseware: (id, versionId) => http.post(`/coursewares/${id}/rollback`, null, { params: { versionId } }),
   deleteCourseware: (id) => http.delete(`/coursewares/${id}`),
   saveCoursewareContent: (versionId, payload) => http.put(`/coursewares/versions/${versionId}/content`, payload),
+  editCoursewareVersion: (versionId) => http.get(`/coursewares/versions/${versionId}/edit`),
+  addCoursewareTextPage: (versionId, payload) => http.post(`/coursewares/versions/${versionId}/pages/text`, payload),
+  uploadCoursewarePage: (versionId, file, index) => {
+    const form = new FormData()
+    form.append('file', file, file.name || 'page.jpg')
+    return http.post(`/coursewares/versions/${versionId}/pages/image`, form, {
+      params: index ? { index } : {}
+    })
+  },
+  replaceCoursewarePage: (versionId, pageNo, file) => {
+    const form = new FormData()
+    form.append('file', file, file.name || 'page.jpg')
+    return http.post(`/coursewares/versions/${versionId}/pages/${pageNo}/replace`, form)
+  },
+  deleteCoursewarePage: (versionId, pageNo) => http.delete(`/coursewares/versions/${versionId}/pages/${pageNo}`),
+  moveCoursewarePage: (versionId, pageNo, direction) =>
+    http.post(`/coursewares/versions/${versionId}/pages/${pageNo}/move`, { direction }),
+  aiSuggestCourseware: (versionId) => http.post(`/coursewares/versions/${versionId}/ai-suggest`),
+  aiApplyCourseware: (versionId, payload) => http.post(`/coursewares/versions/${versionId}/ai-apply`, payload),
+  coursewareAnnotations: (versionId) => http.get(`/coursewares/versions/${versionId}/annotations`),
+  saveCoursewareAnnotations: (versionId, pages) =>
+    http.put(`/coursewares/versions/${versionId}/annotations`, { pages }),
   submitCourseware: (versionId) => http.post(`/coursewares/versions/${versionId}/submit`),
   reviewCourseware: (versionId, payload) => http.post(`/coursewares/versions/${versionId}/review`, payload),
   coursewareReviews: () => http.get('/coursewares/reviews'),
@@ -626,6 +664,16 @@ export const api = {
   creditRecharges: (limit, orgId) => http.get('/credits/recharges', { params: { limit, ...(orgId ? { orgId } : {}) } }),
   updateCreditRule: (action, payload) => http.put(`/credits/rules/${action}`, payload),
   rechargeCredits: (payload) => http.post('/credits/recharge', payload),
+  // ---------- AI 额度与成本管控：四级额度、临时提额、功能授权、冻结结算流水、异常预警 ----------
+  quotaOverview: (orgId) => http.get('/quota/overview', { params: orgId ? { orgId } : {} }),
+  saveQuotaRule: (payload, orgId) => http.put('/quota/rules', payload, { params: orgId ? { orgId } : {} }),
+  deleteQuotaRule: (id, orgId) => http.delete(`/quota/rules/${id}`, { params: orgId ? { orgId } : {} }),
+  createQuotaGrant: (payload, orgId) => http.post('/quota/grants', payload, { params: orgId ? { orgId } : {} }),
+  revokeQuotaGrant: (id, orgId) => http.delete(`/quota/grants/${id}`, { params: orgId ? { orgId } : {} }),
+  updateQuotaFeature: (action, payload, orgId) => http.put(`/quota/features/${action}`, payload,
+    { params: orgId ? { orgId } : {} }),
+  quotaLedger: (params) => http.get('/quota/ledger', { params }),
+  quotaAlerts: (orgId) => http.get('/quota/alerts', { params: orgId ? { orgId } : {} }),
   packages: (orgId) => http.get('/packages', { params: orgId ? { orgId } : {} }),
   activatePackage: (payload) => http.post('/packages/activate', payload),
   features: (orgId) => http.get('/features', { params: orgId ? { orgId } : {} }),

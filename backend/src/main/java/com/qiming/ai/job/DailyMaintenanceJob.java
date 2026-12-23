@@ -54,6 +54,7 @@ public class DailyMaintenanceJob {
     private final com.qiming.ai.service.StudentPlacementService placementService;
     private final com.qiming.ai.service.NotificationService notificationService;
     private final com.qiming.ai.service.CreditService creditService;
+    private final com.qiming.ai.service.AiQuotaService aiQuotaService;
 
     @EventListener(ApplicationReadyEvent.class)
     public void onStartup() {
@@ -71,18 +72,20 @@ public class DailyMaintenanceJob {
 
     public Map<String, Object> run() {
         int quotas = resetQuotas();
+        int expiredHolds = aiQuotaService.expireStaleHolds(30);
         int orphanFixed = repairOrphanClassStudents();
         int created = generateRenewals();
         int expiredPackages = expirePackages();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("quotaReset", quotas);
+        result.put("expiredQuotaHolds", expiredHolds);
         result.put("orphanClassFixed", orphanFixed);
         result.put("renewalCreated", created);
         result.put("expiredPackages", expiredPackages);
         result.put("runAt", LocalDate.now().toString());
-        if (quotas > 0 || orphanFixed > 0 || created > 0 || expiredPackages > 0) {
-            log.info("daily maintenance: quota reset {}, orphan fixed {}, renewal created {}, package expired {}",
-                    quotas, orphanFixed, created, expiredPackages);
+        if (quotas > 0 || expiredHolds > 0 || orphanFixed > 0 || created > 0 || expiredPackages > 0) {
+            log.info("daily maintenance: quota reset {}, expired holds {}, orphan fixed {}, renewal created {}, package expired {}",
+                    quotas, expiredHolds, orphanFixed, created, expiredPackages);
         }
         return result;
     }

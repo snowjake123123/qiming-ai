@@ -13,12 +13,14 @@ import com.qiming.ai.entity.MktChannelScan;
 import com.qiming.ai.entity.MktContent;
 import com.qiming.ai.entity.MktGift;
 import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.entity.WecomKf;
 import com.qiming.ai.mapper.LeadMapper;
 import com.qiming.ai.mapper.MktChannelMapper;
 import com.qiming.ai.mapper.MktChannelScanMapper;
 import com.qiming.ai.mapper.MktContentMapper;
 import com.qiming.ai.mapper.MktGiftMapper;
 import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.mapper.WecomKfMapper;
 import com.qiming.ai.service.CampusService;
 import com.qiming.ai.wecom.WecomService;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +48,7 @@ public class MarketingController {
     private final MktGiftMapper giftMapper;
     private final LeadMapper leadMapper;
     private final SysUserMapper userMapper;
+    private final WecomKfMapper kfMapper;
     private final WecomService wecomService;
     private final ScopeService scopeService;
     private final CampusService campusService;
@@ -158,7 +161,7 @@ public class MarketingController {
     }
 
     public record ChannelRequest(String name, String code, String type, Long ownerId,
-                                 java.math.BigDecimal cost) {
+                                 java.math.BigDecimal cost, String openKfId) {
     }
 
     /**
@@ -187,6 +190,7 @@ public class MarketingController {
         channel.setCode(code);
         channel.setType(request.type() == null || request.type().isBlank() ? "QR" : request.type());
         channel.setScene(code);
+        channel.setOpenKfId(normalizeKf(UserContext.orgId(), request.openKfId()));
         channel.setOwnerId(request.ownerId() == null ? UserContext.userId() : request.ownerId());
         channel.setScanCount(0);
         channel.setLeadCount(0);
@@ -216,6 +220,7 @@ public class MarketingController {
             throw new BizException(403, "仅校长、招生顾问可维护渠道");
         }
         MktChannel channel = requireChannel(id);
+        boolean needRegenerate = false;
         Object name = body.get("name");
         if (name != null) {
             String value = String.valueOf(name).trim();
@@ -237,7 +242,15 @@ public class MarketingController {
                 channel.setCode(next);
                 channel.setScene(next);
                 // 渠道码变了，旧二维码作废，按新码重新生成
-                channel.setQrUrl(generateQr(channel));
+                needRegenerate = true;
+            }
+        }
+        if (body.containsKey("openKfId")) {
+            String nextKf = normalizeKf(UserContext.orgId(), Objects.toString(body.get("openKfId"), ""));
+            if (!Objects.equals(nextKf, channel.getOpenKfId())) {
+                // 切换绑定客服后旧顾问码失效，按新客服重新生成
+                channel.setOpenKfId(nextKf);
+                needRegenerate = true;
             }
         }
         if (body.containsKey("ownerId")) {
@@ -260,6 +273,9 @@ public class MarketingController {
             } catch (NumberFormatException e) {
                 throw new BizException("投放成本请填写数字");
             }
+        }
+        if (needRegenerate) {
+            channel.setQrUrl(generateQr(channel));
         }
         channelMapper.updateById(channel);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -483,6 +499,11 @@ public class MarketingController {
                 .collect(Collectors.toMap(SysUser::getId, Function.identity()));
         Map<Long, String> campusNames = campusService.list(UserContext.orgId()).stream()
                 .collect(Collectors.toMap(Campus::getId, Campus::getName));
+        Map<String, String> kfNames = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
+                        .eq(WecomKf::getOrgId, UserContext.orgId())).stream()
+                .collect(Collectors.toMap(WecomKf::getOpenKfId,
+                        kf -> kf.getName() == null || kf.getName().isBlank() ? kf.getOpenKfId() : kf.getName(),
+                        (a, b) -> a));
         Map<Long, Long> todayScans = scanMapper.selectList(new LambdaQueryWrapper<MktChannelScan>()
                         .eq(MktChannelScan::getOrgId, UserContext.orgId())
                         .ge(MktChannelScan::getCreatedAt, LocalDate.now().atStartOfDay())).stream()
@@ -501,6 +522,9 @@ public class MarketingController {
             row.put("type", channel.getType());
             row.put("status", channel.getStatus());
             row.put("qrUrl", channel.getQrUrl());
+            row.put("openKfId", channel.getOpenKfId());
+            row.put("kfName", channel.getOpenKfId() == null || channel.getOpenKfId().isBlank()
+                    ? "默认客服" : kfNames.getOrDefault(channel.getOpenKfId(), channel.getOpenKfId()));
             row.put("ownerId", channel.getOwnerId());
             row.put("campusId", channel.getCampusId());
             row.put("campusName", campusNames.getOrDefault(channel.getCampusId(), "总部"));
@@ -526,11 +550,27 @@ public class MarketingController {
 
     private String generateQr(MktChannel channel) {
         try {
-            return wecomService.contactWay(UserContext.orgId(), null, channel.getCode());
+            // 绑定客服时按渠道指定 open_kfid 生成顾问企微码，未绑定则沿用企微对接配置里的默认客服
+            return wecomService.contactWay(UserContext.orgId(), channel.getOpenKfId(), channel.getCode());
         } catch (Exception e) {
             // 企微未配置时先保存渠道，后续可在渠道页重新生成二维码
             return null;
         }
+    }
+
+    /** 渠道绑定的客服账号必须是本机构已同步的微信客服 */
+    private String normalizeKf(Long orgId, String raw) {
+        if (raw == null || raw.isBlank() || "null".equalsIgnoreCase(raw.trim())) {
+            return null;
+        }
+        String value = raw.trim();
+        Long exists = kfMapper.selectCount(new LambdaQueryWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId)
+                .eq(WecomKf::getOpenKfId, value));
+        if (exists == null || exists == 0) {
+            throw new BizException("绑定的客服账号不存在，请先在企微客服账号中同步后再选择");
+        }
+        return value;
     }
 
     private String trimSlash(String value) {
