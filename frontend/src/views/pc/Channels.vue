@@ -13,7 +13,7 @@
 
     <div class="info-line" style="margin-bottom: 14px">
       每个渠道生成一张「扫码落地页」：家长扫码先看到专属顾问信息和顾问二维码，可加企微或直接留电话。
-      打开即记录扫码，留资自动进入线索池并归属本渠道；新建/编辑时可绑定具体微信客服账号，不绑定则跟随企微对接配置里的默认客服。
+      渠道支持两种类型：「微信客服」进入客服会话；「加企微好友」生成企业微信客户联系活码，扫码直接添加员工企业微信并自动进入线索池，后续可用企业群发跟进。
     </div>
 
     <div class="grid grid-2">
@@ -38,7 +38,9 @@
         </div>
 
         <div class="small muted" style="margin-top: 8px">
-          投放成本 ￥{{ Number(channel.cost || 0).toFixed(2) }} · 今日扫码 {{ channel.scanToday || 0 }} 人 · 校区：{{ channel.campusName || '总部' }} · 客服：{{ channel.kfName || '默认客服' }} · 负责人：{{ channel.ownerName || '未指定' }} · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
+          投放成本 ￥{{ Number(channel.cost || 0).toFixed(2) }} · 今日扫码 {{ channel.scanToday || 0 }} 人 · 校区：{{ channel.campusName || '总部' }} · {{
+            channel.contactType === 'CUSTOMER_CONTACT' ? '加企微好友' : '客服：' + (channel.kfName || '默认客服')
+          }} · 负责人：{{ channel.ownerName || '未指定' }} · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
         </div>
 
         <div class="row" style="margin-top: 12px; flex-wrap: wrap">
@@ -46,7 +48,7 @@
           <button class="btn btn-sm" @click="copy(channel.publicUrl)">复制链接</button>
           <span class="spacer"></span>
           <button class="btn btn-sm" :disabled="busy === channel.id" @click="refreshQr(channel)">
-            {{ busy === channel.id ? '生成中…' : '生成顾问码' }}
+            {{ busy === channel.id ? '生成中…' : (channel.contactType === 'CUSTOMER_CONTACT' ? '生成加企微码' : '生成顾问码') }}
           </button>
           <button class="btn btn-sm" @click="openEdit(channel)">编辑</button>
           <button v-if="channel.status === 'ACTIVE'" class="btn btn-sm btn-ghost" @click="askStop(channel)">停用</button>
@@ -79,6 +81,52 @@
           </div>
         </div>
         <div class="field">
+          <label>渠道类型</label>
+          <div class="mode-switch">
+            <button type="button" class="mode-option" :class="{ on: form.contactType !== 'CUSTOMER_CONTACT' }"
+                    @click="form.contactType = 'KF'">
+              <b>微信客服</b>
+              <span>扫码进入微信客服会话，由 AI / 接待人员接待</span>
+            </button>
+            <button type="button" class="mode-option" :class="{ on: form.contactType === 'CUSTOMER_CONTACT' }"
+                    @click="form.contactType = 'CUSTOMER_CONTACT'">
+              <b>加企微好友</b>
+              <span>扫码直接添加员工企业微信，入线索池并可群发</span>
+            </button>
+          </div>
+        </div>
+        <template v-if="form.contactType === 'CUSTOMER_CONTACT'">
+          <div class="field">
+            <label>接待员工（可多选，必须已填写企业微信成员账号）</label>
+            <div class="checkbox-list">
+              <label v-for="s in wecomStaffOptions" :key="s.id" class="checkbox-item">
+                <input type="checkbox" :value="s.id" v-model="form.staffIds" />
+                <span>{{ s.name }}（{{ s.wecomUserId }}）</span>
+              </label>
+              <div v-if="!wecomStaffOptions.length" class="small muted">
+                还没有填写企业微信成员账号的在职员工，请先到「角色与员工」补充
+              </div>
+            </div>
+            <div class="small muted" style="margin-top: 6px">
+              客户扫码添加后由实际添加的员工负责该线索；多人活码由企业微信「均分曝光机会」，不是按顾问负载动态分配，需要按校区/负载路由请拆成每位顾问单独活码。
+              请确保员工已在企业微信客户联系使用范围并填写成员账号。
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label>欢迎语（可选，覆盖客户联系全局欢迎语）</label>
+              <input v-model="form.welcomeText" class="input" placeholder="您好，欢迎添加企业微信，后续由我为您服务～" />
+            </div>
+            <div class="field">
+              <label>欢迎语链接（可选）</label>
+              <input v-model="form.welcomeLink" class="input" placeholder="https://..." />
+            </div>
+          </div>
+          <div class="info-line">
+            加企微好友渠道需要在「企微模块 → 客服账号 → 客户联系」中先配置客户联系 Secret、回调 Token/EncodingAESKey 并启用。
+          </div>
+        </template>
+        <div v-else class="field">
           <label>绑定微信客服账号</label>
           <select v-model="form.openKfId" class="select">
             <option value="">跟随默认客服（企微对接配置里的默认客服号）</option>
@@ -107,7 +155,9 @@
         <div class="row">
           <div>
             <b style="font-size: 15px">{{ material.name }}</b>
-            <div class="small muted mono">渠道码 {{ material.code }} · {{ material.campusName || '总部' }} · 客服 {{ material.kfName || '默认客服' }}</div>
+            <div class="small muted mono">渠道码 {{ material.code }} · {{ material.campusName || '总部' }} · {{
+              material.contactType === 'CUSTOMER_CONTACT' ? '加企微好友' : '客服 ' + (material.kfName || '默认客服')
+            }}</div>
           </div>
           <span class="spacer"></span>
           <span class="tag tag-jade">扫码自动统计</span>
@@ -115,7 +165,9 @@
 
         <div class="material-qr-wrap">
           <img :src="material.qrImageUrl" alt="渠道二维码" class="material-qr" />
-          <div class="small muted">家长扫码进入渠道落地页，看到专属顾问和顾问二维码</div>
+          <div class="small muted">{{ material.contactType === 'CUSTOMER_CONTACT'
+            ? '家长扫码添加员工企业微信，自动进入线索池，后续可用企业群发主动触达'
+            : '家长扫码进入渠道落地页，看到专属顾问和顾问二维码' }}</div>
         </div>
 
         <div class="material-consultant">
@@ -184,6 +236,7 @@ import Toast from '../../components/Toast.vue'
 const channels = ref([])
 const members = ref([])
 const kfAccounts = ref([])
+const wecomStaffOptions = ref([])
 const formOpen = ref(false)
 const editing = ref(null)
 const saving = ref(false)
@@ -193,7 +246,10 @@ const confirmState = ref(null)
 const confirmBusy = ref(false)
 const materialOpen = ref(false)
 const material = ref(null)
-const form = reactive({ name: '', code: '', ownerId: null, cost: '', openKfId: '' })
+const form = reactive({
+  name: '', code: '', ownerId: null, cost: '', openKfId: '',
+  contactType: 'KF', staffIds: [], welcomeText: '', welcomeLink: ''
+})
 
 const kfOptions = computed(() => {
   const list = [...kfAccounts.value]
@@ -218,7 +274,10 @@ const load = async () => {
 
 const openCreate = () => {
   editing.value = null
-  Object.assign(form, { name: '', code: '', ownerId: null, cost: '', openKfId: '' })
+  Object.assign(form, {
+    name: '', code: '', ownerId: null, cost: '', openKfId: '',
+    contactType: 'KF', staffIds: [], welcomeText: '', welcomeLink: ''
+  })
   formOpen.value = true
 }
 
@@ -229,12 +288,17 @@ const openMaterial = (channel) => {
 
 const openEdit = (channel) => {
   editing.value = channel
+  const savedStaffIds = String(channel.staffUserIds || '').split(',').map((s) => s.trim()).filter(Boolean)
   Object.assign(form, {
     name: channel.name,
     code: channel.code,
     ownerId: channel.ownerId ?? null,
     cost: channel.cost ?? '',
-    openKfId: channel.openKfId ?? ''
+    openKfId: channel.openKfId ?? '',
+    contactType: channel.contactType || 'KF',
+    staffIds: wecomStaffOptions.value.filter((s) => savedStaffIds.includes(s.wecomUserId)).map((s) => s.id),
+    welcomeText: channel.welcomeText || '',
+    welcomeLink: channel.welcomeLink || ''
   })
   formOpen.value = true
 }
@@ -347,6 +411,9 @@ onMounted(async () => {
   try {
     kfAccounts.value = (await api.wecomKfAccounts()) || []
   } catch (e) { /* 未配置企微或读取失败时仍可选择默认客服 */ }
+  try {
+    wecomStaffOptions.value = (await api.marketingWecomStaffOptions()) || []
+  } catch (e) { /* 无权限时忽略 */ }
 })
 </script>
 
@@ -368,6 +435,8 @@ onMounted(async () => {
 .material-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; padding: 10px 0; border-top: 1px dashed var(--line-2); }
 .material-stats span { font-size: 10.5px; color: var(--ink-3); }
 .material-stats b { display: block; font-size: 17px; color: var(--pine-deep); margin-top: 2px; }
+.checkbox-list { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: #FCFBF7; }
+.checkbox-item { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .confirm-mask { position: fixed; inset: 0; background: rgba(30, 41, 38, .34); display: grid; place-items: center; z-index: 1300; padding: 18px; }
 .confirm-card { width: 100%; max-width: 400px; background: #fff; border-radius: 16px; padding: 20px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
 .confirm-card h3 { font-size: 16px; color: var(--pine-deep); }

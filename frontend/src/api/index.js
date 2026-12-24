@@ -507,6 +507,19 @@ export const api = {
   wecomCardOptions: (externalUserId, params) => http.get(`/wecom/conversations/${externalUserId}/card-options`, { params }),
   sendWecomBusinessCard: (externalUserId, payload) => http.post(`/wecom/conversations/${externalUserId}/business-card`, payload),
   saveWecomConfig: (payload) => http.put('/wecom/config', payload),
+  // 企业微信「客户联系 / 群发」
+  wecomCustomerConfig: () => http.get('/wecom/customer/config'),
+  saveWecomCustomerConfig: (payload) => http.put('/wecom/customer/config', payload),
+  testWecomCustomerConfig: () => http.post('/wecom/customer/config/test'),
+  wecomCustomerContacts: (params) => http.get('/wecom/customer/contacts', { params }),
+  syncWecomCustomerContacts: () => http.post('/wecom/customer/contacts/sync'),
+  wecomCustomerGroupPreview: (payload) => http.post('/wecom/customer/group-send/preview', payload || {}),
+  createWecomCustomerGroupSend: (payload) => http.post('/wecom/customer/group-send', payload),
+  wecomGroupSendTasks: () => http.get('/wecom/customer/group-send/tasks'),
+  wecomGroupSendTaskDetail: (id) => http.get(`/wecom/customer/group-send/tasks/${id}`),
+  syncWecomGroupSendTask: (id) => http.post(`/wecom/customer/group-send/tasks/${id}/sync`),
+  syncWecomGroupSendTasks: () => http.post('/wecom/customer/group-send/tasks/sync'),
+  remindWecomGroupSendTask: (id) => http.post(`/wecom/customer/group-send/tasks/${id}/remind`),
   // 微信客服独立版服务商（帮助其他企业管理微信客服）
   wecomProviderConfig: () => http.get('/wecom/provider/config'),
   saveWecomProviderConfig: (payload) => http.put('/wecom/provider/config', payload),
@@ -565,6 +578,7 @@ export const api = {
 
   // ---------- 营销子系统 ----------
   marketingChannels: () => http.get('/marketing/channels'),
+  marketingWecomStaffOptions: () => http.get('/marketing/channels/wecom-staff-options'),
   createMarketingChannel: (payload) => http.post('/marketing/channels', payload),
   marketingChannelQr: (id) => http.post(`/marketing/channels/${id}/qrcode`),
   updateMarketingChannel: (id, payload) => http.put(`/marketing/channels/${id}`, payload),

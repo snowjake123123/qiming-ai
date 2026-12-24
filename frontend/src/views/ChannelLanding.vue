@@ -164,7 +164,8 @@ const submit = async () => {
       childName: form.childName.trim(),
       age: form.age.trim(),
       note: form.note.trim(),
-      scanId: scanId()
+      scanId: scanId(),
+      contactToken: String(route.query.cc || '')
     })
     submitted.value = true
     successText.value = result.duplicate ? '您的信息已经收到' : '留资成功，顾问马上联系您'

@@ -21,6 +21,16 @@ public class MktChannel {
     private String scene;
     /** 绑定的微信客服账号 open_kfid，为空时使用企微对接配置里的默认客服 */
     private String openKfId;
+    /** 渠道类型：KF 微信客服 / CUSTOMER_CONTACT 加企业微信客户（客户联系） */
+    private String contactType;
+    /** 企业微信「联系我」配置 id（仅 CUSTOMER_CONTACT） */
+    private String contactWayConfigId;
+    /** 加企微好友渠道接待员工：企微成员 userid 逗号分隔 */
+    private String staffUserIds;
+    /** 加好友欢迎语（覆盖机构级客户联系欢迎语，可选） */
+    private String welcomeText;
+    /** 加好友欢迎语链接（可选） */
+    private String welcomeLink;
     private Long ownerId;
     private String qrUrl;
     private Integer scanCount;

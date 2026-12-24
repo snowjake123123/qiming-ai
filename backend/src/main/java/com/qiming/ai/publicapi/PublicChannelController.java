@@ -52,12 +52,13 @@ public class PublicChannelController {
     private final LeadMapper leadMapper;
     private final QrCodeService qrCodeService;
     private final com.qiming.ai.wecom.WecomReadService readService;
+    private final com.qiming.ai.mapper.WecomCustomerContactMapper customerContactMapper;
 
     @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
 
     public record LeadRequest(String name, String phone, String childName, String age,
-                              String note, String scanId) {
+                              String note, String scanId, String contactToken) {
     }
 
     @GetMapping("/{code}")
@@ -120,6 +121,10 @@ public class PublicChannelController {
         String phone = request.phone() == null ? "" : request.phone().trim().replace(" ", "");
         if (!PHONE.matcher(phone).matches()) {
             throw new BizException("请填写正确的手机号");
+        }
+        Result<Map<String, Object>> boundContact = bindContactFromLanding(channel, request, name, phone);
+        if (boundContact != null) {
+            return boundContact;
         }
         Lead existing = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, channel.getOrgId())
@@ -191,6 +196,87 @@ public class PublicChannelController {
         log.info("channel lead captured channel={}, leadId={}", channel.getCode(), lead.getId());
         return Result.ok(Map.of("duplicate", false, "leadId", lead.getId(),
                 "message", "留资成功，顾问会尽快联系您"));
+    }
+
+    /**
+     * 加企微好友欢迎语 H5 回填：URL 带 cc=publicToken 时，把手机号 / 称呼合并到该客户对应的线索，
+     * 不重复新建线索；企业微信加好友本身不返回手机号，只有 H5 表单能补全。
+     */
+    private Result<Map<String, Object>> bindContactFromLanding(MktChannel channel, LeadRequest request,
+                                                                String name, String phone) {
+        String token = request.contactToken() == null ? "" : request.contactToken().trim();
+        if (token.isEmpty()) {
+            return null;
+        }
+        com.qiming.ai.entity.WecomCustomerContact contact = customerContactMapper.selectOne(
+                new LambdaQueryWrapper<com.qiming.ai.entity.WecomCustomerContact>()
+                        .eq(com.qiming.ai.entity.WecomCustomerContact::getOrgId, channel.getOrgId())
+                        .eq(com.qiming.ai.entity.WecomCustomerContact::getChannelId, channel.getId())
+                        .eq(com.qiming.ai.entity.WecomCustomerContact::getPublicToken, token)
+                        .last("limit 1"));
+        if (contact == null) {
+            return null;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        Lead lead = contact.getLeadId() == null ? null : leadMapper.selectById(contact.getLeadId());
+        boolean created = false;
+        if (lead == null || (lead.getDeleted() != null && lead.getDeleted() != 0)) {
+            lead = new Lead();
+            lead.setOrgId(channel.getOrgId());
+            lead.setCampusId(channel.getCampusId());
+            String childName = clip(request.childName(), 30);
+            lead.setChildName(childName == null || childName.isBlank() ? "微信客户" : childName);
+            lead.setParentName(name);
+            lead.setPhone(phone);
+            lead.setSource("企微客户 · " + channel.getName());
+            lead.setStage("NEW");
+            lead.setIntentLevel("C");
+            lead.setIntentScore(55);
+            lead.setOwnerId(contact.getStaffId() != null ? contact.getStaffId() : channel.getOwnerId());
+            lead.setRemark("加企微好友后通过 H5 表单补全手机号，渠道：" + channel.getName());
+            lead.setChannelCode(channel.getCode());
+            lead.setExternalUserId(contact.getExternalUserId());
+            lead.setDeleted(0);
+            lead.setCreatedAt(now);
+            lead.setUpdatedAt(now);
+            leadMapper.insert(lead);
+            created = true;
+            readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
+                    "CHANNEL", now);
+        } else {
+            lead.setParentName(name);
+            lead.setPhone(phone);
+            String childName = clip(request.childName(), 30);
+            if (childName != null && !childName.isBlank()) {
+                lead.setChildName(childName);
+            }
+            if (lead.getOwnerId() == null && contact.getStaffId() != null) {
+                lead.setOwnerId(contact.getStaffId());
+            }
+            if (!"SIGNED".equalsIgnoreCase(lead.getStage()) && !"LOST".equalsIgnoreCase(lead.getStage())) {
+                lead.setStage("NEW");
+            }
+            lead.setRemark((lead.getRemark() == null || lead.getRemark().isBlank() ? "" : lead.getRemark() + "；")
+                    + "H5 补全手机号：" + phone);
+            lead.setUpdatedAt(now);
+            leadMapper.updateById(lead);
+        }
+        contact.setLeadId(lead.getId());
+        contact.setPhone(phone);
+        if (contact.getName() == null || contact.getName().isBlank()) {
+            contact.setName(name);
+        }
+        contact.setUpdatedAt(now);
+        customerContactMapper.updateById(contact);
+        if (created) {
+            channel.setLeadCount((channel.getLeadCount() == null ? 0 : channel.getLeadCount()) + 1);
+            channelMapper.updateById(channel);
+        }
+        markConverted(channel, request.scanId(), lead.getId());
+        log.info("channel wecom contact lead filled channel={} leadId={} contactId={}",
+                channel.getCode(), lead.getId(), contact.getId());
+        return Result.ok(Map.of("duplicate", !created, "leadId", lead.getId(),
+                "message", "提交成功，顾问会尽快与您联系"));
     }
 
     private MktChannel activeChannel(String code) {

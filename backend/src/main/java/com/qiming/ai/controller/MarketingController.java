@@ -22,6 +22,7 @@ import com.qiming.ai.mapper.MktGiftMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.WecomKfMapper;
 import com.qiming.ai.service.CampusService;
+import com.qiming.ai.wecom.WecomCustomerService;
 import com.qiming.ai.wecom.WecomService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -50,6 +51,7 @@ public class MarketingController {
     private final SysUserMapper userMapper;
     private final WecomKfMapper kfMapper;
     private final WecomService wecomService;
+    private final WecomCustomerService wecomCustomerService;
     private final ScopeService scopeService;
     private final CampusService campusService;
     private final AiService aiService;
@@ -161,7 +163,17 @@ public class MarketingController {
     }
 
     public record ChannelRequest(String name, String code, String type, Long ownerId,
-                                 java.math.BigDecimal cost, String openKfId) {
+                                 java.math.BigDecimal cost, String openKfId,
+                                 String contactType, List<Long> staffIds,
+                                 String welcomeText, String welcomeLink) {
+    }
+
+    /**
+     * 加企微好友渠道可选接待员工（已填写企业微信成员账号的在职员工）
+     */
+    @GetMapping("/marketing/channels/wecom-staff-options")
+    public Result<List<Map<String, Object>>> wecomStaffOptions() {
+        return Result.ok(wecomCustomerService.staffOptions(UserContext.orgId()));
     }
 
     /**
@@ -192,6 +204,9 @@ public class MarketingController {
         channel.setScene(code);
         channel.setOpenKfId(normalizeKf(UserContext.orgId(), request.openKfId()));
         channel.setOwnerId(request.ownerId() == null ? UserContext.userId() : request.ownerId());
+        String contactType = normalizeContactType(request.contactType());
+        channel.setContactType(contactType);
+        applyCustomerContactFields(channel, contactType, request.staffIds(), request.welcomeText(), request.welcomeLink());
         channel.setScanCount(0);
         channel.setLeadCount(0);
         channel.setSignedCount(0);
@@ -262,6 +277,47 @@ public class MarketingController {
         if (type != null && !String.valueOf(type).isBlank()) {
             channel.setType(String.valueOf(type));
         }
+        boolean contactConfigChanged = false;
+        if (channel.getContactType() == null || channel.getContactType().isBlank()) {
+            channel.setContactType("KF");
+        }
+        if (body.containsKey("contactType")) {
+            String nextType = normalizeContactType(Objects.toString(body.get("contactType"), ""));
+            if (!Objects.equals(nextType, channel.getContactType())) {
+                channel.setContactType(nextType);
+                contactConfigChanged = true;
+                if ("CUSTOMER_CONTACT".equals(nextType)
+                        && (channel.getStaffUserIds() == null || channel.getStaffUserIds().isBlank())) {
+                    channel.setStaffUserIds(resolveStaffWecomIds(UserContext.orgId(), List.of(), channel.getOwnerId()));
+                }
+                if (!"CUSTOMER_CONTACT".equals(nextType)) {
+                    channel.setStaffUserIds(null);
+                }
+            }
+        }
+        if ("CUSTOMER_CONTACT".equals(channel.getContactType())
+                && (body.containsKey("staffIds") || body.containsKey("welcomeText") || body.containsKey("welcomeLink"))) {
+            List<Long> staffIds = parseStaffIds(body.get("staffIds"));
+            String nextWelcomeText = body.containsKey("welcomeText")
+                    ? Objects.toString(body.get("welcomeText"), "").trim() : channel.getWelcomeText();
+            String nextWelcomeLink = body.containsKey("welcomeLink")
+                    ? Objects.toString(body.get("welcomeLink"), "").trim() : channel.getWelcomeLink();
+            validateWelcomeLink(nextWelcomeLink);
+            String nextStaff = resolveStaffWecomIds(UserContext.orgId(), staffIds, channel.getOwnerId());
+            if (!Objects.equals(nextStaff, channel.getStaffUserIds())) {
+                contactConfigChanged = true;
+            }
+            if (!Objects.equals(nextWelcomeText, channel.getWelcomeText())
+                    || !Objects.equals(nextWelcomeLink, channel.getWelcomeLink())) {
+                contactConfigChanged = true;
+            }
+            channel.setStaffUserIds(nextStaff);
+            channel.setWelcomeText(nextWelcomeText);
+            channel.setWelcomeLink(nextWelcomeLink);
+        }
+        if (contactConfigChanged) {
+            needRegenerate = true;
+        }
         Object status = body.get("status");
         if (status != null) {
             channel.setStatus("ACTIVE".equalsIgnoreCase(String.valueOf(status)) ? "ACTIVE" : "OFF");
@@ -275,6 +331,11 @@ public class MarketingController {
             }
         }
         if (needRegenerate) {
+            if (!"CUSTOMER_CONTACT".equalsIgnoreCase(channel.getContactType())) {
+                // 从加企微好友切回微信客服时清理旧的客户联系配置
+                wecomCustomerService.deleteContactWayBestEffort(UserContext.orgId(), channel.getContactWayConfigId());
+                channel.setContactWayConfigId(null);
+            }
             channel.setQrUrl(generateQr(channel));
         }
         channelMapper.updateById(channel);
@@ -523,8 +584,14 @@ public class MarketingController {
             row.put("status", channel.getStatus());
             row.put("qrUrl", channel.getQrUrl());
             row.put("openKfId", channel.getOpenKfId());
-            row.put("kfName", channel.getOpenKfId() == null || channel.getOpenKfId().isBlank()
-                    ? "默认客服" : kfNames.getOrDefault(channel.getOpenKfId(), channel.getOpenKfId()));
+            row.put("contactType", channel.getContactType() == null || channel.getContactType().isBlank()
+                    ? "KF" : channel.getContactType());
+            row.put("staffUserIds", channel.getStaffUserIds() == null ? "" : channel.getStaffUserIds());
+            row.put("welcomeText", channel.getWelcomeText() == null ? "" : channel.getWelcomeText());
+            row.put("welcomeLink", channel.getWelcomeLink() == null ? "" : channel.getWelcomeLink());
+            row.put("kfName", "CUSTOMER_CONTACT".equalsIgnoreCase(channel.getContactType())
+                    ? "加企微好友" : (channel.getOpenKfId() == null || channel.getOpenKfId().isBlank()
+                    ? "默认客服" : kfNames.getOrDefault(channel.getOpenKfId(), channel.getOpenKfId())));
             row.put("ownerId", channel.getOwnerId());
             row.put("campusId", channel.getCampusId());
             row.put("campusName", campusNames.getOrDefault(channel.getCampusId(), "总部"));
@@ -549,6 +616,25 @@ public class MarketingController {
     }
 
     private String generateQr(MktChannel channel) {
+        if ("CUSTOMER_CONTACT".equalsIgnoreCase(channel.getContactType())) {
+            List<String> wecomUserIds = splitIds(channel.getStaffUserIds());
+            if (wecomUserIds.isEmpty()) {
+                throw new BizException("请选择至少一位有企业微信成员账号的接待员工");
+            }
+            String oldConfigId = channel.getContactWayConfigId();
+            Map<String, Object> created = wecomCustomerService.createContactWay(
+                    UserContext.orgId(), channel.getCode(), wecomUserIds, channel.getName());
+            String qrCode = Objects.toString(created.get("qrCode"), "");
+            if (qrCode.isBlank()) {
+                throw new BizException("企业微信未返回客户联系二维码");
+            }
+            String newConfigId = Objects.toString(created.get("configId"), "");
+            if (oldConfigId != null && !oldConfigId.isBlank() && !oldConfigId.equals(newConfigId)) {
+                wecomCustomerService.deleteContactWayBestEffort(UserContext.orgId(), oldConfigId);
+            }
+            channel.setContactWayConfigId(newConfigId);
+            return qrCode;
+        }
         try {
             // 绑定客服时按渠道指定 open_kfid 生成顾问企微码，未绑定则沿用企微对接配置里的默认客服
             return wecomService.contactWay(UserContext.orgId(), channel.getOpenKfId(), channel.getCode());
@@ -556,6 +642,95 @@ public class MarketingController {
             // 企微未配置时先保存渠道，后续可在渠道页重新生成二维码
             return null;
         }
+    }
+
+    private String normalizeContactType(String raw) {
+        return "CUSTOMER_CONTACT".equalsIgnoreCase(raw == null ? "" : raw.trim()) ? "CUSTOMER_CONTACT" : "KF";
+    }
+
+    private List<Long> parseStaffIds(Object raw) {
+        List<Long> ids = new ArrayList<>();
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                if (item == null || String.valueOf(item).isBlank()) {
+                    continue;
+                }
+                try {
+                    ids.add(Long.valueOf(String.valueOf(item).trim()));
+                } catch (NumberFormatException ignored) {
+                    // 忽略非法员工 id
+                }
+            }
+        } else if (raw != null && !String.valueOf(raw).isBlank()) {
+            try {
+                ids.add(Long.valueOf(String.valueOf(raw).trim()));
+            } catch (NumberFormatException ignored) {
+                // 忽略非法员工 id
+            }
+        }
+        return ids;
+    }
+
+    private void applyCustomerContactFields(MktChannel channel, String contactType, List<Long> staffIds,
+                                            String welcomeText, String welcomeLink) {
+        if (!"CUSTOMER_CONTACT".equalsIgnoreCase(contactType)) {
+            channel.setStaffUserIds(null);
+            return;
+        }
+        channel.setStaffUserIds(resolveStaffWecomIds(UserContext.orgId(), staffIds, channel.getOwnerId()));
+        channel.setWelcomeText(welcomeText == null ? "" : welcomeText.trim());
+        String link = welcomeLink == null ? "" : welcomeLink.trim();
+        validateWelcomeLink(link);
+        channel.setWelcomeLink(link);
+    }
+
+    private void validateWelcomeLink(String welcomeLink) {
+        if (welcomeLink != null && !welcomeLink.isBlank()
+                && (!welcomeLink.matches("^https?://[^\\s]+$") || welcomeLink.length() > 500)) {
+            throw new BizException("欢迎语链接必须是 http:// 或 https:// 开头的完整地址");
+        }
+    }
+
+    /**
+     * 把平台员工 id 列表解析为该机构在职员工的企微成员 userid（逗号分隔）；未选时默认渠道负责人
+     */
+    private String resolveStaffWecomIds(Long orgId, List<Long> staffIds, Long defaultOwnerId) {
+        List<Long> ids = staffIds == null || staffIds.isEmpty()
+                ? (defaultOwnerId == null ? List.of() : List.of(defaultOwnerId)) : staffIds;
+        List<String> wecomIds = new ArrayList<>();
+        for (Long id : ids) {
+            SysUser user = userMapper.selectById(id);
+            if (user == null || !Objects.equals(user.getOrgId(), orgId)) {
+                throw new BizException("接待员工不存在或不属于当前机构");
+            }
+            if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
+                throw new BizException("接待员工 " + user.getName() + " 已停用");
+            }
+            String wecomUserId = user.getWecomUserId() == null ? "" : user.getWecomUserId().trim();
+            if (wecomUserId.isEmpty()) {
+                throw new BizException("员工 " + user.getName() + " 未填写企业微信成员账号，请先到「角色与员工」补充");
+            }
+            if (!wecomIds.contains(wecomUserId)) {
+                wecomIds.add(wecomUserId);
+            }
+        }
+        if (wecomIds.isEmpty()) {
+            throw new BizException("请选择至少一位有企业微信成员账号的接待员工");
+        }
+        return String.join(",", wecomIds);
+    }
+
+    private List<String> splitIds(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> list = new ArrayList<>();
+        for (String item : raw.split(",")) {
+            if (!item.isBlank()) {
+                list.add(item.trim());
+            }
+        }
+        return list;
     }
 
     /** 渠道绑定的客服账号必须是本机构已同步的微信客服 */

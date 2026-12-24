@@ -72,6 +72,7 @@ public class WecomProviderService {
     private final WecomKfMapper kfMapper;
     private final com.qiming.ai.mapper.OrgMapper orgMapper;
     private final WecomService wecomService;
+    private final WecomCustomerService wecomCustomerService;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -341,7 +342,10 @@ public class WecomProviderService {
             timeStamp = requestTimestamp;
         }
         String identifier = notBlank(authCode) ? authCode : (notBlank(authCorpId) ? authCorpId : plain);
-        String eventKey = infoType + ":" + sha256(identifier + ":" + safe(timeStamp)).substring(0, 48);
+        // 客户联系事件 XML 没有事件 ID，且同一企业同一秒可能多个客户加好友：按原始明文 hash 做幂等键
+        String eventKey = "change_external_contact".equalsIgnoreCase(infoType)
+                ? infoType + ":" + sha256(plain).substring(0, 48)
+                : infoType + ":" + sha256(identifier + ":" + safe(timeStamp)).substring(0, 48);
         Long existing = eventMapper.selectCount(new LambdaQueryWrapper<WecomProviderEvent>()
                 .eq(WecomProviderEvent::getEventKey, eventKey));
         if (existing != null && existing > 0) {
@@ -414,6 +418,7 @@ public class WecomProviderService {
                 case "create_auth" -> handleCreateAuth(event);
                 case "change_auth" -> handleChangeAuth(event);
                 case "cancel_auth" -> handleCancelAuth(event);
+                case "change_external_contact" -> handleExternalContactEvent(event);
                 default -> log.info("wecom provider event ignored type={}", type);
             }
             eventMapper.update(null, new LambdaUpdateWrapper<WecomProviderEvent>()
@@ -426,6 +431,29 @@ public class WecomProviderService {
             log.warn("wecom provider event failed id={} type={}: {}", eventId, event.getEventType(), e.getMessage());
             retryOrFail(event, e);
         }
+    }
+
+    /**
+     * 服务商代管机构的客户联系事件：第三方应用客户联系事件按指令回调推送（InfoType=change_external_contact），
+     * 按 AuthCorpId 路由到有效授权机构后复用 WecomCustomerService 加好友入池 / 欢迎语逻辑
+     */
+    private void handleExternalContactEvent(WecomProviderEvent event) {
+        String payload = event.getPayload();
+        String corpId = WecomCrypto.extract(payload, "AuthCorpId");
+        if (!notBlank(corpId)) {
+            corpId = WecomCrypto.extract(payload, "ToUserName");
+        }
+        if (!notBlank(corpId)) {
+            log.warn("wecom provider external contact event missing AuthCorpId eventId={}", event.getId());
+            return;
+        }
+        WecomProviderAuth auth = tokenService.activeAuthByCorp(corpId.trim());
+        if (auth == null || auth.getOrgId() == null) {
+            log.warn("wecom provider external contact event ignored, auth not active corp={} eventId={}",
+                    corpId, event.getId());
+            return;
+        }
+        wecomCustomerService.handleProviderExternalEvent(auth.getOrgId(), payload);
     }
 
     private void handleCreateAuth(WecomProviderEvent event) throws Exception {
@@ -659,6 +687,9 @@ public class WecomProviderService {
         if (auth == null) {
             log.warn("wecom provider change_auth unknown or inactive corp={}", corpId);
             return;
+        }
+        if (auth.getOrgId() != null) {
+            wecomCustomerService.markProviderAuthChanged(auth.getOrgId());
         }
         String lastError = null;
         try {
