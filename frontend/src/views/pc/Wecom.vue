@@ -1,5 +1,5 @@
 <template>
-  <div class="page wecom-page" :class="{ 'single-module': isSales }" :style="{ '--pc-top-h': topH + 'px' }">
+  <div class="page wecom-page" :class="{ 'single-module': agentOnly }" :style="{ '--pc-top-h': topH + 'px' }">
     <!-- 手机浏览器直接打开 /pc/wecom 时的独立顶栏：全局只保留一个返回入口，
          列表态返回工作台，会话态返回列表；会话操作收进「更多」 -->
     <div class="phone-bar">
@@ -40,8 +40,14 @@
       <button type="button" @click="phoneAction(() => active.studentId ? openReminder() : openStudentPicker(active))">
         <Icon name="students" :size="16" /> {{ active.studentId ? '推送提醒' : '关联学员' }}
       </button>
+      <button v-if="active.leadId" type="button" @click="phoneAction(unbindLead)">
+        <Icon name="close" :size="16" /> 解绑线索
+      </button>
       <button v-if="active.studentId" type="button" @click="phoneAction(unbindStudent)">
         <Icon name="close" :size="16" /> 解绑学员
+      </button>
+      <button v-if="active.leadId && active.studentId" type="button" @click="phoneAction(unbindBoth)">
+        <Icon name="close" :size="16" /> 两个都解绑
       </button>
       <button type="button" @click="phoneAction(openCard)">
         <Icon name="work" :size="16" /> 发名片
@@ -51,16 +57,16 @@
       <div>
         <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
           <div class="page-title">微信客服会话</div>
-          <span class="tag" :class="isSales ? 'tag-jade' : (config.configured ? 'tag-jade' : 'tag-amber')">
-            {{ !pageReady ? '加载中…' : (isSales ? '微信客服会话' : (config.configured ? '已配置企微' : '未配置企微')) }}
+          <span class="tag" :class="agentOnly ? 'tag-jade' : (config.configured ? 'tag-jade' : 'tag-amber')">
+            {{ !pageReady ? '加载中…' : (agentOnly ? '微信客服会话' : (config.configured ? '已配置企微' : '未配置企微')) }}
           </span>
           <span class="tag tag-plain" v-if="pageReady && kfList.length">{{ kfList.length }} 个客服账号</span>
-          <span v-if="!isSales && config.accessMode === 'PROVIDER'" class="tag tag-plain">服务商代管</span>
-          <span v-if="isSales" class="tag tag-plain">招生顾问 · 可查看与回复</span>
+          <span v-if="!agentOnly && config.accessMode === 'PROVIDER'" class="tag tag-plain">服务商代管</span>
+          <span v-if="agentOnly" class="tag tag-plain">{{ agentRoleLabel }} · 可查看与回复</span>
         </div>
         <div class="page-sub" style="margin-top: 4px">通过微信客服与家长微信直接沟通，消息落库可追溯</div>
       </div>
-      <div class="page-actions" v-if="!isSales">
+      <div class="page-actions" v-if="!agentOnly">
         <!-- 状态徽标统一放在标题左侧；自动回复开关与渠道设置并排放在右侧，避免单独换行 -->
         <div v-if="pageReady" class="auto-reply" :title="config.autoReply !== 0 ? '家长新消息会自动生成回复，转人工会话暂停' : '已关闭，仅人工在会话里回复'">
           <span class="auto-label">AI 自动回复</span>
@@ -77,7 +83,7 @@
       </div>
     </div>
 
-    <ModuleTabs v-if="!isSales" :items="moduleTabs" label="企微模块" />
+    <ModuleTabs v-if="!agentOnly" :items="moduleTabs" label="企微模块" />
 
     <div v-if="!pageReady" class="card setup page-skeleton" aria-busy="true">
       <div class="sk-line w40" style="height: 16px"></div>
@@ -85,7 +91,7 @@
       <div class="sk-line w60"></div>
       <div class="sk-line w90"></div>
     </div>
-    <div v-else-if="!config.configured && !isSales" class="card setup">
+    <div v-else-if="!config.configured && !agentOnly" class="card setup">
       <div class="setup-head">
         <div class="avatar lg" style="background: var(--pine)"><Icon name="chat" :size="20" /></div>
         <div>
@@ -117,9 +123,7 @@
                   @click="markAllRead">全部已读</button>
           <button class="btn btn-sm" @click="loadConversations"><Icon name="renew" :size="13" /></button>
         </div>
-        <div v-if="isSales" class="scope-hint">
-          我的会话（{{ conversations.length }}）· 仅显示我负责的线索/学员及未分配、待认领会话
-        </div>
+        <div v-if="agentOnly" class="scope-hint">{{ scopeHintText }}</div>
         <div class="kf-filter" v-if="kfList.length">
           <select v-model="kfFilter" class="select kf-select" aria-label="按客服筛选会话（括号内为会话数）">
             <option value="">全部会话（{{ conversations.length }}）</option>
@@ -195,13 +199,23 @@
                         @click="active.leadId ? goLead(active.leadId) : openLeadPicker(active)">
                   {{ active.leadId ? '线索：' + active.leadName + ' →' : '未关联线索 · 点击关联' }}
                 </button>
-                <!-- 学员家长：已关联时展示学员名并提供推送提醒/解绑，未关联时点击打开关联弹窗 -->
+                <!-- 学员家长：已关联时可跳转学员档案，并提供推送提醒 / 线索与学员解绑 -->
                 <template v-if="active.studentId">
-                  <span class="student-link bound">学员：{{ active.studentName }}</span>
+                  <button class="student-link bound" @click="goStudent(active.studentId)">
+                    学员：{{ active.studentName }} →
+                  </button>
                   <button class="btn btn-sm btn-ghost student-btn" @click="openReminder">推送提醒</button>
-                  <button class="btn btn-sm btn-ghost student-btn" @click="unbindStudent">解绑</button>
                 </template>
                 <button v-else class="student-link" @click="openStudentPicker(active)">未关联学员 · 点击关联</button>
+                <div v-if="active.leadId || active.studentId" class="unbind-wrap">
+                  <button class="btn btn-sm btn-ghost student-btn" type="button"
+                          :aria-expanded="String(unbindOpen)" @click="unbindOpen = !unbindOpen">解绑 ▾</button>
+                  <div v-if="unbindOpen" class="unbind-menu">
+                    <button type="button" :disabled="!active.leadId" @click="unbindLead">解绑线索</button>
+                    <button type="button" :disabled="!active.studentId" @click="unbindStudent">解绑学员</button>
+                    <button type="button" :disabled="!active.leadId && !active.studentId" @click="unbindBoth">两个都解绑</button>
+                  </div>
+                </div>
               </div>
             </div>
             <span class="spacer"></span>
@@ -223,7 +237,7 @@
               <div v-if="moreOpen" class="more-menu">
                 <button type="button" @click="openCardFromMore"><Icon name="work" :size="13" /> 发名片</button>
                 <button type="button" @click="refreshFromMore"><Icon name="renew" :size="13" /> 刷新消息</button>
-                <button v-if="!isSales && !standaloneMode && !active.platformHandoff" type="button"
+                <button v-if="!agentOnly && !standaloneMode && !active.platformHandoff" type="button"
                         @click="transferFromMore">转接接待人员</button>
               </div>
             </div>
@@ -1002,11 +1016,17 @@ const config = ref({})
 const pageReady = ref(false)
 const auth = useAuthStore()
 const router = useRouter()
-const isSales = computed(() => auth.user?.role === 'SALES')
+// 招生顾问与老师都可以作为客服坐席：只看会话、可直接回复，不加载对接待配置；
+// 校长 / 平台管理员才有配置、客服账号与自动回复开关
+const agentOnly = computed(() => ['SALES', 'TEACHER'].includes(auth.user?.role))
+const agentRoleLabel = computed(() => (auth.user?.role === 'TEACHER' ? '老师' : '招生顾问'))
 const isProviderManaged = computed(() => config.value.accessMode === 'PROVIDER')
 const kfList = ref([])
 const kfFilter = ref('')
 const conversations = ref([])
+const scopeHintText = computed(() => (auth.user?.role === 'TEACHER'
+  ? `我的会话（${conversations.value.length}）· 仅显示分配给我、我带班学员家长及未分配、待认领会话`
+  : `我的会话（${conversations.value.length}）· 仅显示我负责的线索/学员及未分配、待认领会话`))
 const messages = ref([])
 const active = ref(null)
 const mobileChat = ref(false)
@@ -1297,7 +1317,22 @@ const leadKeyword = ref('')
 const leadCandidates = ref([])
 const leadLoading = ref(false)
 
-const goLead = (id) => router.push({ path: '/pc/leads', query: { open: id } })
+const goLead = (id) => {
+  // 老师没有线索池菜单，避免点线索跳转后被越权拦截
+  if (!['BOSS', 'SALES', 'PLATFORM_ADMIN'].includes(auth.user?.role)) {
+    notify('线索池由招生顾问查看，可直接在会话里回复家长')
+    return
+  }
+  router.push({ path: '/pc/leads', query: { open: id } })
+}
+
+const goStudent = (id) => {
+  if (!['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'].includes(auth.user?.role)) {
+    notify('当前角色不能查看学员档案')
+    return
+  }
+  router.push({ path: '/pc/students', query: { open: id } })
+}
 
 const openLeadPicker = (conversation) => {
   leadPickerConv.value = conversation
@@ -1427,14 +1462,69 @@ const sendReminder = async () => {
   }
 }
 
+const unbindOpen = ref(false)
+
+// 解绑线索后同步更新左侧会话卡片与当前会话的线索信息
+const applyLeadBinding = (conversation, leadId, leadName) => {
+  const matched = conversations.value.find((c) => c.externalUserId === conversation.externalUserId)
+  if (matched) {
+    matched.leadId = leadId
+    matched.leadName = leadName
+  }
+  if (active.value) {
+    active.value = { ...active.value, leadId, leadName }
+  }
+}
+
+const unbindLead = async () => {
+  const conversation = active.value
+  if (!conversation?.leadId) return
+  unbindOpen.value = false
+  if (!window.confirm(`确认解除与线索「${conversation.leadName || ''}」的关联？`)) return
+  try {
+    await api.unbindLeadWecom(conversation.leadId)
+    applyLeadBinding(conversation, null, '')
+    notify('已解除线索关联')
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
 const unbindStudent = async () => {
   const conversation = active.value
   if (!conversation?.studentId) return
+  unbindOpen.value = false
   if (!window.confirm(`确认解除与学员「${conversation.studentName || ''}」家长的关联？`)) return
   try {
     await api.unbindWecomStudent(conversation.studentId)
     applyStudentBinding(conversation, null, '')
     notify('已解除学员家长关联')
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const unbindBoth = async () => {
+  const conversation = active.value
+  if (!conversation) return
+  const leadId = conversation.leadId
+  const studentId = conversation.studentId
+  if (!leadId && !studentId) return
+  unbindOpen.value = false
+  const names = []
+  if (leadId) names.push(`线索「${conversation.leadName || ''}」`)
+  if (studentId) names.push(`学员「${conversation.studentName || ''}」`)
+  if (!window.confirm(`确认同时解除与${names.join('、')}的关联？`)) return
+  try {
+    if (leadId) {
+      await api.unbindLeadWecom(leadId)
+      applyLeadBinding(conversation, null, '')
+    }
+    if (studentId) {
+      await api.unbindWecomStudent(studentId)
+      applyStudentBinding(conversation, null, '')
+    }
+    notify('已解除全部关联')
   } catch (e) {
     notify(e.message)
   }
@@ -1447,6 +1537,7 @@ const openConversation = async (conversation) => {
   analysis.value = null
   phoneMoreOpen.value = false
   moreOpen.value = false
+  unbindOpen.value = false
   memoryOpen.value = false
   messages.value = []
   messagesError.value = ''
@@ -2176,7 +2267,7 @@ onMounted(async () => {
   syncTopH()
 
   try {
-    if (isSales.value) {
+    if (agentOnly.value) {
       try {
         kfList.value = (await api.wecomKfAccounts() || []).filter((k) => !k.disabled)
       } catch (e) { /* 忽略客服列表失败 */ }
@@ -2191,7 +2282,7 @@ onMounted(async () => {
     pageReady.value = true
   }
   timer = setInterval(async () => {
-    if (!config.value.configured && !isSales.value) return
+    if (!config.value.configured && !agentOnly.value) return
     try {
       await loadConversations(true)
       if (active.value) {
@@ -2221,7 +2312,7 @@ onMounted(async () => {
 // 聚焦 / 切回前台：拉一次列表和当前会话，并补一次自动已读
 const onVisibilityRefresh = async () => {
   if (document.visibilityState !== 'visible') return
-  if (!config.value.configured && !isSales.value) return
+  if (!config.value.configured && !agentOnly.value) return
   try {
     await loadConversations(true)
     if (active.value) {
@@ -2334,6 +2425,11 @@ onBeforeUnmount(() => {
 .student-link:hover { border-color: #1D6FA8; color: #1D6FA8; }
 .student-link.bound { border-color: #CFE0EA; color: #1D6FA8; background: #E5F0FA; }
 .student-btn { padding: 0 7px; }
+.unbind-wrap { position: relative; display: inline-flex; }
+.unbind-menu { position: absolute; left: 0; top: calc(100% + 4px); z-index: 30; min-width: 128px; padding: 4px; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 26px -12px rgba(0, 0, 0, .3); display: flex; flex-direction: column; gap: 2px; }
+.unbind-menu button { display: flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 7px 9px; border-radius: 6px; font-size: 12px; color: var(--ink-2); text-align: left; white-space: nowrap; cursor: pointer; }
+.unbind-menu button:hover:not(:disabled) { background: var(--table-hover); color: var(--pine); }
+.unbind-menu button:disabled { opacity: .4; cursor: not-allowed; }
 .lead-picker-mask { position: fixed; inset: 0; background: rgba(30, 41, 38, .34); display: grid; place-items: center; z-index: 1400; padding: 18px; }
 .lead-picker-card { width: 100%; max-width: 520px; max-height: 78vh; display: flex; flex-direction: column; background: #fff; border-radius: 16px; padding: 18px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
 .lead-picker-list { margin-top: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }

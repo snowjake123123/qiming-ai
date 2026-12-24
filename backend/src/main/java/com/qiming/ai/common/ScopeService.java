@@ -189,7 +189,7 @@ public class ScopeService {
 
     public void requireWecom() {
         if (!canSeeWecom()) {
-            throw new BizException(403, "仅校长、招生顾问或平台管理员可查看微信客服会话");
+            throw new BizException(403, "仅校长、招生顾问、老师或平台管理员可查看微信客服会话");
         }
     }
 
@@ -207,34 +207,54 @@ public class ScopeService {
     }
 
     /**
-     * 招生顾问可见的企微客户：自己负责的线索 / 学员对应的客户，加上还没有分配给任何人的客户，
-     * 否则新进的家长消息谁都看不到。返回 null 表示不限（校长、平台管理员）。
+     * 可见的企微客户：招生顾问看自己负责的线索 / 学员对应客户，老师看自己带班学员家长，
+     * 再加上还没有关联线索 / 学员的客户以及分配给我、待认领的会话，否则新进的家长消息谁都看不到。
+     * 返回 null 表示不限（校长、平台管理员）。
      * 企微会话列表、AI 质检列表 / 统计 / 批量质检都用这一套口径。
      */
     public Set<String> visibleWecomExternalUserIds() {
-        if (!isSales()) {
+        if (!isSales() && !isTeacher()) {
             return null;
         }
         Set<String> visible = new LinkedHashSet<>();
+        if (isSales()) {
+            leadMapper.selectList(new LambdaQueryWrapper<Lead>()
+                            .eq(Lead::getOrgId, UserContext.orgId())
+                            .eq(Lead::getDeleted, 0)
+                            .eq(Lead::getOwnerId, UserContext.userId())
+                            .isNotNull(Lead::getExternalUserId)
+                            .ne(Lead::getExternalUserId, ""))
+                    .forEach(lead -> visible.add(lead.getExternalUserId()));
+            studentMapper.selectList(new LambdaQueryWrapper<Student>()
+                            .eq(Student::getOrgId, UserContext.orgId())
+                            .eq(Student::getOwnerId, UserContext.userId())
+                            .isNotNull(Student::getWecomExternalUserId)
+                            .ne(Student::getWecomExternalUserId, ""))
+                    .forEach(student -> visible.add(student.getWecomExternalUserId()));
+        } else {
+            // 老师：自己带班学员的家长，保证默认坐席选老师时能看到对应会话
+            List<Long> myStudents = visibleStudentIds();
+            if (myStudents != null && !myStudents.isEmpty()) {
+                studentMapper.selectList(new LambdaQueryWrapper<Student>()
+                                .eq(Student::getOrgId, UserContext.orgId())
+                                .in(Student::getId, myStudents)
+                                .isNotNull(Student::getWecomExternalUserId)
+                                .ne(Student::getWecomExternalUserId, ""))
+                        .forEach(student -> visible.add(student.getWecomExternalUserId()));
+            }
+        }
+        Set<String> bound = new LinkedHashSet<>();
         leadMapper.selectList(new LambdaQueryWrapper<Lead>()
                         .eq(Lead::getOrgId, UserContext.orgId())
                         .eq(Lead::getDeleted, 0)
-                        .eq(Lead::getOwnerId, UserContext.userId())
                         .isNotNull(Lead::getExternalUserId)
                         .ne(Lead::getExternalUserId, ""))
-                .forEach(lead -> visible.add(lead.getExternalUserId()));
+                .forEach(lead -> bound.add(lead.getExternalUserId()));
         studentMapper.selectList(new LambdaQueryWrapper<Student>()
                         .eq(Student::getOrgId, UserContext.orgId())
-                        .eq(Student::getOwnerId, UserContext.userId())
                         .isNotNull(Student::getWecomExternalUserId)
                         .ne(Student::getWecomExternalUserId, ""))
-                .forEach(student -> visible.add(student.getWecomExternalUserId()));
-        Set<String> bound = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
-                        .eq(Lead::getOrgId, UserContext.orgId())
-                        .eq(Lead::getDeleted, 0)
-                        .isNotNull(Lead::getExternalUserId)
-                        .ne(Lead::getExternalUserId, ""))
-                .stream().map(Lead::getExternalUserId).collect(Collectors.toSet());
+                .forEach(student -> bound.add(student.getWecomExternalUserId()));
         Long me = UserContext.userId();
         conversationMapper.selectList(new LambdaQueryWrapper<WecomConversation>()
                         .eq(WecomConversation::getOrgId, UserContext.orgId())

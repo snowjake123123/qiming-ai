@@ -120,6 +120,7 @@ public class LeadCommunicationService {
         CrmCommunication record = new CrmCommunication();
         record.setOrgId(lead.getOrgId());
         record.setLeadId(lead.getId());
+        record.setStudentId(lead.getStudentId());
         record.setChannel(channel.isBlank() ? "MANUAL" : channel);
         record.setDirection("NOTE");
         record.setSource("MANUAL");
@@ -314,6 +315,7 @@ public class LeadCommunicationService {
         CrmCommunication record = new CrmCommunication();
         record.setOrgId(lead.getOrgId());
         record.setLeadId(lead.getId());
+        record.setStudentId(lead.getStudentId());
         record.setChannel("WECOM");
         record.setDirection("OUT");
         record.setSource("AI_SEND");
@@ -347,22 +349,41 @@ public class LeadCommunicationService {
         if (messages.isEmpty()) {
             return 0;
         }
-        Set<String> existed = communicationMapper.selectList(new LambdaQueryWrapper<CrmCommunication>()
-                        .eq(CrmCommunication::getLeadId, lead.getId())
-                        .isNotNull(CrmCommunication::getMsgId)).stream()
-                .map(CrmCommunication::getMsgId)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+        // 以 org + msg_id 判重：学员档案的自动同步可能先把同一客户聊天沉淀为学员记录，
+        // 线索同步时复用并补挂 lead_id，避免触发 uk_comm_msg 唯一索引冲突
+        Map<String, CrmCommunication> existing = new LinkedHashMap<>();
+        communicationMapper.selectList(new LambdaQueryWrapper<CrmCommunication>()
+                        .eq(CrmCommunication::getOrgId, lead.getOrgId())
+                        .eq(CrmCommunication::getExternalUserId, lead.getExternalUserId())
+                        .isNotNull(CrmCommunication::getMsgId))
+                .forEach(row -> existing.put(row.getMsgId(), row));
         String nickname = nickname(lead);
         int added = 0;
         for (WecomMessage message : messages) {
             String msgId = message.getMsgId() == null || message.getMsgId().isBlank()
                     ? "wm-" + message.getId() : message.getMsgId();
-            if (!existed.add(msgId)) {
+            CrmCommunication existed = existing.get(msgId);
+            if (existed != null) {
+                boolean attachLead = existed.getLeadId() == null || existed.getLeadId() == 0L;
+                boolean attachStudent = lead.getStudentId() != null
+                        && !Objects.equals(existed.getStudentId(), lead.getStudentId());
+                if (attachLead || attachStudent) {
+                    LambdaUpdateWrapper<CrmCommunication> update = new LambdaUpdateWrapper<CrmCommunication>()
+                            .eq(CrmCommunication::getId, existed.getId());
+                    if (attachLead) {
+                        update.set(CrmCommunication::getLeadId, lead.getId());
+                    }
+                    if (attachStudent) {
+                        update.set(CrmCommunication::getStudentId, lead.getStudentId());
+                    }
+                    communicationMapper.update(null, update);
+                }
                 continue;
             }
             CrmCommunication record = new CrmCommunication();
             record.setOrgId(lead.getOrgId());
             record.setLeadId(lead.getId());
+            record.setStudentId(lead.getStudentId());
             record.setChannel("WECOM");
             record.setDirection("IN".equals(message.getDirection()) ? "IN" : "OUT");
             record.setSource("CHAT_SYNC");
@@ -375,6 +396,7 @@ public class LeadCommunicationService {
             record.setHappenedAt(message.getSendTime() == null ? message.getCreatedAt() : message.getSendTime());
             record.setCreatedAt(LocalDateTime.now());
             communicationMapper.insert(record);
+            existing.put(msgId, record);
             added++;
         }
         if (added > 0) {

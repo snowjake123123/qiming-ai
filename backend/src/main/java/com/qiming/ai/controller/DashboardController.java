@@ -275,6 +275,7 @@ public class DashboardController {
         result.put("todayLessons", lessonViews);
         result.put("renewals", renewalViews);
         result.put("todayFollows", followViews);
+        result.put("funnelTotal", scopedLeads.size());
         result.put("checkin", checkinOverview);
         return Result.ok(result);
     }

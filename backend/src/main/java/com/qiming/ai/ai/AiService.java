@@ -884,13 +884,18 @@ public class AiService {
         String facts = "新增线索 " + leads + " 条；待确认点评 " + pendingComments + " 条；今日课程 "
                 + todayLessons.size() + " 节；续费高风险 " + highRisk + " 个（口径：" + RenewalRisk.definition()
                 + "），待跟进续费任务 " + pendingRenewals.size() + " 个："
-                + topRenewals.stream().map(r -> "学员" + r.getStudentId() + " 剩余"
-                + RenewalRisk.remaining(r, students.get(r.getStudentId())) + "课时 / "
-                + RenewalRisk.daysLeft(r, students.get(r.getStudentId())) + "天")
-                .collect(Collectors.joining("，"));
+                + topRenewals.stream().map(r -> {
+                    Student student = students.get(r.getStudentId());
+                    String name = student != null && student.getName() != null && !student.getName().isBlank()
+                            ? student.getName().trim() : "该学员";
+                    return name + " 剩余"
+                            + RenewalRisk.remaining(r, student) + "课时 / "
+                            + RenewalRisk.daysLeft(r, student) + "天";
+                }).collect(Collectors.joining("，"));
         AiGateway.AiText ai = gateway.chat("morning_brief",
                 "你是校区校长的助理。只输出 JSON，不要代码块。字段：headline(一句话，30字内)、"
-                        + "highlights(字符串数组，3条)、actions(字符串数组，3条)。只能基于依据中的数据。",
+                        + "highlights(字符串数组，3条)、actions(字符串数组，3条)。只能基于依据中的数据，"
+                        + "提到学员时必须使用姓名，不要输出学员编号。",
                 "【依据】\n" + facts, objectMapper.valueToTree(fallback).toString());
 
         Map<String, Object> result = parseJsonObject(ai.content(), fallback);

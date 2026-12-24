@@ -181,6 +181,7 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         dict.put("POST /api/packages/activate", "切换套餐");
         dict.put("POST /api/wecom/quality/precheck", "风险词预检");
         dict.put("POST /api/wecom/quality/batch-check", "批量质检");
+        dict.put("POST /api/wecom/quality/check", "AI 质检会话");
         dict.put("PUT /api/permissions", "保存角色权限");
         dict.put("PUT /api/wecom/kf-accounts/ai", "修改客服 AI 配置");
         dict.put("PUT /api/wecom/config", "修改企微配置");
@@ -202,6 +203,11 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         dict.put("POST /api/wecom/provider/sync-accounts", "同步服务商客服账号");
         dict.put("POST /api/wecom/provider/switch", "切换接入方式");
         dict.put("POST /api/wecom/provider/enterprise-side-done", "确认企业侧处理完成");
+        dict.put("POST /api/wecom/provider/refresh-suite-token", "刷新服务商 token");
+        dict.put("PUT /api/parent/active-child", "切换当前孩子");
+        dict.put("POST /api/parent/bind-refresh", "刷新家长绑定");
+        dict.put("POST /api/parent/checkins", "家长提交打卡");
+        dict.put("POST /api/parent/quizzes/generate", "生成学习测验");
         String key = method + " " + path;
         if (dict.containsKey(key)) {
             return dict.get(key);
@@ -224,6 +230,16 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         if (path.matches(".*/api/wecom/provider/auths/\\d+/sync-accounts")) return "批量同步客服账号";
         if (path.matches(".*/api/wecom/provider/auths/\\d+/cleanup")) return "清理授权数据";
         if (path.matches(".*/api/wecom/provider/events/\\d+/replay")) return "重放回调事件";
+        if (path.matches(".*/api/wecom/quality/\\d+/todo")) return "生成质检跟进待办";
+        if (path.matches(".*/api/wecom/quality/\\d+/suggest-replies")) return "生成质检推荐话术";
+        if (path.matches(".*/api/students/\\d+/communications/sync")) return "同步学员沟通记录";
+        if (path.matches(".*/api/students/\\d+/communications") && "POST".equals(method)) return "补录学员沟通记录";
+        if (path.matches(".*/api/students/\\d+/communications/\\d+") && "DELETE".equals(method)) return "删除学员沟通记录";
+        if (path.matches(".*/api/parent/orders/\\d+/cancel")) return "家长取消未开课订单";
+        if (path.matches(".*/api/parent/quizzes/\\d+/voice-score(-audio)?")) return "测验语音评分";
+        if (path.matches(".*/api/parent/quizzes/\\d+/submit")) return "提交学习测验";
+        if (path.matches(".*/api/parent/messages/\\d+/read")) return "标记家长消息已读";
+        if (path.matches(".*/api/parent/messages/read-all")) return "全部标记家长消息已读";
         if (path.matches(".*/makeups/\\d+/done")) return "补课核销";
         if (path.matches(".*/one-on-one/lessons/\\d+")) return "维护 1对1 课次";
         if (path.matches(".*/permissions/roles/[^/]+")) return "删除角色权限";
@@ -285,7 +301,7 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
                 Map.entry("platform", "平台"), Map.entry("subjects", "学科"), Map.entry("classrooms", "教室"),
                 Map.entry("referrals", "转介绍"), Map.entry("materials", "教材"), Map.entry("assessment", "测评"),
                 Map.entry("points", "积分"), Map.entry("purchase", "采购单"),
-                Map.entry("promotions", "优惠方案"));
+                Map.entry("promotions", "优惠方案"), Map.entry("parent", "家长端"));
         return names.getOrDefault(head, "数据");
     }
 

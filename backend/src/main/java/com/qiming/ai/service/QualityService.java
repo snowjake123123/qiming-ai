@@ -8,12 +8,15 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Lead;
+import com.qiming.ai.entity.Student;
 import com.qiming.ai.entity.SysRiskWord;
+import com.qiming.ai.entity.SysTodo;
 import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.entity.WecomConversation;
 import com.qiming.ai.entity.WecomMessage;
 import com.qiming.ai.entity.WecomQualityCheck;
 import com.qiming.ai.mapper.LeadMapper;
+import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysRiskWordMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.WecomConversationMapper;
@@ -85,6 +88,7 @@ public class QualityService {
     private final WecomMessageMapper messageMapper;
     private final SysUserMapper userMapper;
     private final LeadMapper leadMapper;
+    private final StudentMapper studentMapper;
     private final TodoService todoService;
     private final AiGateway gateway;
     private final ObjectMapper objectMapper;
@@ -617,6 +621,10 @@ public class QualityService {
         WecomConversation conversation = findConversation(row.getOrgId(), row.getExternalUserId(), row.getOpenKfId());
         view.put("nickname", conversation == null ? row.getCustomerName() : conversation.getNickname());
         view.put("lastMessage", conversation == null ? null : conversation.getLastMessage());
+        Map<String, Object> assignee = resolveTodoAssignee(row.getOrgId(), conversation, row.getExternalUserId());
+        view.put("todoAssigneeId", assignee.get("id"));
+        view.put("todoAssigneeName", assignee.get("name"));
+        view.put("todoAssigneeReason", assignee.get("reason"));
         return view;
     }
 
@@ -624,24 +632,246 @@ public class QualityService {
         Long orgId = UserContext.orgId();
         WecomQualityCheck row = require(id);
         WecomConversation conversation = findConversation(orgId, row.getExternalUserId(), row.getOpenKfId());
-        Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
-                .eq(Lead::getOrgId, orgId)
-                .eq(Lead::getDeleted, 0)
-                .eq(Lead::getExternalUserId, row.getExternalUserId())
-                .last("limit 1"));
-        Long assignee = lead != null && lead.getOwnerId() != null ? lead.getOwnerId() : bossId(orgId);
+        Map<String, Object> resolved = resolveTodoAssignee(orgId, conversation, row.getExternalUserId());
+        Long assignee = (Long) resolved.get("id");
+        String assigneeName = safe(String.valueOf(resolved.getOrDefault("name", "")));
+        String assigneeReason = safe(String.valueOf(resolved.getOrDefault("reason", "")));
         String customer = conversation == null ? row.getCustomerName() : conversation.getNickname();
         String title = "质检跟进：" + (customer == null || customer.isBlank() ? "企微客户" : customer);
         String detail = content != null && !content.isBlank() ? content
                 : "质检得分 " + row.getScore() + "（" + row.getGrade() + "）。"
                 + (row.getNextAction() == null ? "" : "下一步：" + row.getNextAction());
-        todoService.createIfAbsent(orgId, null, "QUALITY_FOLLOW", title, detail,
+        SysTodo todo = todoService.createIfAbsent(orgId, null, "QUALITY_FOLLOW", title, detail,
                 "WECOM_QUALITY", row.getId(), assignee, LocalDateTime.now().plusDays(1));
+        // 历史待办可能当时没解析到线索负责人（兜底给了校长）或线索换过负责人，重新生成时同步为当前负责人
+        if (todo != null && assignee != null && !Objects.equals(todo.getAssigneeId(), assignee)) {
+            todoService.reassign(todo.getId(), assignee);
+            todo.setAssigneeId(assignee);
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("created", true);
+        result.put("todoId", todo == null ? null : todo.getId());
         result.put("assigneeId", assignee);
+        result.put("assigneeName", assigneeName);
+        result.put("assigneeReason", assigneeReason);
+        result.put("dueAt", todo == null ? null : todo.getDueAt());
         result.put("qualityId", row.getId());
         return result;
+    }
+
+    /**
+     * 质检待办的负责人：优先线索负责人，其次会话当前坐席 / 学员负责人，最后兜底校长
+     */
+    private Map<String, Object> resolveTodoAssignee(Long orgId, WecomConversation conversation, String externalUserId) {
+        Long assigneeId = null;
+        String reason = "";
+        if (externalUserId != null && !externalUserId.isBlank()) {
+            Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                    .eq(Lead::getOrgId, orgId)
+                    .eq(Lead::getDeleted, 0)
+                    .eq(Lead::getExternalUserId, externalUserId)
+                    .last("limit 1"));
+            if (lead != null && activeUser(lead.getOwnerId()) != null) {
+                assigneeId = lead.getOwnerId();
+                reason = "线索负责人";
+            }
+        }
+        if (assigneeId == null && conversation != null && activeUser(conversation.getAssignedAgentId()) != null) {
+            assigneeId = conversation.getAssignedAgentId();
+            reason = "会话当前坐席";
+        }
+        if (assigneeId == null && externalUserId != null && !externalUserId.isBlank()) {
+            Student student = studentMapper.selectOne(new LambdaQueryWrapper<Student>()
+                    .eq(Student::getOrgId, orgId)
+                    .eq(Student::getWecomExternalUserId, externalUserId)
+                    .last("limit 1"));
+            if (student != null && activeUser(student.getOwnerId()) != null) {
+                assigneeId = student.getOwnerId();
+                reason = "学员负责人";
+            }
+        }
+        if (assigneeId == null) {
+            assigneeId = bossId(orgId);
+            reason = "校长兜底";
+        }
+        SysUser user = assigneeId == null ? null : userMapper.selectById(assigneeId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", assigneeId);
+        result.put("name", user == null || user.getName() == null ? "" : user.getName());
+        result.put("reason", reason);
+        return result;
+    }
+
+    private SysUser activeUser(Long userId) {
+        if (userId == null) {
+            return null;
+        }
+        SysUser user = userMapper.selectById(userId);
+        return user != null && "ACTIVE".equals(user.getStatus()) ? user : null;
+    }
+
+    /**
+     * 质检推荐话术：结合本次真实会话、命中风险词与质检结论，由 AI 生成针对性跟进话术（失败时用质检结论兜底）
+     */
+    public Map<String, Object> suggestReplies(Long id) {
+        WecomQualityCheck row = require(id);
+        WecomConversation conversation = findConversation(row.getOrgId(), row.getExternalUserId(), row.getOpenKfId());
+        List<WecomMessage> messages = messages(row.getOrgId(), row.getExternalUserId(), row.getOpenKfId());
+        String customer = conversation != null && conversation.getNickname() != null && !conversation.getNickname().isBlank()
+                ? conversation.getNickname()
+                : (row.getCustomerName() == null || row.getCustomerName().isBlank() ? "家长" : row.getCustomerName());
+        StringBuilder transcript = new StringBuilder();
+        for (WecomMessage message : messages) {
+            String who = "IN".equalsIgnoreCase(message.getDirection()) ? "家长" : "我方";
+            transcript.append(who).append("：").append(contentOf(message)).append('\n');
+        }
+        String conversationText = transcript.toString();
+        if (conversationText.length() > 3200) {
+            conversationText = conversationText.substring(conversationText.length() - 3200);
+        }
+        String riskText = parseList(row.getRiskJson()).stream()
+                .map(risk -> text(risk.get("word")))
+                .filter(word -> !word.isBlank())
+                .distinct()
+                .collect(Collectors.joining("、"));
+        String issueText = String.join("；", jsonTexts(row.getIssuesJson()));
+        String nextAction = safe(row.getNextAction());
+        List<Map<String, Object>> fallback = fallbackReplies(row, customer, riskText, issueText, nextAction);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        List<Map<String, Object>> items = fallback;
+        String source = "FALLBACK";
+        try {
+            Map<String, Object> fallbackRoot = new LinkedHashMap<>();
+            fallbackRoot.put("items", fallback);
+            String facts = "客户：" + customer
+                    + "\n质检得分：" + row.getScore() + "（" + row.getGrade() + "）"
+                    + "\n质检摘要：" + safe(row.getSummary())
+                    + "\n命中风险词：" + (riskText.isBlank() ? "无" : riskText)
+                    + "\n问题：" + (issueText.isBlank() ? "无" : issueText)
+                    + "\n改进建议：" + String.join("；", jsonTexts(row.getSuggestionsJson()))
+                    + "\n下一步：" + (nextAction.isBlank() ? "无" : nextAction)
+                    + "\n【真实会话记录】\n" + (conversationText.isBlank() ? "（暂无消息）" : conversationText);
+            AiGateway.AiText ai = gateway.chat("quality_reply",
+                    "你是教培机构客服主管，正在根据真实企微会话与质检结果，帮助顾问挽回家长信任。只输出 JSON，不要代码块。"
+                            + "字段：items(数组，3 条话术)。每条对象包含：title(12 字内，说明解决什么问题，如「致歉安抚」「解释处理方案」「约定电话」)、"
+                            + "content(60-160 字中文，可直接发给家长，有称呼、口语化、紧扣本次会话里家长的具体问题与情绪，并给出明确下一步或时间点)。"
+                            + "要求：先回应家长最关心的具体问题与情绪；投诉维权类先真诚致歉并说明马上核实处理，不推诿；"
+                            + "不得承诺提分/包过/最/保证效果，不得编造会话里没有的事实、金额或处理结果；不要输出通用模板。",
+                    "【依据】\n" + facts,
+                    objectMapper.valueToTree(fallbackRoot).toString());
+            Map<String, Object> parsed = parseJson(ai.content());
+            List<Map<String, Object>> aiItems = normalizeReplyItems(parsed.get("items"));
+            if (!aiItems.isEmpty()) {
+                items = aiItems;
+                source = "MODEL".equals(ai.source()) ? "MODEL" : "FALLBACK";
+            }
+        } catch (Exception e) {
+            log.warn("quality suggest replies failed, fallback: {}", e.getMessage());
+        }
+        result.put("items", items);
+        result.put("source", source);
+        result.put("qualityId", row.getId());
+        return result;
+    }
+
+    private List<Map<String, Object>> fallbackReplies(WecomQualityCheck row, String customer, String riskText,
+                                                       String issueText, String nextAction) {
+        String name = customer == null || customer.isBlank() ? "家长" : customer;
+        String step = nextAction == null || nextAction.isBlank() ? "马上核实情况并给您明确答复" : nextAction;
+        String riskLine = riskText == null || riskText.isBlank() ? "" : "关于您提到的「" + riskText + "」，";
+        List<Map<String, Object>> items = new ArrayList<>();
+        Map<String, Object> first = new LinkedHashMap<>();
+        first.put("title", "致歉安抚");
+        first.put("content", name + "您好，非常抱歉这次沟通让您感到不安。" + riskLine
+                + "我已经把您反馈的问题记录下来，" + step + "，今天内给您一个明确的处理答复。");
+        items.add(first);
+        Map<String, Object> second = new LinkedHashMap<>();
+        second.put("title", "回应具体问题");
+        second.put("content", name + "，您关心的点我这边逐条记下了：" + (issueText == null || issueText.isBlank() ? step : issueText)
+                + "。我们不会推诿，会先把事实和孩子的实际情况核实清楚，再给您可执行的改进安排。");
+        items.add(second);
+        Map<String, Object> third = new LinkedHashMap<>();
+        third.put("title", "约定下一步");
+        third.put("content", name + "，为了把问题解决好、也不耽误孩子，我想和您约个方便的时间电话细聊，"
+                + "把您关心的点和处理方案逐条确认。您看今天下午或明天上午哪个时间方便？");
+        items.add(third);
+        return items;
+    }
+
+    private List<Map<String, Object>> normalizeReplyItems(Object raw) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (raw instanceof List<?> list) {
+            for (Object element : list) {
+                if (element instanceof Map<?, ?> map) {
+                    String title = text(map.get("title"));
+                    Object contentObj = map.get("content") != null ? map.get("content") : map.get("text");
+                    String content = text(contentObj);
+                    if (!content.isBlank()) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("title", title.isBlank() ? "推荐话术" : title);
+                        row.put("content", content);
+                        items.add(row);
+                    }
+                } else {
+                    String content = text(element);
+                    if (!content.isBlank()) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("title", "推荐话术");
+                        row.put("content", content);
+                        items.add(row);
+                    }
+                }
+            }
+        }
+        return items;
+    }
+
+    /**
+     * 解析 JSON 字符串数组（兼容 AI 返回对象数组，取 issue/content/text 字段）
+     */
+    private List<String> jsonTexts(String json) {
+        List<String> result = new ArrayList<>();
+        if (json == null || json.isBlank()) {
+            return result;
+        }
+        try {
+            List<?> raw = objectMapper.readValue(json, new TypeReference<List<Object>>() {
+            });
+            for (Object item : raw) {
+                if (item instanceof Map<?, ?> map) {
+                    Object value = map.get("issue") != null ? map.get("issue")
+                            : map.get("content") != null ? map.get("content") : map.get("text");
+                    String valueText = text(value);
+                    if (!valueText.isBlank()) {
+                        result.add(valueText);
+                    }
+                } else {
+                    String valueText = text(item);
+                    if (!valueText.isBlank()) {
+                        result.add(valueText);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 非法 JSON 按空数组处理
+        }
+        return result;
+    }
+
+    private String contentOf(WecomMessage message) {
+        if (message.getContent() != null && !message.getContent().isBlank()) {
+            return message.getContent();
+        }
+        String type = message.getMsgType() == null ? "text" : message.getMsgType();
+        return switch (type) {
+            case "image" -> "[图片]";
+            case "voice" -> "[语音]";
+            case "video" -> "[视频]";
+            case "file" -> "[文件]";
+            case "link" -> "[链接]";
+            default -> "[消息]";
+        };
     }
 
     private Long bossId(Long orgId) {

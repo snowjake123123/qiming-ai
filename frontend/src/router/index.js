@@ -78,7 +78,7 @@ const routes = [
       // alias：历史上外部入口/收藏用 /pc/data-import 访问该页，需与 /pc/import 共用同一组件与 roles，
       // 否则会被最后的 catch-all 吞掉并静默跳登录页；写成别名后同样命中下面的 roles 守卫
       { path: 'import', alias: 'data-import', component: () => import('../views/pc/Import.vue'), meta: { title: '数据导入', sub: '学员 / 班级 / 员工账号批量建档', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
-      { path: 'wecom', component: () => import('../views/pc/Wecom.vue'), meta: { title: '微信客服会话', sub: '与家长微信直接沟通', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
+      { path: 'wecom', component: () => import('../views/pc/Wecom.vue'), meta: { title: '微信客服会话', sub: '与家长微信直接沟通', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'risk-alerts', component: () => import('../views/pc/RiskAlerts.vue'), meta: { title: '学员风险预警', sub: '打卡、评分、课时与到期风险名单', roles: ['BOSS', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] } },
       { path: 'wecom-accounts', component: () => import('../views/pc/WecomAccounts.vue'), meta: { title: '客服账号', sub: '客服账号、接待人员与会话分配', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'knowledge', component: () => import('../views/pc/Knowledge.vue'), meta: { title: '机构知识库', sub: '家长常见问题与标准答复', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
@@ -106,7 +106,7 @@ const routes = [
       { path: 'feedback', component: () => import('../views/mobile/Feedback.vue'), meta: { title: '反馈', roles: TEACHING_ROLES } },
       { path: 'renewal', component: () => import('../views/mobile/Renewal.vue'), meta: { title: '续费', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       // fill：整屏应用页，布局层用 flex 分配顶栏 / 内容 / 底栏高度，页面内部各自滚动
-      { path: 'wecom', component: () => import('../views/mobile/Wecom.vue'), meta: { title: '微信客服会话', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], fill: true } },
+      { path: 'wecom', component: () => import('../views/mobile/Wecom.vue'), meta: { title: '微信客服会话', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'], fill: true } },
       { path: 'teacher/courses', component: () => import('../views/mobile/teacher/TeacherCourses.vue'), meta: { title: '课程与测验', roles: TEACHING_ROLES } },
       { path: 'coursewares', component: () => import('../views/mobile/Coursewares.vue'), meta: { title: '课件库', roles: TEACHING_ROLES } },
       { path: 'more', component: () => import('../views/mobile/More.vue'), meta: { title: '我的', roles: STAFF_ROLES } },
@@ -250,6 +250,9 @@ const readAuth = () => {
   return { token: localStorage.getItem('qm_token') || '', user }
 }
 
+// PC 与移动端统一使用同一句越权提示，避免同一拦截场景文案不一致
+const DENIED_MESSAGE = '当前账号无权访问该页面，已返回工作台'
+
 // 无权限提示用非阻塞 toast，不用 window.alert：alert 会卡住渲染与自动化脚本。
 // 这里直接建 DOM 是因为守卫在组件挂载前执行，但仍补上 role/aria-live 让读屏可播报。
 const flashDenied = (text) => {
@@ -280,12 +283,12 @@ router.beforeEach((to) => {
   }
   if (to.meta.platform && !user?.platformAdmin) {
     // 平台管理不是「静默没数据」，明确告知无权限，避免用户以为点错
-    flashDenied('仅平台管理员可访问平台管理，已返回工作台')
+    flashDenied(DENIED_MESSAGE)
     return { path: '/pc/dashboard' }
   }
   // 移动端平台管理只有平台管理员能进，其他角色静默回工作台，避免进去后满屏空数据
   if (to.meta.platformOnly && !user?.platformAdmin) {
-    flashDenied('仅平台管理员可访问平台管理')
+    flashDenied(DENIED_MESSAGE)
     return { path: '/m/home' }
   }
   const knownStaffRoles = ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN']
@@ -300,12 +303,12 @@ router.beforeEach((to) => {
   // PC 菜单可见性只认角色勾选的菜单：有 menus 时不再用路由 meta.roles 做第二层过滤
   if (!fullAccess && to.path.startsWith('/pc') && Array.isArray(user?.menus) && !riskAllowed) {
     if (to.path !== '/pc/dashboard' && !user.menus.includes(to.path)) {
-      flashDenied('当前角色未开通该菜单权限，已返回工作台')
+      flashDenied(DENIED_MESSAGE)
       return { path: '/pc/dashboard' }
     }
   } else if (to.meta.roles && !to.meta.roles.includes(role)) {
     // 兼容尚未刷新 menus 的旧登录缓存，以及移动端按角色控制的路由
-    flashDenied('当前账号无权访问该页面，已返回工作台')
+    flashDenied(DENIED_MESSAGE)
     const home = to.path.startsWith('/m') ? '/m/home' : '/pc/dashboard'
     // 兜底：角色连工作台都不可达时不再自我重定向（否则白屏），改去「我的」或明确无权限页
     if (to.path === home) {

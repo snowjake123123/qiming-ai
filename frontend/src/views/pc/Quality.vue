@@ -229,16 +229,32 @@
           <b>下一步：</b>{{ detail.nextAction }}
         </div>
 
-        <div class="row" style="gap: 8px">
+        <div class="row" style="gap: 8px; flex-wrap: wrap">
           <button class="btn btn-primary btn-sm" :disabled="savingTodo" @click="createTodo">
             {{ savingTodo ? '生成中…' : '生成跟进待办' }}
           </button>
-          <button class="btn btn-sm" @click="recommend">推荐话术</button>
+          <button class="btn btn-sm" :disabled="suggestLoading" @click="recommend">
+            {{ suggestLoading ? '生成中…' : 'AI 生成推荐话术' }}
+          </button>
+          <span v-if="detail.todoAssigneeName" class="small muted">
+            待办指派给：{{ detail.todoAssigneeName }}（{{ detail.todoAssigneeReason || '负责人' }}）
+          </span>
+        </div>
+
+        <div v-if="todoResult" class="info-line">
+          已生成跟进待办，负责人：<b>{{ todoResult.assigneeName || '未分配' }}</b>
+          <template v-if="todoResult.assigneeReason">（{{ todoResult.assigneeReason }}）</template>
+          ，可在「待办」里处理。
         </div>
 
         <div v-if="scripts.length" class="stack" style="gap: 8px">
-          <div class="card-title">推荐话术</div>
-          <div v-for="script in scripts" :key="script.id" class="script-card">
+          <div class="row">
+            <div class="card-title" style="margin: 0">AI 推荐话术</div>
+            <span v-if="suggestSource" class="tag" :class="suggestSource === 'MODEL' ? 'tag-jade' : 'tag-plain'">
+              {{ suggestSource === 'MODEL' ? '模型生成' : '规则生成' }}
+            </span>
+          </div>
+          <div v-for="(script, index) in scripts" :key="script.id || index" class="script-card">
             <div class="row">
               <b class="small">{{ script.title }}</b>
               <span class="spacer"></span>
@@ -278,6 +294,9 @@ const riskWords = ref([])
 const detailOpen = ref(false)
 const detail = ref(null)
 const scripts = ref([])
+const suggestLoading = ref(false)
+const suggestSource = ref('')
+const todoResult = ref(null)
 const savingTodo = ref(false)
 const toast = ref('')
 const wordForm = reactive({ word: '', category: 'VIOLATION', level: 'HIGH', action: 'WARN' })
@@ -410,18 +429,30 @@ const batchCheck = async () => {
   }
 }
 
-const openDetail = (row) => {
+const openDetail = async (row) => {
   detail.value = row
   scripts.value = []
+  suggestSource.value = ''
+  todoResult.value = null
   detailOpen.value = true
+  if (row?.id) {
+    try {
+      detail.value = await api.qualityDetail(row.id)
+    } catch (e) {
+      /* 详情加载失败时保留列表行数据 */
+    }
+  }
 }
 
 const createTodo = async () => {
   if (!detail.value) return
   savingTodo.value = true
+  todoResult.value = null
   try {
     const result = await api.qualityTodo(detail.value.id)
-    notify(result.assigneeId ? '已生成跟进待办，负责人可在待办处理' : '已生成跟进待办')
+    todoResult.value = result || { created: true }
+    const who = result?.assigneeName ? `，负责人：${result.assigneeName}（${result.assigneeReason || '负责人'}）` : ''
+    notify(`已生成跟进待办${who}`)
   } catch (e) {
     notify(e.message)
   } finally {
@@ -430,20 +461,26 @@ const createTodo = async () => {
 }
 
 const recommend = async () => {
+  if (!detail.value?.id) return
+  suggestLoading.value = true
+  scripts.value = []
+  suggestSource.value = ''
   try {
-    const risk = (detail.value?.riskWords || [])[0]?.word || ''
-    const scene = (detail.value?.issues || []).some((issue) => issue.includes('价格')) ? 'PRICE' : 'OBJECTION'
-    scripts.value = await api.recommendScripts({ scene, keyword: risk, limit: 4 })
-    if (!scripts.value.length) notify('话术库还没有匹配的话术，可到「销售话术库」新增')
+    const result = await api.qualitySuggestReplies(detail.value.id)
+    scripts.value = result?.items || []
+    suggestSource.value = result?.source || ''
+    if (!scripts.value.length) notify('暂未生成推荐话术，请稍后重试')
   } catch (e) {
     notify(e.message)
+  } finally {
+    suggestLoading.value = false
   }
 }
 
 const copyScript = async (script) => {
   try {
     await navigator.clipboard.writeText(script.content)
-    await api.useScript(script.id)
+    if (script.id) await api.useScript(script.id)
     notify('话术已复制')
   } catch (e) {
     notify('复制失败，请手动选择文本复制')

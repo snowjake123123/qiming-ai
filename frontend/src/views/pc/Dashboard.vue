@@ -2,7 +2,7 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <div class="page-title">早上好，{{ auth.user?.name }}</div>
+        <div class="page-title">{{ greeting }}，{{ auth.user?.name }}</div>
         <div class="page-sub">{{ subtitle }}</div>
       </div>
       <div class="page-actions">
@@ -91,7 +91,7 @@
         </div>
 
         <div v-if="!isTeacher" class="card">
-          <h2 class="card-title">{{ isSales ? '我的招生漏斗' : '本月招生漏斗' }} <span class="spacer"></span><span class="small muted">共 {{ funnelTotal }} 条线索</span></h2>
+          <h2 class="card-title">{{ isSales ? '我的招生漏斗' : '累计招生漏斗' }} <span class="spacer"></span><span class="small muted" :title="funnelScope.hint">{{ funnelScope.text }}</span></h2>
           <div class="funnel">
             <div v-for="stage in data.funnel || []" :key="stage.stage" class="funnel-row">
               <span class="f-label">{{ stage.label }}</span>
@@ -297,7 +297,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
@@ -338,6 +338,17 @@ const canSeeRisk = computed(() => !['SALES', 'PARENT'].includes(auth.user?.role)
 const isSales = computed(() => auth.user?.role === 'SALES')
 const isTeacher = computed(() => auth.user?.role === 'TEACHER')
 const isBoss = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+// 问候语按当前时间动态显示，并随分钟/切回页面刷新，避免下午、晚上仍显示「早上好」
+const now = ref(new Date())
+const syncNow = () => { now.value = new Date() }
+const onPageVisible = () => { if (!document.hidden) syncNow() }
+let clockTimer = null
+const greeting = computed(() => {
+  const hour = now.value.getHours()
+  if (hour < 12) return '上午好'
+  if (hour < 18) return '下午好'
+  return '晚上好'
+})
 const subtitle = computed(() => {
   if (isSales.value) {
     return `${today} · 今天待跟进 ${data.value.todayFollows?.length || 0} 条线索，公海还有机会`
@@ -360,7 +371,21 @@ const pending = computed(() => data.value.checkin?.pending || 0)
 const summary = ref({ todo: { total: 0, overdue: 0, byCategory: {} }, message: { unread: 0 } })
 // 逾期数字已并入「今日待跟进」的提示文案，指标卡不再重复出第二张
 const visibleMetrics = computed(() => (data.value.metrics || []).filter((m) => m.key !== 'followOverdue'))
-const funnelTotal = computed(() => (data.value.funnel || []).reduce((sum, s) => sum + Number(s.count), 0))
+// 漏斗总数取后端与线索池同口径的去重线索数（销售仅本人线索、不含公海），
+// 不再把各阶段累计到达数相加，避免同一线索被重复计数导致总数偏大
+const funnelTotal = computed(() => {
+  if (data.value.funnelTotal != null) return Number(data.value.funnelTotal)
+  return (data.value.funnel || []).reduce((sum, s) => sum + Number(s.count), 0)
+})
+const funnelScope = computed(() => (isSales.value
+  ? {
+      text: `我的线索 ${funnelTotal.value} 条（不含公海）`,
+      hint: '与线索池「我的」同口径，不含公海线索；各阶段为累计到达数，同一条线索会出现在多个阶段，阶段之和会大于线索数'
+    }
+  : {
+      text: `累计线索 ${funnelTotal.value} 条`,
+      hint: '累计线索按去重后的线索条数统计；各阶段为累计到达数，同一条线索会出现在多个阶段，阶段之和会大于线索数'
+    }))
 const maxFunnel = computed(() => Math.max(1, ...(data.value.funnel || []).map((s) => Number(s.count))))
 
 const barWidth = (count) => Math.max(4, Math.round((Number(count) / maxFunnel.value) * 100))
@@ -524,6 +549,17 @@ const saveAttendance = async () => {
     notify(e.message)
   }
 }
+
+onMounted(() => {
+  syncNow()
+  clockTimer = setInterval(syncNow, 60 * 1000)
+  document.addEventListener('visibilitychange', onPageVisible)
+})
+
+onBeforeUnmount(() => {
+  clearInterval(clockTimer)
+  document.removeEventListener('visibilitychange', onPageVisible)
+})
 
 onMounted(async () => {
   // 先拿经营概览等主数据渲染首屏，风险预警在主数据完成后再异步加载，避免同步等待拖慢首屏

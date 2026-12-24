@@ -81,6 +81,9 @@
                 <td class="mono small">
                   {{ (todo.dueAt || '').replace('T', ' ').slice(0, 16) || '—' }}
                   <span v-if="todo.overdue" class="tag tag-cinnabar" style="margin-left: 4px">逾期 {{ todo.overdueHours }}h</span>
+                  <div v-if="todo.createdAt" class="small muted" style="font-family: var(--font-body); margin-top: 2px">
+                    创建 {{ (todo.createdAt || '').replace('T', ' ').slice(5, 16) }}
+                  </div>
                 </td>
                 <td>
                   <span class="tag" :class="todo.status === 'DONE' ? 'tag-jade' : 'tag-amber'">

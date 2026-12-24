@@ -6,6 +6,7 @@ import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Student;
+import com.qiming.ai.entity.SysWechatMpConfig;
 import com.qiming.ai.mapper.StudentMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -88,6 +89,7 @@ public class MessageService {
     private final StudentMapper studentMapper;
     private final ScopeService scopeService;
     private final TodoService todoService;
+    private final WechatMpService wechatMpService;
     private final Environment environment;
 
     @Value("${qiming.msg.mock-enabled:false}")
@@ -140,56 +142,50 @@ public class MessageService {
         if (body == null) {
             throw new BizException(400, "配置内容不能为空");
         }
+        // 渠道凭据统一保存在「家校触达」配置（sys_wechat_mp_config），这里只做字段映射，避免两套配置各填一半
+        Map<String, Object> flat = new LinkedHashMap<>();
         Map<String, Object> smsBody = mapOf(body.get("sms"));
         if (smsBody != null) {
-            Map<String, Object> old = smsConfig(orgId);
-            String akId = str(smsBody.get("accessKeyId"));
-            String akSecret = str(smsBody.get("accessKeySecret"));
-            if (bool(smsBody.get("clearAccessKey"))) {
-                akId = "";
-                akSecret = "";
-            } else {
-                if (akId == null || akId.isBlank()) {
-                    akId = str(old.get("accessKeyId"));
-                }
-                if (akSecret == null || akSecret.isBlank()) {
-                    akSecret = str(old.get("accessKeySecret"));
-                }
+            if (smsBody.containsKey("enabled")) {
+                flat.put("smsEnabled", bool(smsBody.get("enabled")));
             }
-            Map<String, Object> cfg = new LinkedHashMap<>(old);
-            cfg.put("enabled", bool(smsBody.get("enabled")));
-            cfg.put("accessKeyId", akId);
-            cfg.put("accessKeySecret", akSecret);
-            cfg.put("signName", str(smsBody.get("signName")));
-            cfg.put("quietStart", defaultIfBlank(str(smsBody.get("quietStart")), "21:00"));
-            cfg.put("quietEnd", defaultIfBlank(str(smsBody.get("quietEnd")), "08:00"));
-            cfg.put("deferTo", defaultIfBlank(str(smsBody.get("deferTo")), "08:30"));
-            cfg.put("ratePerMinute", smsBody.get("ratePerMinute") == null
-                    ? 60 : intOf(smsBody.get("ratePerMinute"), 60));
-            cfg.put("mock", bool(smsBody.get("mock")));
-            cfg.put("mockFail", bool(smsBody.get("mockFail")));
-            saveConfigRow(orgId, CH_SMS, bool(smsBody.get("enabled")), cfg, userId);
+            if (smsBody.containsKey("accessKeyId")) {
+                flat.put("smsAccessKey", str(smsBody.get("accessKeyId")));
+            }
+            String akSecret = str(smsBody.get("accessKeySecret"));
+            if (smsBody.containsKey("accessKeySecret") && akSecret != null && !akSecret.isBlank()
+                    && !akSecret.contains("****")) {
+                flat.put("smsAccessSecret", akSecret);
+            }
+            if (smsBody.containsKey("signName")) {
+                flat.put("smsSignName", str(smsBody.get("signName")));
+            }
+            if (bool(smsBody.get("clearAccessKey"))) {
+                flat.put("smsAccessKey", "");
+                flat.put("smsAccessSecret", "");
+            }
         }
         Map<String, Object> wxBody = mapOf(body.get("wechat"));
         if (wxBody != null) {
-            Map<String, Object> old = wechatConfig(orgId);
-            String appId = str(wxBody.get("appId"));
-            String secret = str(wxBody.get("appSecret"));
+            if (wxBody.containsKey("enabled")) {
+                flat.put("enabled", bool(wxBody.get("enabled")));
+            }
+            if (wxBody.containsKey("appId")) {
+                flat.put("appId", str(wxBody.get("appId")));
+            }
+            String appSecret = str(wxBody.get("appSecret"));
+            if (wxBody.containsKey("appSecret") && appSecret != null && !appSecret.isBlank()
+                    && !appSecret.contains("****")) {
+                flat.put("appSecret", appSecret);
+            }
             if (bool(wxBody.get("clearAppSecret"))) {
-                secret = "";
-            } else if (secret == null || secret.isBlank()) {
-                secret = str(old.get("appSecret"));
+                flat.put("appSecret", "");
             }
-            if (appId == null || appId.isBlank()) {
-                appId = str(old.get("appId"));
-            }
-            Map<String, Object> cfg = new LinkedHashMap<>(old);
-            cfg.put("enabled", bool(wxBody.get("enabled")));
-            cfg.put("appId", appId);
-            cfg.put("appSecret", secret);
-            cfg.put("mock", bool(wxBody.get("mock")));
-            cfg.put("mockFail", bool(wxBody.get("mockFail")));
-            saveConfigRow(orgId, CH_WECHAT, bool(wxBody.get("enabled")), cfg, userId);
+        }
+        if (!flat.isEmpty()) {
+            wechatMpService.save(orgId, flat);
+            tokenCache.remove(orgId);
+            tokenExpire.remove(orgId);
         }
         return configView(orgId);
     }
@@ -222,7 +218,23 @@ public class MessageService {
     }
 
     private Map<String, Object> smsConfig(Long orgId) {
-        Map<String, Object> cfg = loadConfig(orgId, CH_SMS);
+        // 渠道凭据以「家校触达」配置为唯一来源，旧 msg_config 仅保留静默时段 / 限流等运行参数
+        Map<String, Object> cfg = new LinkedHashMap<>(loadConfig(orgId, CH_SMS));
+        SysWechatMpConfig shared = wechatMpService.config(orgId);
+        if (shared != null) {
+            if (shared.getSmsEnabled() != null) {
+                cfg.put("enabled", shared.getSmsEnabled() == 1);
+            }
+            if (notBlank(shared.getSmsAccessKey())) {
+                cfg.put("accessKeyId", shared.getSmsAccessKey());
+            }
+            if (notBlank(shared.getSmsAccessSecret())) {
+                cfg.put("accessKeySecret", shared.getSmsAccessSecret());
+            }
+            if (notBlank(shared.getSmsSignName())) {
+                cfg.put("signName", shared.getSmsSignName());
+            }
+        }
         cfg.putIfAbsent("quietStart", "21:00");
         cfg.putIfAbsent("quietEnd", "08:00");
         cfg.putIfAbsent("deferTo", "08:30");
@@ -231,7 +243,23 @@ public class MessageService {
     }
 
     private Map<String, Object> wechatConfig(Long orgId) {
-        return loadConfig(orgId, CH_WECHAT);
+        Map<String, Object> cfg = new LinkedHashMap<>(loadConfig(orgId, CH_WECHAT));
+        SysWechatMpConfig shared = wechatMpService.config(orgId);
+        if (shared != null) {
+            if (shared.getEnabled() != null) {
+                cfg.put("enabled", shared.getEnabled() == 1);
+            }
+            if (notBlank(shared.getAppId())) {
+                cfg.put("appId", shared.getAppId());
+            }
+            if (notBlank(shared.getAppSecret())) {
+                cfg.put("appSecret", shared.getAppSecret());
+            }
+            cfg.put("mpType", shared.getMpType() == null || shared.getMpType().isBlank()
+                    ? "SERVICE" : shared.getMpType());
+            cfg.put("kfFallback", shared.getKfFallback() != null && shared.getKfFallback() == 1);
+        }
+        return cfg;
     }
 
     private Map<String, Object> loadConfig(Long orgId, String channel) {
@@ -271,6 +299,10 @@ public class MessageService {
 
     public boolean wechatReady(Long orgId) {
         Map<String, Object> cfg = wechatConfig(orgId);
+        // 订阅号没有模板消息能力，微信侧由「家校触达」的客服消息兜底通道处理，这里按未配置降级短信 / 站内信
+        if ("SUBSCRIPTION".equalsIgnoreCase(str(cfg.get("mpType")))) {
+            return false;
+        }
         return bool(cfg.get("enabled")) && notBlank(str(cfg.get("appId")))
                 && notBlank(str(cfg.get("appSecret")));
     }
@@ -472,6 +504,13 @@ public class MessageService {
                 Map<String, Object> sent = sendWechat(req.orgId(), openid, str(tpl.get("thirdCode")),
                         str(tpl.get("title")), content, str(tpl.get("code")));
                 boolean ok = Boolean.TRUE.equals(sent.get("ok"));
+                if (!ok && "TEMPLATE_NOT_CONFIGURED".equals(str(sent.get("errorCode")))) {
+                    // 模板 ID 未填属于未配置，按跳过降级到短信 / 站内信，不记为发送失败
+                    insertLog(eventId, req, channel, phone, openid, content, STATUS_SKIPPED, null,
+                            "TEMPLATE_NOT_CONFIGURED", str(sent.get("errorMsg")), Map.of());
+                    lastReason = "TEMPLATE_NOT_CONFIGURED";
+                    continue;
+                }
                 Long logId = insertLog(eventId, req, channel, phone, openid, content,
                         ok ? STATUS_SENT : STATUS_FAILED, str(sent.get("providerId")),
                         ok ? null : str(sent.get("errorCode")), ok ? null : str(sent.get("errorMsg")),
@@ -523,6 +562,12 @@ public class MessageService {
                 }
                 Map<String, Object> sent = sendSms(req.orgId(), phone, str(tpl.get("code")), vars, content);
                 boolean ok = Boolean.TRUE.equals(sent.get("ok"));
+                if (!ok && "TEMPLATE_NOT_CONFIGURED".equals(str(sent.get("errorCode")))) {
+                    insertLog(eventId, req, channel, phone, openid, content, STATUS_SKIPPED, null,
+                            "TEMPLATE_NOT_CONFIGURED", str(sent.get("errorMsg")), Map.of());
+                    lastReason = "TEMPLATE_NOT_CONFIGURED";
+                    continue;
+                }
                 Long logId = insertLog(eventId, req, channel, phone, openid, content,
                         ok ? STATUS_SENT : STATUS_FAILED, str(sent.get("providerId")),
                         ok ? null : str(sent.get("errorCode")), ok ? null : str(sent.get("errorMsg")),

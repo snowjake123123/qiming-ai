@@ -57,6 +57,7 @@ public class DormantLeadService {
     private final TodoService todoService;
     private final WecomService wecomService;
     private final SmsService smsService;
+    private final LeadTestDataFilter leadTestDataFilter;
 
     // ---------------------------------------------------------------- 识别
 
@@ -73,20 +74,23 @@ public class DormantLeadService {
         LocalDate today = LocalDate.now();
         LocalDateTime now = LocalDateTime.now();
 
-        List<Lead> leads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
+        LambdaQueryWrapper<Lead> scanQuery = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
                 .eq(Lead::getDeleted, 0)
                 .isNotNull(Lead::getOwnerId)
                 .notIn(Lead::getStage, List.of("SIGNED", "LOST"))
-                .isNull(Lead::getStudentId));
+                .isNull(Lead::getStudentId);
+        // 与线索池、工作台同一口径：QA / 回归 / 【闭环】等测试线索不参与沉睡识别，避免生成测试待办
+        leadTestDataFilter.exclude(scanQuery);
+        List<Lead> leads = leadMapper.selectList(scanQuery);
 
         Map<Long, Trial> trials = new LinkedHashMap<>();
         if (!leads.isEmpty()) {
+            // 试听记录不限定单一状态：已完成 / 爽约 / 已成单等都要参与判定，是否算「试听未转化」由 match 统一判断
             List<Trial> trialList = trialMapper.selectList(new LambdaQueryWrapper<Trial>()
                     .eq(Trial::getOrgId, orgId)
                     .in(Trial::getLeadId, leads.stream().map(Lead::getId).toList())
-                    .isNotNull(Trial::getTrialDate)
-                    .eq(Trial::getStatus, "DONE"));
+                    .isNotNull(Trial::getTrialDate));
             for (Trial trial : trialList) {
                 Trial exists = trials.get(trial.getLeadId());
                 if (exists == null || trial.getTrialDate().isAfter(exists.getTrialDate())) {
@@ -151,6 +155,13 @@ public class DormantLeadService {
                         .eq(Lead::getId, lead.getId())
                         .set(Lead::getDormantType, type)
                         .set(Lead::getDormantAt, now));
+                // 沉睡类型从「长期未跟进」纠正为「试听未转化」时，同步刷新待办标题和触达话术
+                Lead updated = leadMapper.selectById(lead.getId());
+                String script = script(updated, trial, type, dormantDays);
+                todoService.upsertPending(orgId, lead.getCampusId(), "DORMANT_WAKE",
+                        "沉睡客户唤醒：" + lead.getChildName() + "（" + typeName(type) + " " + dormantDays + " 天）",
+                        script, "LEAD", lead.getId(), lead.getOwnerId(), now.plusDays(1));
+                todoCreated++;
             }
         }
 
@@ -178,7 +189,7 @@ public class DormantLeadService {
      */
     private DormantMatch match(Lead lead, Trial trial, LocalDate today, LocalDateTime now,
                                int inactiveDays, int trialDays) {
-        if (trial != null) {
+        if (trial != null && trial.getTrialDate() != null && trialFinished(lead, trial)) {
             // 唤醒后从唤醒时间重新计时，避免试听客户一唤醒就又被判定沉睡
             LocalDate trialBase = trial.getTrialDate();
             if (lead.getWakeAt() != null && lead.getWakeAt().toLocalDate().isAfter(trialBase)) {
@@ -195,6 +206,24 @@ public class DormantLeadService {
                     (int) ChronoUnit.DAYS.between(base.toLocalDate(), today));
         }
         return null;
+    }
+
+    /**
+     * 是否属于「试听后未转化」：已完成（DONE）、爽约（NO_SHOW），或线索阶段已推进到试听完成（TRIAL）；
+     * 已转化（CONVERTED）、取消（CANCELED）以及尚未到试听时间的预约（BOOKED）不算。
+     */
+    private boolean trialFinished(Lead lead, Trial trial) {
+        if (trial == null || trial.getTrialDate() == null) {
+            return false;
+        }
+        String status = trial.getStatus() == null ? "" : trial.getStatus().trim().toUpperCase();
+        if ("DONE".equals(status) || "NO_SHOW".equals(status)) {
+            return true;
+        }
+        if ("CONVERTED".equals(status) || "CANCELED".equals(status)) {
+            return false;
+        }
+        return "TRIAL".equalsIgnoreCase(lead.getStage());
     }
 
     private record DormantMatch(String type, int days) {
@@ -280,6 +309,7 @@ public class DormantLeadService {
         if (TYPE_INACTIVE.equals(normalized) || TYPE_TRIAL.equals(normalized)) {
             query.eq(Lead::getDormantType, normalized);
         }
+        leadTestDataFilter.exclude(query);
         if (keyword != null && !keyword.isBlank()) {
             query.and(w -> w.like(Lead::getChildName, keyword)
                     .or().like(Lead::getParentName, keyword)
@@ -410,22 +440,24 @@ public class DormantLeadService {
         LocalDate today = LocalDate.now();
         LocalDateTime now = LocalDateTime.now();
 
-        List<Lead> leads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
+        LambdaQueryWrapper<Lead> previewQuery = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
                 .eq(Lead::getDeleted, 0)
                 .isNotNull(Lead::getOwnerId)
                 .notIn(Lead::getStage, List.of("SIGNED", "LOST"))
                 .isNull(Lead::getStudentId)
                 .eq(campus != null, Lead::getCampusId, campus)
-                .eq(scopeService.isSales(), Lead::getOwnerId, UserContext.userId()));
+                .eq(scopeService.isSales(), Lead::getOwnerId, UserContext.userId());
+        leadTestDataFilter.exclude(previewQuery);
+        List<Lead> leads = leadMapper.selectList(previewQuery);
 
         Map<Long, Trial> trials = new LinkedHashMap<>();
         if (!leads.isEmpty()) {
+            // 试听记录不限定单一状态：已完成 / 爽约 / 已成单等都要参与判定，是否算「试听未转化」由 match 统一判断
             List<Trial> trialList = trialMapper.selectList(new LambdaQueryWrapper<Trial>()
                     .eq(Trial::getOrgId, orgId)
                     .in(Trial::getLeadId, leads.stream().map(Lead::getId).toList())
-                    .isNotNull(Trial::getTrialDate)
-                    .eq(Trial::getStatus, "DONE"));
+                    .isNotNull(Trial::getTrialDate));
             for (Trial trial : trialList) {
                 Trial exists = trials.get(trial.getLeadId());
                 if (exists == null || trial.getTrialDate().isAfter(exists.getTrialDate())) {
@@ -498,6 +530,7 @@ public class DormantLeadService {
         if (scopeService.isSales()) {
             query.eq(Lead::getOwnerId, UserContext.userId());
         }
+        leadTestDataFilter.exclude(query);
         return query;
     }
 

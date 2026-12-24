@@ -39,6 +39,12 @@ public class CommunicationSchemaMigration implements ApplicationRunner {
                 + "created_at DATETIME)");
         createIndex("CREATE UNIQUE INDEX uk_comm_msg ON crm_communication (org_id, msg_id)");
         createIndex("CREATE INDEX idx_comm_lead ON crm_communication (lead_id, happened_at)");
+        try {
+            jdbcTemplate.execute("ALTER TABLE crm_communication ADD COLUMN student_id BIGINT");
+        } catch (Exception e) {
+            log.debug("communication student_id column skipped: {}", e.getMessage());
+        }
+        createIndex("CREATE INDEX idx_comm_student ON crm_communication (student_id, happened_at)");
         log.info("communication schema ready");
     }
 

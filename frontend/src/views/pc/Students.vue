@@ -201,6 +201,11 @@
           </div>
         </div>
 
+        <!-- 沟通记录：进入学员详情自动同步家长企微聊天，支持手动补录 -->
+        <div class="card flat pad-sm">
+          <StudentCommunication ref="stuCommRef" :student-id="detail.id" />
+        </div>
+
         <div>
           <div class="row" style="margin-bottom: 6px">
             <b style="font-size: 13.5px">课时流水</b>
@@ -473,10 +478,12 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
+import StudentCommunication from '../../components/StudentCommunication.vue'
 import AiBlock from '../../components/AiBlock.vue'
 import ModuleTabs from '../../components/ModuleTabs.vue'
 
@@ -493,6 +500,8 @@ import { openPrintWindow, renderWrongbookPrint } from '../../utils/wrongbookPrin
 
 const items = ref([])
 const classes = ref([])
+const route = useRoute()
+const stuCommRef = ref(null)
 const courses = ref([])
 const auth = useAuthStore()
 const canManage = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
@@ -809,6 +818,7 @@ const bindWecom = async (candidate) => {
     wecomBinding.value = await api.bindWecomStudent(detail.value.id, candidate.externalUserId)
     wecomBindOpen.value = false
     notify('已关联家长微信')
+    stuCommRef.value?.refresh?.()
   } catch (e) {
     notify(e.message)
   } finally {
@@ -824,6 +834,7 @@ const unbindWecom = async () => {
     await api.unbindWecomStudent(detail.value.id)
     notify('已解绑家长微信')
     await loadWecomBinding(detail.value.id)
+    stuCommRef.value?.refresh?.()
   } catch (e) {
     notify(e.message)
   } finally {
@@ -844,6 +855,7 @@ const sendWecomReminder = async () => {
     wecomPushOpen.value = false
     wecomPushText.value = ''
     notify('提醒已通过企微发送给家长')
+    stuCommRef.value?.refresh?.()
   } catch (e) {
     notify(e.message)
   } finally {
@@ -1029,7 +1041,22 @@ const backfillParents = async () => {
 onMounted(async () => {
   await loadClasses()
   loadCourses()
-  load()
+  await load()
+  // 从企微会话的学员标签跳转过来时直接打开对应学员档案
+  const openId = Number(route.query.open)
+  if (openId) {
+    const target = items.value.find((s) => s.id === openId)
+    if (target) {
+      await open(target)
+    } else {
+      try {
+        const student = await api.student(openId)
+        await open(student)
+      } catch (e) {
+        notify(e.message)
+      }
+    }
+  }
 })
 </script>
 

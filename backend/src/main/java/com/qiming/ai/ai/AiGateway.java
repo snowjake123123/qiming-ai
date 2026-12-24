@@ -304,11 +304,12 @@ public class AiGateway {
         }
         return switch (scene) {
             case "wecom_auto_reply", "wecom_image_understand", "wecom_suggest_reply", "sales_opening", "lead_reply", "parent_reply",
-                 "wecom_analysis", "wecom_memory", "quality_check", "script_generate" -> "RECEPTION";
+                 "wecom_analysis", "wecom_memory", "quality_check", "quality_reply", "script_generate",
+                 "note_structure", "minutes", "parent_profile" -> "RECEPTION";
             case "lesson_plan" -> "LESSON_PLAN";
             case "courseware_revision", "content_pack", "material_analyze", "material_ocr" -> "COURSEWARE";
             case "homework_review", "checkin_comment", "checkin_comment_image", "checkin_audio", "quiz_voice" -> "HOMEWORK";
-            case "quiz_generate", "quiz_comment" -> "ASSESSMENT";
+            case "quiz_generate", "quiz_comment", "assessment_review" -> "ASSESSMENT";
             case "feedback_draft", "student_report", "renewal_plan" -> "TEACHING";
             case "business_ask", "risk_alerts", "morning_brief", "marketing_script", "announcement" -> "OPERATION";
             default -> "AI";

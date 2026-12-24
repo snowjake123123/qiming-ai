@@ -14,6 +14,7 @@ public class CrmCommunication {
     private Long id;
     private Long orgId;
     private Long leadId;
+    private Long studentId;
     private String channel;
     private String direction;
     private String source;

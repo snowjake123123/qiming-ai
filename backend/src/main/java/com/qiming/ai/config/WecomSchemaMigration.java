@@ -189,8 +189,24 @@ public class WecomSchemaMigration implements ApplicationRunner {
                 {"/api/wecom/provider/auths/%/disable", "停用服务商授权"},
                 {"/api/wecom/provider/auths/%/sync-accounts", "批量同步客服账号"},
                 {"/api/wecom/provider/auths/%/cleanup", "清理授权数据"},
-                {"/api/wecom/provider/events/%/replay", "重放回调事件"}
+                {"/api/wecom/provider/events/%/replay", "重放回调事件"},
+                {"/api/wecom/provider/refresh-suite-token", "刷新服务商 token"},
+                {"/api/wecom/provider/enterprise-side-done", "确认企业侧处理完成"},
+                {"/api/parent/active-child", "切换当前孩子"},
+                {"/api/parent/bind-refresh", "刷新家长绑定"},
+                {"/api/parent/checkins", "家长提交打卡"},
+                {"/api/parent/orders/%/cancel", "家长取消未开课订单"},
+                {"/api/parent/quizzes/generate", "生成学习测验"},
+                {"/api/parent/quizzes/%/voice-score", "测验语音评分"},
+                {"/api/parent/quizzes/%/voice-score-audio", "测验语音评分"},
+                {"/api/parent/quizzes/%/submit", "提交学习测验"},
+                {"/api/parent/messages/%/read", "标记家长消息已读"},
+                {"/api/parent/messages/read-all", "全部标记家长消息已读"}
         };
+        // 旧记录里既可能有企微通用的「新增/修改/删除/操作企微」，也可能落到兜底的「新增/修改/删除/操作数据」
+        String genericActions = "'新增企微','修改企微','删除企微','操作企微',"
+                + "'新增微信客服','修改微信客服','删除微信客服','操作微信客服',"
+                + "'新增数据','修改数据','删除数据','操作数据'";
         int total = 0;
         for (String[] rule : rules) {
             try {
@@ -198,10 +214,10 @@ public class WecomSchemaMigration implements ApplicationRunner {
                 String action = rule[1];
                 if (path.contains("%")) {
                     total += jdbcTemplate.update("UPDATE sys_operation_log SET action = ? "
-                            + "WHERE path LIKE ? AND action IN ('新增企微','修改企微','删除企微','操作企微')", action, path);
+                            + "WHERE path LIKE ? AND action IN (" + genericActions + ")", action, path);
                 } else {
                     total += jdbcTemplate.update("UPDATE sys_operation_log SET action = ? "
-                            + "WHERE path = ? AND action IN ('新增企微','修改企微','删除企微','操作企微')", action, path);
+                            + "WHERE path = ? AND action IN (" + genericActions + ")", action, path);
                 }
             } catch (Exception ignored) {
                 // 个别历史表结构/方言差异不影响启动

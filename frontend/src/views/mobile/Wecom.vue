@@ -14,9 +14,7 @@
             <Icon name="renew" :size="18" />
           </button>
         </div>
-        <div v-if="isSales" class="scope-hint">
-          我的会话（{{ conversations.length }}）· 仅显示我负责的线索/学员及未分配、待认领会话
-        </div>
+        <div v-if="agentOnly" class="scope-hint">{{ scopeHintText }}</div>
         <div v-if="listError && conversations.length" class="inline-error" role="alert">
           <span>会话刷新失败：{{ listError }}</span>
           <button class="link-btn" @click="loadConversations()">重试</button>
@@ -331,7 +329,11 @@ const suggestExpanded = ref(false)
 const visibleSuggestions = computed(() => (suggestExpanded.value ? suggestions.value : suggestions.value.slice(0, 1)))
 let suggestKey = ''
 const auth = useAuthStore()
-const isSales = computed(() => auth.user?.role === 'SALES')
+// 招生顾问与老师都可以作为客服坐席查看并回复会话，口径与电脑端一致
+const agentOnly = computed(() => ['SALES', 'TEACHER'].includes(auth.user?.role))
+const scopeHintText = computed(() => (auth.user?.role === 'TEACHER'
+  ? `我的会话（${conversations.value.length}）· 仅显示分配给我、我带班学员家长及未分配、待认领会话`
+  : `我的会话（${conversations.value.length}）· 仅显示我负责的线索/学员及未分配、待认领会话`))
 const analysis = ref(null)
 const analyzing = ref(false)
 const listLoading = ref(false)
@@ -361,7 +363,14 @@ let readChannel = null
 // 本轮已推进过的个人水位，避免轮询重复请求；服务端水位才是唯一事实来源
 const readMarks = new Map()
 
-const goLead = (id) => router.push({ path: '/m/leads', query: { open: id } })
+const goLead = (id) => {
+  // 老师没有线索池菜单，避免点线索跳转后被越权拦截
+  if (!['BOSS', 'SALES', 'PLATFORM_ADMIN'].includes(auth.user?.role)) {
+    notify('线索池由招生顾问查看，可直接在会话里回复家长')
+    return
+  }
+  router.push({ path: '/m/leads', query: { open: id } })
+}
 
 // 客服名可能是内部 id（kf_demo_1 / wm_demo_new），手机上不展示运维字段
 const kfLabel = (conversation) => {

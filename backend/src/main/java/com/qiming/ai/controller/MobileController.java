@@ -97,9 +97,10 @@ public class MobileController {
         result.put("leadsTodo", leadsTodo);
 
         long wecomUnread = 0;
-        if (!teacher && !parent) {
+        if (!parent && (scopeService.canSeeWecom() || scopeService.isSales() || teacher)) {
             // 与企微会话列表同一口径：按当前登录人的已读水位实时算，
-            // 招生顾问只看自己负责 / 未分配的客户，校长与平台管理员看全部
+            // 招生顾问只看自己负责 / 未分配的客户，老师只看带班学员家长及分配给我的会话，
+            // 校长与平台管理员看全部
             wecomUnread = readService.totalUnread(orgId, me, scopeService.visibleWecomExternalUserIds());
         }
         result.put("wecomUnread", wecomUnread);

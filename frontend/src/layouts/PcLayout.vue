@@ -50,7 +50,7 @@
                      :title="wecomLoading ? '正在检测当前企业的企业微信接入状态' : '当前企业的企业微信接入状态'">
           <i></i>{{ wecomText }}
         </router-link>
-        <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on"
+        <router-link v-else-if="['SALES', 'TEACHER'].includes(auth.user?.role) && canSeePath('/pc/wecom')" to="/pc/wecom" class="status-pill pill-on"
                      :aria-label="wecomUnread > 0 ? `处理家长企微消息，${wecomUnread} 条未读` : '处理家长企微消息'">
           <i></i>处理家长企微消息
           <em v-if="wecomUnread > 0" class="pill-badge">{{ wecomUnread > 99 ? '99+' : wecomUnread }}</em>
@@ -357,7 +357,7 @@ const navGroups = [
           { path: '/pc/leads', label: '线索池', icon: 'leads', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
           { path: '/pc/trials', label: '试听转化', icon: 'target', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
           { path: '/pc/dormant', label: '沉睡客户', icon: 'bell', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-          { path: '/pc/wecom', label: '微信客服会话', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/wecom', label: '微信客服会话', icon: 'chat', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
           { path: '/pc/quality', label: '企微 AI 质检', icon: 'check', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'ai_quality' },
           { path: '/pc/scripts', label: '销售话术库', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'script_library' }
         ]
@@ -795,7 +795,7 @@ const loadPermissionMenus = async () => {
 // 企微未读：侧栏入口与招生顾问顶栏共用 /api/wecom/unread-summary，
 // 20 秒轮询 + 聚焦刷新；同标签页内由企微页事件即时同步，跨标签页由企微页 BroadcastChannel 广播
 const loadWecomUnread = async () => {
-  if (!['BOSS', 'SALES', 'PLATFORM_ADMIN'].includes(auth.user?.role)) {
+  if (!canSeePath('/pc/wecom')) {
     wecomUnread.value = 0
     return
   }

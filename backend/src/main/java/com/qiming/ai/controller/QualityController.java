@@ -158,6 +158,15 @@ public class QualityController {
         return Result.ok(qualityService.createTodo(id, request == null ? null : request.content()));
     }
 
+    /**
+     * 结合本次会话与质检结论，由 AI 生成针对性推荐话术
+     */
+    @PostMapping("/{id}/suggest-replies")
+    public Result<Map<String, Object>> suggestReplies(@PathVariable Long id) {
+        featureService.require(UserContext.orgId(), "ai_quality");
+        return Result.ok(qualityService.suggestReplies(id));
+    }
+
     // ---------------- 风险词 ----------------
 
     @GetMapping("/risk-words")

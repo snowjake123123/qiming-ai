@@ -243,7 +243,7 @@
             <tbody>
             <tr v-for="row in logs" :key="row.id">
               <td class="small muted">{{ formatTime(row.createdAt) }}</td>
-              <td><b>{{ actionName(row.action) }}</b><div class="small muted mono">{{ row.action }}</div></td>
+              <td><b :title="row.action">{{ actionName(row.action) }}</b></td>
               <td class="small">{{ bizLabel(row.bizType) }}</td>
               <td class="small muted">{{ row.model || '—' }}</td>
               <td class="mono">{{ row.tokens }}</td>
@@ -731,12 +731,31 @@ const notify = (text) => {
   setTimeout(() => (toast.value = ''), 2200)
 }
 const formatTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '—')
-const actionName = (action) => rules.value.find((rule) => rule.action === action)?.name || action
+// 动作中文名兜底：即使旧机构还没同步到最新规则，积分明细也不会直接显示英文 action
+const ACTION_LABELS = {
+  quality_reply: '质检推荐话术',
+  checkin_comment_image: '打卡图片点评',
+  checkin_audio: '打卡语音点评',
+  sales_opening: '首响话术',
+  parent_reply: '家长回复建议',
+  note_structure: '通话备注整理',
+  assessment_review: '测评解读',
+  morning_brief: '校长早报',
+  lead_reply: '线索回复建议',
+  minutes: '沟通纪要',
+  wecom_memory: '客户记忆',
+  parent_profile: '家长画像',
+  announcement: '通知公告生成',
+  material_ocr: '教材图片识别',
+  quiz_comment: '测验点评'
+}
+const actionName = (action) => rules.value.find((rule) => rule.action === action)?.name
+  || ACTION_LABELS[action] || '其他 AI 调用'
 const rechargeLabel = (type) => ({ RECHARGE: '充值', GIFT: '赠送', ADJUST: '调整' }[type] || type)
 const bizLabel = (biz) => ({
   RECEPTION: '接待', LESSON_PLAN: '备课', COURSEWARE: '课件', HOMEWORK: '作业',
-  ASSESSMENT: '测评', TEACHING: '教学', OPERATION: '经营', AI: 'AI'
-}[biz] || '—')
+  ASSESSMENT: '测评', TEACHING: '教学', OPERATION: '经营', AI: 'AI 调用'
+}[biz] || '其他')
 
 const loadOrgs = async () => {
   if (!isPlatformAdmin.value) return

@@ -30,6 +30,7 @@
         <p class="small todo-content">{{ todo.content }}</p>
         <div class="row" style="margin-top: 8px">
           <span class="small muted">{{ todo.status === 'DONE' ? '已完成' : '待处理' }}</span>
+          <span v-if="todo.createdAt" class="small muted">· 创建 {{ shortCreated(todo.createdAt) }}</span>
           <span class="spacer"></span>
           <!-- 去处理：只按后端 target.path 跳，退费直达退费抽屉 -->
           <button v-if="todo.status !== 'DONE' && todo.target?.path && !isPendingClass(todo)"
@@ -208,6 +209,7 @@ const isPendingClass = (todo) => todo.type === 'MANUAL' && todo.refType === 'STU
 const typeLabel = (todo) => (isPendingClass(todo) ? '待分班' : typeName(todo.type))
 const typeTone = (todo) => (isPendingClass(todo) ? 'tag-amber' : typeClass(todo.type))
 
+const shortCreated = (value) => (value ? String(value).replace('T', ' ').slice(5, 16) : '')
 const dueText = (todo) => {
   if (!todo.dueAt) return ''
   const due = String(todo.dueAt).replace('T', ' ').slice(5, 16)

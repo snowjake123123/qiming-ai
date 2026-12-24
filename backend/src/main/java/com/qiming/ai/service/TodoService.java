@@ -107,6 +107,15 @@ public class TodoService {
     }
 
     /**
+     * 重新指派已有待办的负责人：线索归属补绑或负责人变更后，再次生成待办时同步给当前负责人
+     */
+    public void reassign(Long todoId, Long assigneeId) {
+        todoMapper.update(null, new LambdaUpdateWrapper<SysTodo>()
+                .eq(SysTodo::getId, todoId)
+                .set(SysTodo::getAssigneeId, assigneeId));
+    }
+
+    /**
      * 同一来源只保留一条待办；已存在时刷新标题、内容与截止时间。
      * 沉睡唤醒需要每次都带上最新话术，不能沿用上次的旧文案。
      */
@@ -221,11 +230,11 @@ public class TodoService {
         return todoMapper.selectOne(sameTitle);
     }
 
-    public List<SysTodo> list(String status) {
-        LambdaQueryWrapper<SysTodo> query = new LambdaQueryWrapper<SysTodo>()
+    public List<SysTodo> list(String status) {        LambdaQueryWrapper<SysTodo> query = new LambdaQueryWrapper<SysTodo>()
                 .eq(SysTodo::getOrgId, UserContext.orgId())
                 .notIn(SysTodo::getType, NON_ACTIONABLE_TYPES)
-                .orderByAsc(SysTodo::getDueAt)
+                // 待办列表默认最新生成的排在最上面，方便先看到刚产生的提醒；截止时间仍在每行单独展示
+                .orderByDesc(SysTodo::getCreatedAt)
                 .orderByDesc(SysTodo::getId)
                 .last("limit 200");
         if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {

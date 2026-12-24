@@ -151,7 +151,8 @@ const allQuicks = [
   { path: '/m/feedback', label: '课后反馈', sub: '说一句就够', icon: 'feedback', roles: ['BOSS', 'PLATFORM_ADMIN'] },
   { path: '/m/renewal', label: '续费方案', sub: '风险 · 话术', icon: 'renew', roles: ['BOSS', 'PLATFORM_ADMIN'] },
   { path: '/m/album', label: '课堂相册', sub: '照片 · 视频', icon: 'image', roles: ['TEACHER'] },
-  { path: '/m/coursewares', label: '在线课件', sub: '上课直接打开', icon: 'book', roles: ['TEACHER'] }
+  { path: '/m/coursewares', label: '在线课件', sub: '上课直接打开', icon: 'book', roles: ['TEACHER'] },
+  { path: '/m/wecom', label: '家长会话', sub: '微信客服回复', icon: 'chat', roles: ['TEACHER'] }
 ]
 
 const quicks = computed(() => allQuicks.filter((q) => q.roles.includes(auth.user?.role)))

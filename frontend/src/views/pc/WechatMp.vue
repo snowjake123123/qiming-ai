@@ -13,8 +13,8 @@
     </div>
 
     <div class="info-line" style="margin-bottom: 14px">
+      本页统一维护消息渠道与模板配置：上方是服务号凭据与家校提醒模板 ID，下方是阿里云短信与业务消息模板（与「消息 → 发送记录」共用同一份凭据），不再在其他页面重复配置。
       发送顺序：服务号模板消息 → 失败或订阅号时用公众号客服消息（家长 48 小时内互动过）→ 仍未送达按配置发短信。
-      服务号在「模板消息」里挑模板；订阅号没有模板消息，打开「客服消息兜底」即可；短信需在下方填阿里云短信凭据。
     </div>
 
     <div class="split">
@@ -181,6 +181,41 @@
 
     <div class="card pad-sm" style="margin-top: 14px">
       <div class="row">
+        <b class="card-title">业务消息模板</b>
+        <span class="small muted">「消息 → 发送记录」里的报名、合同、退费、课酬等通知按这里的渠道链发送</span>
+        <span class="spacer"></span>
+        <button class="btn btn-sm btn-ghost" :disabled="msgTemplatesLoading" @click="loadMsgTemplates">刷新</button>
+      </div>
+      <div v-if="msgTemplates.length" class="table-wrap" style="margin-top: 8px">
+        <table class="table">
+          <thead>
+            <tr><th>编码</th><th>名称</th><th>渠道链</th><th>第三方模板 ID</th><th>启用</th><th></th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in msgTemplates" :key="t.id">
+              <td class="mono small">{{ t.code }}</td>
+              <td>{{ t.name }}</td>
+              <td class="small">{{ channelsLabel(t.channels) }}</td>
+              <td><input v-model="t.thirdCode" class="input" style="width: 160px" placeholder="短信/服务号模板 ID" /></td>
+              <td><input v-model="t.enabled" type="checkbox" /></td>
+              <td>
+                <button class="btn btn-sm" :disabled="msgTplSavingId === t.id" @click="saveMsgTemplate(t)">
+                  {{ msgTplSavingId === t.id ? '保存中…' : '保存' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="empty" style="padding: 14px">{{ msgTemplatesLoading ? '加载中…' : '暂无业务消息模板' }}</div>
+      <div class="small muted" style="margin-top: 8px">
+        渠道链按配置顺序自动降级（如 服务号模板消息 → 短信 → 站内信）；第三方模板 ID 为空时该渠道自动跳过，不影响站内信送达。
+        短信 / 服务号凭据与上方「服务号配置」「短信触达」共用同一份，无需重复填写。
+      </div>
+    </div>
+
+    <div class="card pad-sm" style="margin-top: 14px">
+      <div class="row">
         <b class="card-title">发送日志</b>
         <span class="spacer"></span>
         <span class="small muted">最近 50 条</span>
@@ -251,6 +286,9 @@ const smsTesting = ref(false)
 const pushing = ref(false)
 const pushResult = ref(null)
 const toast = ref('')
+const msgTemplates = ref([])
+const msgTemplatesLoading = ref(false)
+const msgTplSavingId = ref(null)
 const form = reactive({
   appId: '',
   appSecret: '',
@@ -350,6 +388,35 @@ const testSms = async () => {
   }
 }
 
+const CHANNEL_NAMES = { WECHAT_MP: '服务号模板消息', SMS: '短信', INBOX: '站内信' }
+const channelsLabel = (channels) => String(channels || '')
+  .split(',').map((c) => c.trim()).filter(Boolean)
+  .map((c) => CHANNEL_NAMES[c] || c).join(' → ')
+
+const loadMsgTemplates = async () => {
+  msgTemplatesLoading.value = true
+  try {
+    msgTemplates.value = (await api.msgTemplates()) || []
+  } catch (e) {
+    msgTemplates.value = []
+    notify(e.message)
+  } finally {
+    msgTemplatesLoading.value = false
+  }
+}
+
+const saveMsgTemplate = async (t) => {
+  msgTplSavingId.value = t.id
+  try {
+    await api.updateMsgTemplate(t.id, { thirdCode: t.thirdCode, enabled: t.enabled })
+    notify('模板已保存')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    msgTplSavingId.value = null
+  }
+}
+
 const pushNotices = async () => {  pushing.value = true
   try {
     pushResult.value = await api.sendWechatMpNotices()
@@ -361,7 +428,10 @@ const pushNotices = async () => {  pushing.value = true
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadMsgTemplates()
+})
 </script>
 
 <style scoped>

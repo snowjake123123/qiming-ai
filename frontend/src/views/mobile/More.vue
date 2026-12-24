@@ -231,6 +231,12 @@ const menus = {
       ]
     },
     {
+      title: '家校沟通',
+      items: [
+        { path: '/m/wecom', label: '微信客服会话', sub: '直接回复家长', icon: 'chat' }
+      ]
+    },
+    {
       title: '课程',
       items: [
         { path: '/m/coursewares', label: '在线课件', sub: '上课打开课件', icon: 'book' },

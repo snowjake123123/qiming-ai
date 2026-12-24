@@ -48,6 +48,8 @@ public class PermissionService {
     private static final Map<String, List<String>> PRESET_MENUS = new LinkedHashMap<>();
     /** 单个矩阵 JSON 的长度上限，与 org_setting.setting_value 迁移后的列宽一致 */
     private static final int MAX_MATRIX_LENGTH = 16000;
+    /** 预置菜单版本：v3 起老师默认开放微信客服会话（客服默认坐席可选老师） */
+    private static final String PRESET_VERSION = "v3";
 
     static {
         SYSTEM_ROLE_LABELS.put("SALES", "招生顾问");
@@ -121,6 +123,7 @@ public class PermissionService {
                 "/pc/student-changes", "/pc/renewals"));
         PRESET_MENUS.put("TEACHER", List.of(
                 "/pc/dashboard", "/pc/todos", "/pc/message-center", "/pc/trials",
+                "/pc/wecom",
                 "/pc/courses", "/pc/materials", "/pc/coursewares", "/pc/lessons", "/pc/classes",
                 "/pc/schedule-board", "/pc/one-on-one", "/pc/students", "/pc/leave", "/pc/notices",
                 "/pc/makeups", "/pc/student-changes", "/pc/checkin", "/pc/feedback", "/pc/homework",
@@ -287,7 +290,7 @@ public class PermissionService {
         config.put("menus", stringList(body.get("menus"), "/pc/", 80));
         config.put("actions", stringList(body.get("actions"), null, 50));
         config.put("export", bool(body.get("export"), true));
-        config.put("menusPreset", "v2");
+        config.put("menusPreset", PRESET_VERSION);
         Map<String, Boolean> fields = new LinkedHashMap<>();
         if (body.get("fields") instanceof Map<?, ?> rawFields) {
             fields.put(FIELD_STUDENT_PHONE, bool(rawFields.get(FIELD_STUDENT_PHONE), true));
@@ -522,7 +525,8 @@ public class PermissionService {
             // 旧版本内置角色默认“全部菜单（不限制）”或空菜单；按当前实际可见菜单回填一次，并打上 v2 标记
             for (String role : PRESET_MENUS.keySet()) {
                 Map<String, Object> config = roles.get(role);
-                if (config == null || "v2".equals(text(config.get("menusPreset")))) {
+                if (config == null || "v2".equals(text(config.get("menusPreset")))
+                        || PRESET_VERSION.equals(text(config.get("menusPreset")))) {
                     continue;
                 }
                 List<String> current = new ArrayList<>();
@@ -535,7 +539,25 @@ public class PermissionService {
                 if (current.isEmpty() || current.size() >= 45) {
                     config.put("menus", new ArrayList<>(PRESET_MENUS.get(role)));
                 }
-                config.put("menusPreset", "v2");
+                config.put("menusPreset", PRESET_VERSION);
+                healed = true;
+            }
+            // v3 升级：客服默认坐席下拉包含老师，老师必须能打开「微信客服会话」；
+            // 旧版 v2 预置矩阵补上该菜单并升到 v3，之后校长在角色与权限里手动取消不会再被自动加回
+            Map<String, Object> teacherRole = roles.get("TEACHER");
+            if (teacherRole != null && !PRESET_VERSION.equals(text(teacherRole.get("menusPreset")))) {
+                List<String> menus = new ArrayList<>();
+                Object rawMenus = teacherRole.get("menus");
+                if (rawMenus instanceof List<?> list) {
+                    for (Object item : list) {
+                        menus.add(text(item));
+                    }
+                }
+                if (!menus.contains("/pc/wecom")) {
+                    menus.add("/pc/wecom");
+                }
+                teacherRole.put("menus", menus);
+                teacherRole.put("menusPreset", PRESET_VERSION);
                 healed = true;
             }
             if (healed) {

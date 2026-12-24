@@ -6,7 +6,7 @@
           <span class="tag tag-jade">已绑定微信客户</span>
           <b class="bind-name">{{ data.nickname }}</b>
           <span class="spacer"></span>
-          <button class="btn btn-sm" :disabled="syncing" @click="sync">
+          <button class="btn btn-sm" :disabled="syncing" @click="sync()">
             {{ syncing ? '同步中…' : '同步企微聊天' }}
           </button>
           <button class="btn btn-sm btn-ghost" @click="confirmUnbind = true">解绑</button>
@@ -53,7 +53,7 @@
           </div>
         </div>
         <div v-if="!loading && !(data.items || []).length" class="empty">
-          <b>还没有沟通记录</b>{{ data.bound ? '点上方「同步企微聊天」把聊天沉淀进来' : '先绑定微信客户，或手动补录一条沟通' }}
+          <b>还没有沟通记录</b>{{ data.bound ? '打开时已自动同步，也可点上方「同步企微聊天」重试' : '先绑定微信客户，或手动补录一条沟通' }}
         </div>
         <div v-if="loading" class="empty">加载中…</div>
       </div>
@@ -185,18 +185,26 @@ const load = async () => {
   }
 }
 
-const sync = async () => {
+const sync = async (silent = false) => {
+  if (syncing.value || !props.lead) return
   syncing.value = true
   try {
     const result = await api.syncLeadCommunications(props.lead.id)
-    notify(result.added ? `已同步 ${result.added} 条聊天记录` : '没有新的聊天记录')
+    if (!silent) notify(result.added ? `已同步 ${result.added} 条聊天记录` : '没有新的聊天记录')
     await load()
     emit('updated')
   } catch (e) {
-    notify(e.message)
+    if (!silent) notify(e.message)
   } finally {
     syncing.value = false
   }
+}
+
+// 打开沟通记录时先加载已有记录，已绑定微信客户则自动把最新聊天同步进来，不再需要每次手动点同步
+const autoLoad = async () => {
+  if (!props.lead?.id) return
+  await load()
+  if (data.bound) await sync(true)
 }
 
 const unbind = async () => {
@@ -309,10 +317,10 @@ const timeText = (value) => {
 }
 
 watch(() => props.open, (open) => {
-  if (open) load()
+  if (open) autoLoad()
 })
 watch(() => props.lead?.id, () => {
-  if (props.open) load()
+  if (props.open) autoLoad()
 })
 </script>
 
