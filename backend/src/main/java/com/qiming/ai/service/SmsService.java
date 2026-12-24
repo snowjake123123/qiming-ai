@@ -69,6 +69,12 @@ public class SmsService {
         return sendAliyun(config, studentId, phone, title, buildText(title, content));
     }
 
+    /** 当前机构短信通道是否已配置可用（不检查业务开关） */
+    public boolean ready(Long orgId) {
+        SysWechatMpConfig config = wechatMpService.config(orgId);
+        return config != null && ready(config);
+    }
+
     /**
      * 通用短信发送：沉睡客户唤醒等业务动作直接调用，是否开启由业务开关控制
      */

@@ -71,6 +71,39 @@ public final class WecomCrypto {
         }
     }
 
+    /**
+     * 回调 XML 是否为合法 XML（含 Encrypt 节点前的格式校验）：非法 XML 返回 400，让企微按失败重试而不是当成功吞掉
+     */
+    public static boolean isValidXml(String xml) {
+        if (xml == null || xml.isBlank()) {
+            return false;
+        }
+        try {
+            javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setXIncludeAware(false);
+            factory.setExpandEntityReferences(false);
+            javax.xml.parsers.DocumentBuilder builder = factory.newDocumentBuilder();
+            builder.setErrorHandler(new org.xml.sax.helpers.DefaultHandler() {
+                @Override
+                public void error(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException {
+                    throw e;
+                }
+
+                @Override
+                public void fatalError(org.xml.sax.SAXParseException e) throws org.xml.sax.SAXException {
+                    throw e;
+                }
+            });
+            builder.parse(new org.xml.sax.InputSource(new java.io.StringReader(xml)));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public static String extract(String xml, String tag) {
         if (xml == null) {
             return null;

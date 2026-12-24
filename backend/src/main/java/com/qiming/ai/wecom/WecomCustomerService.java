@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.LoginUser;
+import com.qiming.ai.common.PageResult;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.Lead;
 import com.qiming.ai.entity.LeadIntentLog;
@@ -48,7 +49,9 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -70,6 +73,8 @@ public class WecomCustomerService {
     private static final String API = "https://qyapi.weixin.qq.com/cgi-bin";
     /** 单个群发任务最多放多少客户，避免企微单次 external_userid 上限 */
     private static final int GROUP_SEND_BATCH_LIMIT = 100;
+    /** 欢迎语补发任务标题前缀：回执同步时据此把发送结果回写到客户欢迎语状态 */
+    private static final String WELCOME_TASK_PREFIX = "补发欢迎语：";
     private static final String STATUS_ACTIVE = "ACTIVE";
     private static final String STATUS_DELETED = "DELETED";
     private static final String STATUS_PENDING_VERIFY = "PENDING_VERIFY";
@@ -304,13 +309,21 @@ public class WecomCustomerService {
             int followUsers = data.path("follow_user").size();
             result.put("apiOk", true);
             result.put("followUsers", followUsers);
-            result.put("message", "客户联系接口连通正常");
-            recordConfigStatus(orgId, "OK", followUsers > 0 ? "OK" : "EMPTY", "");
+            if (followUsers > 0) {
+                result.put("message", "客户联系接口连通正常，使用范围内有 " + followUsers + " 位成员");
+                recordConfigStatus(orgId, "OK", "OK", "");
+            } else {
+                String message = "客户联系接口连通正常，但使用范围内暂无成员，请在企业微信管理后台「客户与上下游 → 客户联系 → 使用范围」添加成员";
+                result.put("message", message);
+                recordConfigStatus(orgId, "OK", "EMPTY", message);
+            }
         } catch (Exception e) {
             result.put("apiOk", false);
             result.put("message", e.getMessage());
-            recordConfigStatus(orgId, e.getMessage() != null && e.getMessage().contains("60011")
-                    ? "NO_SCOPE" : "NO_PERMISSION", null, e.getMessage());
+            boolean noPermission = e.getMessage() != null && (e.getMessage().contains("48001")
+                    || e.getMessage().contains("48002") || e.getMessage().contains("60011")
+                    || e.getMessage().contains("60111") || e.getMessage().contains("权限"));
+            recordConfigStatus(orgId, noPermission ? "NO_PERMISSION" : "ERROR", null, e.getMessage());
         }
         result.put("callbackReady", provider ? providerTokenService.hasActiveAuth(orgId)
                 : (config != null && notBlank(config.getToken()) && notBlank(config.getEncodingAesKey())));
@@ -393,6 +406,34 @@ public class WecomCustomerService {
             throw new BizException("渠道码不能为空");
         }
         String token = customerToken(config);
+        // 保存前按 get_follow_user_list 预校验：员工不在客户联系使用范围或成员账号不一致时，
+        // 直接给出可读提示，避免把企微原始 60111 hint / 服务器 IP 透给用户
+        Set<String> followUsers;
+        try {
+            followUsers = followUserIds(token);
+        } catch (BizException e) {
+            recordConfigStatus(orgId, "NO_PERMISSION", null, e.getMessage());
+            throw e;
+        }
+        List<String> missing = new ArrayList<>();
+        for (String raw : staffUserIds) {
+            if (!notBlank(raw)) {
+                continue;
+            }
+            String userId = raw.trim();
+            if (!followUsers.contains(userId) && !containsIgnoreCase(followUsers, userId)) {
+                SysUser staff = findStaffByWecomUserId(orgId, userId);
+                missing.add(staff == null || staff.getName() == null || staff.getName().isBlank()
+                        ? userId : staff.getName() + "（" + userId + "）");
+            }
+        }
+        if (!missing.isEmpty()) {
+            String message = "接待员工「" + String.join("、", missing)
+                    + "」未加入企业微信客户联系使用范围，或成员账号与企业微信不一致（60111）："
+                    + "请在企业微信管理后台「客户与上下游 → 客户联系 → 使用范围」中添加该成员，并核对成员账号后重试";
+            recordConfigStatus(orgId, "OK", "NO_SCOPE", message);
+            throw new BizException(message);
+        }
         ObjectNode body = objectMapper.createObjectNode();
         body.put("type", staffUserIds.size() > 1 ? 2 : 1);
         body.put("scene", 2);
@@ -411,16 +452,58 @@ public class WecomCustomerService {
         JsonNode data;
         try {
             data = callPost(token, "/externalcontact/add_contact_way", body);
-            recordConfigStatus(orgId, "OK", null, "");
+            recordConfigStatus(orgId, "OK", "OK", "");
         } catch (BizException e) {
-            recordConfigStatus(orgId, e.getMessage() != null && e.getMessage().contains("60011")
-                    ? "NO_SCOPE" : "NO_PERMISSION", null, e.getMessage());
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            boolean scopeIssue = msg.contains("60111") || msg.contains("60011") || msg.contains("使用范围");
+            recordConfigStatus(orgId, scopeIssue ? "OK" : "NO_PERMISSION", scopeIssue ? "NO_SCOPE" : null, msg);
             throw e;
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("configId", data.path("config_id").asText(""));
         result.put("qrCode", data.path("qr_code").asText(""));
         return result;
+    }
+
+    private Set<String> followUserIds(String token) {
+        JsonNode data = request(API + "/externalcontact/get_follow_user_list?access_token=" + encode(token), null);
+        Set<String> ids = new LinkedHashSet<>();
+        for (JsonNode item : data.path("follow_user")) {
+            String userId = item.asText("");
+            if (notBlank(userId)) {
+                ids.add(userId.trim());
+            }
+        }
+        return ids;
+    }
+
+    private boolean containsIgnoreCase(Set<String> values, String target) {
+        for (String value : values) {
+            if (value.equalsIgnoreCase(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Set<String> followUserIdsQuietly(Long orgId) {
+        try {
+            WecomCustomerConfig config = config(orgId);
+            if (config == null) {
+                return null;
+            }
+            if (providerManaged(orgId)) {
+                if (!providerTokenService.hasActiveAuth(orgId)) {
+                    return null;
+                }
+            } else if (!notBlank(effectiveCorpId(orgId, config)) || !notBlank(config.getContactSecret())) {
+                return null;
+            }
+            return followUserIds(customerToken(config));
+        } catch (Exception e) {
+            log.debug("wecom customer follow_user_list query skipped org={}: {}", orgId, e.getMessage());
+            return null;
+        }
     }
 
     public void deleteContactWayBestEffort(Long orgId, String configId) {
@@ -467,6 +550,21 @@ public class WecomCustomerService {
         return list;
     }
 
+    /**
+     * 渠道接待员工下拉：按企业微信「客户联系使用范围」（get_follow_user_list）标记成员是否可选，
+     * 前端只展示范围内员工，避免选到王婷这类未加入使用范围 / 成员账号不一致的员工触发 60111
+     */
+    public List<Map<String, Object>> channelStaffOptions(Long orgId) {
+        List<Map<String, Object>> list = staffOptions(orgId);
+        Set<String> followUsers = followUserIdsQuietly(orgId);
+        boolean checked = followUsers != null;
+        for (Map<String, Object> item : list) {
+            String wecomUserId = String.valueOf(item.getOrDefault("wecomUserId", ""));
+            item.put("inScope", checked ? (followUsers.contains(wecomUserId) || containsIgnoreCase(followUsers, wecomUserId)) : null);
+        }
+        return list;
+    }
+
     // ==================== 回调：加好友入线索池 ====================
 
     public String verifyCallback(Long orgId, String signature, String timestamp, String nonce, String echostr) {
@@ -480,48 +578,145 @@ public class WecomCustomerService {
         if (!WecomCrypto.verify(config.getToken(), timestamp, nonce, echostr, signature)) {
             throw new BizException(403, "客户联系回调签名校验失败");
         }
-        return WecomCrypto.decrypt(config.getEncodingAesKey(), echostr);
+        try {
+            return WecomCrypto.decrypt(config.getEncodingAesKey(), echostr);
+        } catch (Exception e) {
+            throw new BizException(400, "客户联系回调校验消息解密失败，请检查 EncodingAESKey");
+        }
     }
 
     public String handleCallback(Long orgId, String signature, String timestamp, String nonce, String xml) {
+        // 错误响应必须返回真实 HTTP 状态，企微收到非 success 才会重试；统一吞成 200 success 会静默丢事件
+        if (!WecomCrypto.isValidXml(xml)) {
+            throw new BizException(400, "客户联系回调 XML 格式不合法");
+        }
         String encrypt = WecomCrypto.extract(xml, "Encrypt");
         if (!notBlank(encrypt)) {
-            return "success";
+            throw new BizException(400, "客户联系回调 XML 缺少 Encrypt 节点");
         }
         WecomCustomerConfig config = resolveCallbackConfig(orgId, signature, timestamp, nonce, encrypt);
-        if (config == null) {
+        if (config == null || !notBlank(config.getToken()) || !notBlank(config.getEncodingAesKey())) {
             log.warn("wecom customer callback cannot resolve tenant signature={}", signature);
-            return "success";
+            throw new BizException(403, "客户联系回调签名校验失败或未匹配到企业配置");
         }
-        if (notBlank(config.getToken()) && !WecomCrypto.verify(config.getToken(), timestamp, nonce, encrypt, signature)) {
-            log.warn("wecom customer callback signature mismatch");
-            return "success";
+        if (!WecomCrypto.verify(config.getToken(), timestamp, nonce, encrypt, signature)) {
+            log.warn("wecom customer callback signature mismatch org={}", config.getOrgId());
+            throw new BizException(403, "客户联系回调签名校验失败");
         }
-        String plain = WecomCrypto.decrypt(config.getEncodingAesKey(), encrypt);
+        String plain;
+        try {
+            plain = WecomCrypto.decrypt(config.getEncodingAesKey(), encrypt);
+        } catch (Exception e) {
+            log.warn("wecom customer callback decrypt failed org={}: {}", config.getOrgId(), e.getMessage());
+            throw new BizException(400, "客户联系回调消息解密失败，请检查 EncodingAESKey");
+        }
         String receiveId = WecomCrypto.receiveId(config.getEncodingAesKey(), encrypt);
         String corpId = effectiveCorpId(config.getOrgId(), config);
         if (notBlank(corpId) && notBlank(receiveId) && !receiveId.equals(corpId)) {
             log.warn("wecom customer callback receiveId mismatch org={} receiveId={}", config.getOrgId(), receiveId);
         }
-        String eventType = WecomCrypto.extract(plain, "Event");
-        if (!"change_external_contact".equalsIgnoreCase(eventType)) {
-            log.debug("wecom customer callback ignored org={} event={}", config.getOrgId(), eventType);
+        return processDecryptedExternalContact(config.getOrgId(), plain);
+    }
+
+    /**
+     * 统一回调入口（/api/wecom/callback）收到的客户联系事件：
+     * 企微可能把「客户联系」change_external_contact 事件也推到自建应用的统一接收消息回调，
+     * 此时加密 Token/AES 与客户联系配置相同，但 WecomService 按签名只能匹配到同 Token 的微信客服配置（可能是别的机构），
+     * 因此这里按解密后的 corpId / ToUserName 找到真正配置了客户联系的机构，再走同一套入池与欢迎语流程。
+     */
+    public String handleSharedCallbackEvent(String plain, String corpId, String receiveId) {
+        if (!notBlank(plain)) {
             return "success";
         }
+        String eventType = WecomCrypto.extract(plain, "Event");
+        String infoType = WecomCrypto.extract(plain, "InfoType");
+        String changeType = WecomCrypto.extract(plain, "ChangeType");
+        String externalUserId = WecomCrypto.extract(plain, "ExternalUserID");
+        boolean customerEvent = "change_external_contact".equalsIgnoreCase(eventType)
+                || "change_external_contact".equalsIgnoreCase(infoType)
+                || (!notBlank(eventType) && isExternalContactChange(changeType) && notBlank(externalUserId));
+        if (!customerEvent) {
+            return "success";
+        }
+        Long orgId = resolveCustomerOrgForSharedEvent(plain, corpId, receiveId);
+        if (orgId == null) {
+            log.warn("wecom customer shared callback cannot resolve org corp={} receiveId={}", corpId, receiveId);
+            throw new BizException(400, "客户联系回调未匹配到对应的机构配置，请检查客户联系企业ID配置");
+        }
+        return processDecryptedExternalContact(orgId, plain);
+    }
+
+    private Long resolveCustomerOrgForSharedEvent(String plain, String corpId, String receiveId) {
+        List<String> targets = new ArrayList<>();
+        for (String value : new String[]{corpId, receiveId,
+                WecomCrypto.extract(plain, "ToUserName"), WecomCrypto.extract(plain, "AuthCorpId")}) {
+            if (notBlank(value) && !targets.contains(value.trim())) {
+                targets.add(value.trim());
+            }
+        }
+        if (targets.isEmpty()) {
+            return null;
+        }
+        List<WecomCustomerConfig> configs = configMapper.selectList(new LambdaQueryWrapper<WecomCustomerConfig>()
+                        .eq(WecomCustomerConfig::getEnabled, 1)
+                        .orderByAsc(WecomCustomerConfig::getId)).stream()
+                .filter(item -> !providerManaged(item.getOrgId()))
+                .filter(item -> notBlank(item.getToken()) && notBlank(item.getEncodingAesKey()))
+                .toList();
+        for (String target : targets) {
+            for (WecomCustomerConfig item : configs) {
+                if (target.equalsIgnoreCase(effectiveCorpId(item.getOrgId(), item))) {
+                    return item.getOrgId();
+                }
+            }
+        }
+        // 只有一个启用了客户联系私钥配置的机构时兜底，避免历史单机构部署事件丢失
+        return configs.size() == 1 ? configs.get(0).getOrgId() : null;
+    }
+
+    private boolean isExternalContactChange(String changeType) {
+        if (!notBlank(changeType)) {
+            return false;
+        }
+        String value = changeType.trim().toLowerCase();
+        return value.contains("external_contact") || value.contains("external_user") || value.contains("follow_user");
+    }
+
+    private String processDecryptedExternalContact(Long orgId, String plain) {
+        if (orgId == null || !notBlank(plain)) {
+            return "success";
+        }
+        String eventType = WecomCrypto.extract(plain, "Event");
+        String infoType = WecomCrypto.extract(plain, "InfoType");
         String changeType = WecomCrypto.extract(plain, "ChangeType");
         String staffUserId = WecomCrypto.extract(plain, "UserID");
         String externalUserId = WecomCrypto.extract(plain, "ExternalUserID");
+        boolean customerEvent = "change_external_contact".equalsIgnoreCase(eventType)
+                || "change_external_contact".equalsIgnoreCase(infoType)
+                || (isExternalContactChange(changeType) && notBlank(externalUserId));
+        if (!customerEvent) {
+            log.debug("wecom customer callback ignored org={} event={} infoType={}", orgId, eventType, infoType);
+            return "success";
+        }
+        if (!notBlank(eventType)) {
+            eventType = "change_external_contact";
+        }
         String state = WecomCrypto.extract(plain, "State");
         String welcomeCode = WecomCrypto.extract(plain, "WelcomeCode");
         String createTime = WecomCrypto.extract(plain, "CreateTime");
         // 客户联系事件 XML 没有独立 event_id：用原始 XML 的 SHA-256 作为幂等键，重试内容一致即可去重
         String eventKey = "xml:" + sha256(plain);
-        final Long tenantId = config.getOrgId();
+        final Long tenantId = orgId;
         if (!recordEvent(tenantId, eventKey, eventType, changeType, externalUserId, staffUserId, state, plain)) {
             return "success";
         }
-        callbackExecutor.submit(() -> processExternalEvent(tenantId, changeType, externalUserId,
-                staffUserId, state, welcomeCode, createTime));
+        try {
+            callbackExecutor.submit(() -> processExternalEvent(tenantId, changeType, externalUserId,
+                    staffUserId, state, welcomeCode, createTime));
+        } catch (Exception e) {
+            log.warn("wecom customer callback dispatch failed org={}: {}", tenantId, e.getMessage());
+            throw new BizException(500, "客户联系回调处理繁忙，请稍后重试");
+        }
         return "success";
     }
 
@@ -602,8 +797,13 @@ public class WecomCustomerService {
             eventMapper.insert(event);
             return true;
         } catch (Exception e) {
-            log.debug("wecom customer event duplicated org={} key={}", orgId, eventKey);
-            return false;
+            String message = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
+            if (message.contains("duplicate") || message.contains("unique")) {
+                log.debug("wecom customer event duplicated org={} key={}", orgId, eventKey);
+                return false;
+            }
+            log.warn("wecom customer event record failed org={} key={}: {}", orgId, eventKey, e.getMessage());
+            throw new BizException(500, "客户联系回调事件保存失败，请稍后重试");
         }
     }
 
@@ -762,7 +962,10 @@ public class WecomCustomerService {
                     .eq(WecomCustomerContact::getStaffUserId, staffUserId)
                     .last("limit 1"));
             boolean contactNew = contact == null;
-            boolean newlyAdded = contactNew || !STATUS_ACTIVE.equals(contact.getStatus());
+            // 手动同步不能把已判定「非好友/已删除」的旧关系重新激活；只有新的回调加好友事件才恢复 ACTIVE
+            boolean keepDeleted = !fromCallback && contact != null
+                    && STATUS_DELETED.equalsIgnoreCase(safe(contact.getStatus()));
+            boolean newlyAdded = contactNew || (!keepDeleted && !STATUS_ACTIVE.equals(contact.getStatus()));
             LocalDateTime now = LocalDateTime.now();
             if (contact == null) {
                 contact = new WecomCustomerContact();
@@ -775,7 +978,9 @@ public class WecomCustomerService {
             if (!notBlank(contact.getPublicToken())) {
                 contact.setPublicToken(UUID.randomUUID().toString().replace("-", ""));
             }
-            contact.setStatus(active ? STATUS_ACTIVE : STATUS_PENDING_VERIFY);
+            if (!keepDeleted) {
+                contact.setStatus(active ? STATUS_ACTIVE : STATUS_PENDING_VERIFY);
+            }
             contact.setStaffId(staff == null ? null : staff.getId());
             if (channel != null) {
                 contact.setChannelId(channel.getId());
@@ -901,6 +1106,10 @@ public class WecomCustomerService {
 
         static WelcomeResult failed(String error) {
             return new WelcomeResult("FAILED", error == null ? "" : error);
+        }
+
+        static WelcomeResult pending(String message) {
+            return new WelcomeResult("PENDING", message == null ? "" : message);
         }
 
         static WelcomeResult success() {
@@ -1033,37 +1242,42 @@ public class WecomCustomerService {
     public Map<String, Object> syncContacts(Long orgId) {
         WecomCustomerConfig config = requireApiConfig(orgId);
         String token = customerToken(config);
-        List<SysUser> staffList = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getOrgId, orgId)
-                .eq(SysUser::getStatus, "ACTIVE"));
+        // 同步范围必须是企业微信「客户联系使用范围」内的全部成员（get_follow_user_list），
+        // 不能只遍历平台 sys_user 里维护了 wecom_userid 的员工，否则其他企微成员名下的客户永远拉不回来
+        Set<String> followUsers;
+        try {
+            followUsers = followUserIds(token);
+        } catch (BizException e) {
+            recordConfigStatus(orgId, "NO_PERMISSION", null, e.getMessage());
+            throw e;
+        }
         int synced = 0;
         int leadsCreated = 0;
         int errors = 0;
         String lastError = "";
-        for (SysUser staff : staffList) {
-            String wecomUserId = staff.getWecomUserId() == null ? "" : staff.getWecomUserId().trim();
-            if (wecomUserId.isEmpty()) {
-                continue;
-            }
-            List<String> externalIds = new ArrayList<>();
+        for (String wecomUserId : followUsers) {
+            List<ContactSyncItem> items = null;
             try {
-                JsonNode data = request(API + "/externalcontact/list?access_token=" + encode(token)
-                        + "&userid=" + encode(wecomUserId), null);
-                for (JsonNode item : data.path("external_userid")) {
-                    String id = item.asText("");
-                    if (notBlank(id)) {
-                        externalIds.add(id);
-                    }
-                }
+                // 批量接口一次最多 100 条，700+ 客户也只需要少量请求，避免逐个 externalcontact/get 超时
+                items = fetchMemberContactsByBatch(token, wecomUserId);
             } catch (Exception e) {
-                errors++;
-                lastError = e.getMessage();
-                log.warn("wecom customer list failed org={} staff={}: {}", orgId, wecomUserId, e.getMessage());
-                continue;
+                log.warn("wecom customer batch get failed org={} staff={}, fallback to list: {}",
+                        orgId, wecomUserId, e.getMessage());
             }
-            for (String externalId : externalIds) {
+            if (items == null) {
                 try {
-                    ContactDetail detail = fetchExternalContact(token, externalId, wecomUserId);
+                    items = fetchMemberContactsByList(token, wecomUserId);
+                } catch (Exception e) {
+                    errors++;
+                    lastError = e.getMessage();
+                    log.warn("wecom customer list failed org={} staff={}: {}", orgId, wecomUserId, e.getMessage());
+                    continue;
+                }
+            }
+            for (ContactSyncItem item : items) {
+                String externalId = item.externalUserId();
+                try {
+                    ContactDetail detail = item.detail();
                     Long before = leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
                             .eq(Lead::getOrgId, orgId)
                             .eq(Lead::getExternalUserId, externalId)
@@ -1086,24 +1300,212 @@ public class WecomCustomerService {
         }
         config.setLastSyncAt(LocalDateTime.now());
         configMapper.updateById(config);
-        if (synced == 0 && errors > 0 && notBlank(lastError)) {
-            recordConfigStatus(orgId, lastError.contains("60011") ? "NO_SCOPE" : "NO_PERMISSION", null, lastError);
+        if (followUsers.isEmpty()) {
+            recordConfigStatus(orgId, "OK", "EMPTY", "客户联系使用范围内暂无成员");
+        } else if (errors > 0 && synced == 0 && notBlank(lastError)) {
+            boolean scopeIssue = lastError.contains("60111") || lastError.contains("60011")
+                    || lastError.contains("使用范围");
+            recordConfigStatus(orgId, scopeIssue ? "OK" : "NO_PERMISSION",
+                    scopeIssue ? "NO_SCOPE" : null, lastError);
+        } else if (errors == 0) {
+            recordConfigStatus(orgId, "OK", "OK", "");
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("synced", synced);
         result.put("leadsCreated", leadsCreated);
         result.put("errors", errors);
+        result.put("staffCount", followUsers.size());
         result.put("lastSyncAt", config.getLastSyncAt());
         return result;
     }
 
-    public List<Map<String, Object>> listContacts(Long orgId, String keyword, Long staffId, String status) {
-        List<WecomCustomerContact> contacts = contactMapper.selectList(new LambdaQueryWrapper<WecomCustomerContact>()
+    private record ContactSyncItem(String externalUserId, ContactDetail detail) {
+    }
+
+    /**
+     * 批量拉取指定成员的客户详情（/externalcontact/batch/get_by_user，每页最多 100 条）
+     */
+    private List<ContactSyncItem> fetchMemberContactsByBatch(String token, String wecomUserId) {
+        List<ContactSyncItem> items = new ArrayList<>();
+        String cursor = "";
+        for (int page = 0; page < 500; page++) {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.putArray("userid_list").add(wecomUserId);
+            body.put("cursor", cursor);
+            body.put("limit", 100);
+            String url = API + "/externalcontact/batch/get_by_user?access_token=" + encode(token)
+                    + "&userid_list=" + encode(wecomUserId)
+                    + (cursor.isEmpty() ? "" : "&cursor=" + encode(cursor))
+                    + "&limit=100";
+            JsonNode data = request(url, body);
+            for (JsonNode item : data.path("external_contact_list")) {
+                JsonNode ext = item.path("external_contact");
+                String externalId = ext.path("external_userid").asText("");
+                if (!notBlank(externalId)) {
+                    continue;
+                }
+                String name = ext.path("name").asText("");
+                JsonNode follow = item.path("follow_info");
+                String remark = follow.path("remark").asText("");
+                if (!notBlank(name) && notBlank(remark)) {
+                    name = remark;
+                }
+                String state = follow.path("state").asText("");
+                int addWay = follow.path("add_way").asInt(0);
+                long createtime = follow.path("createtime").asLong(0);
+                LocalDateTime addTime = createtime > 0
+                        ? LocalDateTime.ofInstant(Instant.ofEpochSecond(createtime), ZoneId.systemDefault()) : null;
+                items.add(new ContactSyncItem(externalId, new ContactDetail(name, state, addWay, addTime)));
+            }
+            // 以 next_cursor 是否为空判断是否还有下一页（has_more 在不同版本里可能是 boolean 或 0/1）
+            String next = data.path("next_cursor").asText("");
+            if (!notBlank(next) || next.equals(cursor)) {
+                break;
+            }
+            cursor = next;
+        }
+        return items;
+    }
+
+    /**
+     * 兜底：批量接口不可用时按成员逐个拉取客户列表与详情
+     */
+    private List<ContactSyncItem> fetchMemberContactsByList(String token, String wecomUserId) {
+        List<ContactSyncItem> items = new ArrayList<>();
+        JsonNode data = request(API + "/externalcontact/list?access_token=" + encode(token)
+                + "&userid=" + encode(wecomUserId), null);
+        for (JsonNode item : data.path("external_userid")) {
+            String externalId = item.asText("");
+            if (!notBlank(externalId)) {
+                continue;
+            }
+            items.add(new ContactSyncItem(externalId, fetchExternalContact(token, externalId, wecomUserId)));
+        }
+        return items;
+    }
+
+    /**
+     * 补发欢迎语：WelcomeCode 只有加好友事件后 20 秒有效且只能用一次，过期后无法再用 send_welcome_msg 补发。
+     * 这里改为按现有欢迎语配置创建一个「单客户企业群发」任务，由接待员工在企业微信客户端「群发助手」确认发送，
+     * 并同步创建平台待办提醒；回执同步时会把结果回写到客户欢迎语状态。
+     */
+    public Map<String, Object> resendWelcome(Long orgId, Long contactId, Long userId) {
+        WecomCustomerConfig config = requireApiConfig(orgId);
+        if (contactId == null) {
+            throw new BizException("客户记录不存在");
+        }
+        WecomCustomerContact contact = contactMapper.selectOne(new LambdaQueryWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getOrgId, orgId)
+                .eq(WecomCustomerContact::getId, contactId)
+                .last("limit 1"));
+        if (contact == null) {
+            throw new BizException("客户记录不存在");
+        }
+        if (!STATUS_ACTIVE.equalsIgnoreCase(safe(contact.getStatus()))) {
+            throw new BizException("该客户已删除或不是好友，无法补发欢迎语");
+        }
+        if (!notBlank(contact.getStaffUserId())) {
+            throw new BizException("该客户缺少接待员工信息，无法补发欢迎语");
+        }
+        String token = customerToken(config);
+        MktChannel channel = null;
+        if (contact.getChannelId() != null) {
+            channel = channelMapper.selectById(contact.getChannelId());
+        }
+        if (channel == null) {
+            String code = notBlank(contact.getState()) ? contact.getState() : contact.getChannelCode();
+            if (notBlank(code)) {
+                channel = channelMapper.selectOne(new LambdaQueryWrapper<MktChannel>()
+                        .eq(MktChannel::getOrgId, orgId)
+                        .eq(MktChannel::getCode, code.trim())
+                        .last("limit 1"));
+            }
+        }
+        String text = channel != null && notBlank(channel.getWelcomeText())
+                ? channel.getWelcomeText() : safe(config.getWelcomeText());
+        if (!notBlank(text)) {
+            text = "您好，欢迎添加企业微信，后续由我为您服务～";
+        }
+        String link = channel != null && notBlank(channel.getWelcomeLink())
+                ? channel.getWelcomeLink() : safe(config.getWelcomeLink());
+        if (!notBlank(link) && channel != null && notBlank(channel.getCode())) {
+            link = trimSlash(publicBaseUrl) + "/c/" + channel.getCode();
+        }
+        link = appendContactToken(link, contact.getPublicToken(), channel);
+        String target = notBlank(contact.getName()) ? contact.getName().trim() : "客户" + tail(contact.getExternalUserId());
+        if (target.length() > 20) {
+            target = target.substring(0, 20);
+        }
+        String mode = notBlank(contact.getAccessMode()) ? contact.getAccessMode() : accessMode(orgId);
+        LocalDateTime now = LocalDateTime.now();
+        SysUser staff = contact.getStaffId() == null ? null : userMapper.selectById(contact.getStaffId());
+        if (staff == null) {
+            staff = findStaffByWecomUserId(orgId, contact.getStaffUserId());
+        }
+        WecomGroupSendTask task;
+        try {
+            task = createGroupSendChunk(orgId, token, userId, contact.getStaffUserId(), staff,
+                    List.of(contact), WELCOME_TASK_PREFIX + target, text, "点击查看详情", "", link, now);
+        } catch (BizException e) {
+            markWelcome(orgId, mode, contact.getExternalUserId(), contact.getStaffUserId(),
+                    WelcomeResult.failed(e.getMessage()));
+            throw e;
+        } catch (Exception e) {
+            String reason = e.getMessage() == null ? "创建欢迎语补发任务失败" : e.getMessage();
+            markWelcome(orgId, mode, contact.getExternalUserId(), contact.getStaffUserId(),
+                    WelcomeResult.failed(reason));
+            throw new BizException(502, "创建欢迎语补发任务失败：" + reason);
+        }
+        remindStaff(orgId, task, staff);
+        boolean failed = task.getFailedCount() != null && task.getFailedCount() > 0;
+        markWelcome(orgId, mode, contact.getExternalUserId(), contact.getStaffUserId(),
+                failed ? WelcomeResult.failed("企业微信创建补发任务失败")
+                        : WelcomeResult.pending("已创建补发任务，请执行员工在企业微信客户端「群发助手」确认发送"));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("taskId", task.getId());
+        result.put("status", task.getStatus());
+        result.put("message", failed
+                ? "补发任务创建失败，请检查客户好友状态"
+                : "已创建欢迎语补发任务，请执行员工在企业微信客户端「群发助手」确认发送");
+        return result;
+    }
+
+    public PageResult<Map<String, Object>> listContacts(Long orgId, String keyword, Long staffId, String status,
+                                                        long page, long size) {
+        long pageNo = Math.max(1, page);
+        long pageSize = Math.min(100, Math.max(1, size));
+        LambdaQueryWrapper<WecomCustomerContact> query = new LambdaQueryWrapper<WecomCustomerContact>()
                 .eq(WecomCustomerContact::getOrgId, orgId)
                 .eq(notBlank(status), WecomCustomerContact::getStatus, status)
-                .eq(staffId != null, WecomCustomerContact::getStaffId, staffId)
-                .orderByDesc(WecomCustomerContact::getId)
-                .last("limit 500"));
+                .eq(staffId != null, WecomCustomerContact::getStaffId, staffId);
+        String kw = text(keyword).trim();
+        if (!kw.isEmpty()) {
+            // 关键词要同时命中客户昵称、企微账号、客户手机号，以及对应线索的孩子/家长/手机号/历史号码
+            List<Long> matchedLeadIds = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
+                            .select(Lead::getId)
+                            .eq(Lead::getOrgId, orgId)
+                            .eq(Lead::getDeleted, 0)
+                            .and(w -> w.like(Lead::getChildName, kw)
+                                    .or().like(Lead::getParentName, kw)
+                                    .or().like(Lead::getPhone, kw)
+                                    .or().like(Lead::getPhoneHistory, kw))
+                            .last("limit 1000")).stream()
+                    .map(Lead::getId).filter(Objects::nonNull).toList();
+            query.and(w -> {
+                w.like(WecomCustomerContact::getName, kw)
+                        .or().like(WecomCustomerContact::getExternalUserId, kw)
+                        .or().like(WecomCustomerContact::getPhone, kw);
+                if (!matchedLeadIds.isEmpty()) {
+                    w.or().in(WecomCustomerContact::getLeadId, matchedLeadIds);
+                }
+            });
+        }
+        Long total = contactMapper.selectCount(query);
+        long totalCount = total == null ? 0 : total;
+        List<WecomCustomerContact> contacts = totalCount == 0 ? List.of()
+                : contactMapper.selectList(query
+                        .orderByDesc(WecomCustomerContact::getId)
+                        .last("limit " + pageSize + " offset " + ((pageNo - 1) * pageSize)));
         Map<Long, Lead> leads = new LinkedHashMap<>();
         List<Long> leadIds = contacts.stream().map(WecomCustomerContact::getLeadId)
                 .filter(Objects::nonNull).distinct().toList();
@@ -1118,19 +1520,12 @@ public class WecomCustomerService {
         Map<Long, SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, orgId)).stream()
                 .collect(Collectors.toMap(SysUser::getId, Function.identity(), (a, b) -> a));
-        String kw = text(keyword).toLowerCase();
         List<Map<String, Object>> rows = new ArrayList<>();
         for (WecomCustomerContact contact : contacts) {
             Lead lead = contact.getLeadId() == null ? null : leads.get(contact.getLeadId());
-            String haystack = (safe(contact.getName()) + " " + safe(contact.getExternalUserId()) + " "
-                    + (lead == null ? "" : safe(lead.getParentName()) + " " + safe(lead.getChildName()) + " " + safe(lead.getPhone())))
-                    .toLowerCase();
-            if (!kw.isEmpty() && !haystack.contains(kw)) {
-                continue;
-            }
             rows.add(contactView(contact, lead, channels, users));
         }
-        return rows;
+        return new PageResult<>(totalCount, rows);
     }
 
     private Map<String, Object> contactView(WecomCustomerContact contact, Lead lead,
@@ -1198,6 +1593,8 @@ public class WecomCustomerService {
         result.put("contactCount", contacts.size());
         result.put("staffGroups", groups);
         result.put("staffCount", groups.size());
+        String previewLink = body == null ? "" : text(body.get("linkUrl"));
+        result.put("perCustomerLink", isChannelLandingLink(orgId, previewLink) && !hasCcParam(previewLink));
         return result;
     }
 
@@ -1304,14 +1701,9 @@ public class WecomCustomerService {
         if (contacts.isEmpty()) {
             throw new BizException("没有符合条件的企微客户（已成交或已删除好友的客户不会发送）");
         }
-        Map<Long, Lead> leadMap = new LinkedHashMap<>();
-        List<Long> leadIds = contacts.stream().map(WecomCustomerContact::getLeadId)
-                .filter(Objects::nonNull).distinct().toList();
-        if (!leadIds.isEmpty()) {
-            for (Lead lead : leadMapper.selectBatchIds(leadIds)) {
-                leadMap.put(lead.getId(), lead);
-            }
-        }
+        // 渠道落地页链接（/c/渠道码）需要按客户拼上各自的 cc 匿名令牌，落地页填手机号时才能合并到当前客户；
+        // 企微群发接口一个任务只能带一个链接，因此落地页链接按「一位客户一个任务」创建，其他链接仍按员工批量
+        boolean perCustomerLink = isChannelLandingLink(orgId, linkUrl) && !hasCcParam(linkUrl);
         Map<String, List<WecomCustomerContact>> byStaff = contacts.stream()
                 .collect(Collectors.groupingBy(WecomCustomerContact::getStaffUserId, LinkedHashMap::new, Collectors.toList()));
         Map<String, SysUser> staffMap = staffByWecomUserIds(orgId, byStaff.keySet());
@@ -1322,73 +1714,31 @@ public class WecomCustomerService {
             String staffUserId = entry.getKey();
             List<WecomCustomerContact> staffContacts = entry.getValue();
             SysUser staff = staffMap.get(staffUserId);
+            if (perCustomerLink) {
+                for (WecomCustomerContact contact : staffContacts) {
+                    try {
+                        String contactLink = appendGroupContactToken(linkUrl.trim(), contact);
+                        if (contactLink.length() > 500) {
+                            throw new BizException("群发链接过长，请缩短后再试");
+                        }
+                        WecomGroupSendTask task = createGroupSendChunk(orgId, token, userId, staffUserId, staff,
+                                List.of(contact), title, content, linkTitle, picUrl, contactLink, now);
+                        remindStaff(orgId, task, staff);
+                        created.add(groupSendTaskView(task, staffMap));
+                    } catch (Exception e) {
+                        errors.add(staffUserId + "：" + e.getMessage());
+                        log.warn("wecom group send create failed org={} staff={} external={}: {}",
+                                orgId, staffUserId, contact.getExternalUserId(), e.getMessage());
+                    }
+                }
+                continue;
+            }
             for (int from = 0; from < staffContacts.size(); from += GROUP_SEND_BATCH_LIMIT) {
                 List<WecomCustomerContact> chunk = staffContacts.subList(from,
                         Math.min(staffContacts.size(), from + GROUP_SEND_BATCH_LIMIT));
                 try {
-                    ObjectNode req = objectMapper.createObjectNode();
-                    req.put("chat_type", "single");
-                    req.put("sender", staffUserId);
-                    ArrayNode externalIds = req.putArray("external_userid");
-                    for (WecomCustomerContact contact : chunk) {
-                        externalIds.add(contact.getExternalUserId());
-                    }
-                    req.putObject("text").put("content", content);
-                    if (notBlank(linkUrl)) {
-                        ArrayNode attachments = req.putArray("attachments");
-                        ObjectNode linkNode = attachments.addObject();
-                        linkNode.put("msgtype", "link");
-                        ObjectNode link = linkNode.putObject("link");
-                        link.put("title", linkTitle);
-                        if (notBlank(picUrl)) {
-                            link.put("picurl", picUrl);
-                        }
-                        link.put("url", linkUrl);
-                    }
-                    JsonNode data = callPost(token, "/externalcontact/add_msg_template", req);
-                    String msgId = data.path("msgid").asText("");
-                    List<String> failExternal = new ArrayList<>();
-                    for (JsonNode fail : data.path("fail_list")) {
-                        String id = fail.isTextual() ? fail.asText("") : fail.path("external_userid").asText("");
-                        if (notBlank(id)) {
-                            failExternal.add(id);
-                        }
-                    }
-                    WecomGroupSendTask task = new WecomGroupSendTask();
-                    task.setOrgId(orgId);
-                    task.setMsgId(msgId);
-                    task.setSenderUserId(staffUserId);
-                    task.setSenderId(staff == null ? null : staff.getId());
-                    task.setTitle(title);
-                    task.setContent(content);
-                    task.setLinkUrl(linkUrl);
-                    task.setLinkTitle(linkTitle);
-                    task.setPicUrl(picUrl);
-                    task.setStatus("WAITING_STAFF_CONFIRM");
-                    task.setTotalCount(chunk.size());
-                    task.setSentCount(0);
-                    task.setFailedCount(failExternal.size());
-                    task.setPendingCount(Math.max(0, chunk.size() - failExternal.size()));
-                    task.setFailListJson(objectMapper.writeValueAsString(failExternal));
-                    task.setExpireAt(now.plusDays(7));
-                    task.setCreatedBy(userId);
-                    task.setCreatedAt(now);
-                    task.setUpdatedAt(now);
-                    groupTaskMapper.insert(task);
-                    for (WecomCustomerContact contact : chunk) {
-                        WecomGroupSendResult result = new WecomGroupSendResult();
-                        result.setOrgId(orgId);
-                        result.setTaskId(task.getId());
-                        result.setExternalUserId(contact.getExternalUserId());
-                        result.setLeadId(contact.getLeadId());
-                        result.setStaffUserId(staffUserId);
-                        boolean failed = failExternal.contains(contact.getExternalUserId());
-                        result.setSendStatus(failed ? "FAILED" : "PENDING");
-                        result.setFailReason(failed ? "企业微信创建群发任务时返回失败" : "");
-                        result.setCreatedAt(now);
-                        result.setUpdatedAt(now);
-                        groupResultMapper.insert(result);
-                    }
+                    WecomGroupSendTask task = createGroupSendChunk(orgId, token, userId, staffUserId, staff,
+                            chunk, title, content, linkTitle, picUrl, linkUrl, now);
                     remindStaff(orgId, task, staff);
                     created.add(groupSendTaskView(task, staffMap));
                 } catch (Exception e) {
@@ -1407,8 +1757,132 @@ public class WecomCustomerService {
         result.put("taskCount", created.size());
         result.put("contactCount", contacts.size());
         result.put("errors", errors);
-        result.put("message", "已创建 " + created.size() + " 个群发任务，请对应员工在企业微信客户端「群发助手」确认发送");
+        result.put("perCustomerLink", perCustomerLink);
+        result.put("message", perCustomerLink
+                ? "已按客户生成 " + created.size() + " 个专属链接群发任务，请对应员工在企业微信客户端「群发助手」确认发送"
+                : "已创建 " + created.size() + " 个群发任务，请对应员工在企业微信客户端「群发助手」确认发送");
         return result;
+    }
+
+    private WecomGroupSendTask createGroupSendChunk(Long orgId, String token, Long userId, String staffUserId,
+                                                    SysUser staff, List<WecomCustomerContact> chunk, String title,
+                                                    String content, String linkTitle, String picUrl, String linkUrl,
+                                                    LocalDateTime now) throws Exception {
+        ObjectNode req = objectMapper.createObjectNode();
+        req.put("chat_type", "single");
+        req.put("sender", staffUserId);
+        ArrayNode externalIds = req.putArray("external_userid");
+        for (WecomCustomerContact contact : chunk) {
+            externalIds.add(contact.getExternalUserId());
+        }
+        req.putObject("text").put("content", content);
+        if (notBlank(linkUrl)) {
+            ArrayNode attachments = req.putArray("attachments");
+            ObjectNode linkNode = attachments.addObject();
+            linkNode.put("msgtype", "link");
+            ObjectNode link = linkNode.putObject("link");
+            link.put("title", linkTitle);
+            if (notBlank(picUrl)) {
+                link.put("picurl", picUrl);
+            }
+            link.put("url", linkUrl);
+        }
+        JsonNode data = callPost(token, "/externalcontact/add_msg_template", req);
+        String msgId = data.path("msgid").asText("");
+        List<String> failExternal = new ArrayList<>();
+        for (JsonNode fail : data.path("fail_list")) {
+            String id = fail.isTextual() ? fail.asText("") : fail.path("external_userid").asText("");
+            if (notBlank(id)) {
+                failExternal.add(id);
+            }
+        }
+        WecomGroupSendTask task = new WecomGroupSendTask();
+        task.setOrgId(orgId);
+        task.setMsgId(msgId);
+        task.setSenderUserId(staffUserId);
+        task.setSenderId(staff == null ? null : staff.getId());
+        task.setTitle(title);
+        task.setContent(content);
+        task.setLinkUrl(linkUrl);
+        task.setLinkTitle(linkTitle);
+        task.setPicUrl(picUrl);
+        task.setStatus("WAITING_STAFF_CONFIRM");
+        task.setTotalCount(chunk.size());
+        task.setSentCount(0);
+        task.setFailedCount(failExternal.size());
+        task.setPendingCount(Math.max(0, chunk.size() - failExternal.size()));
+        task.setFailListJson(objectMapper.writeValueAsString(failExternal));
+        task.setExpireAt(now.plusDays(7));
+        task.setCreatedBy(userId);
+        task.setCreatedAt(now);
+        task.setUpdatedAt(now);
+        groupTaskMapper.insert(task);
+        for (WecomCustomerContact contact : chunk) {
+            WecomGroupSendResult result = new WecomGroupSendResult();
+            result.setOrgId(orgId);
+            result.setTaskId(task.getId());
+            result.setExternalUserId(contact.getExternalUserId());
+            result.setLeadId(contact.getLeadId());
+            result.setStaffUserId(staffUserId);
+            boolean failed = failExternal.contains(contact.getExternalUserId());
+            result.setSendStatus(failed ? "FAILED" : "PENDING");
+            result.setFailReason(failed ? "企业微信创建群发任务时返回失败" : "");
+            result.setCreatedAt(now);
+            result.setUpdatedAt(now);
+            groupResultMapper.insert(result);
+        }
+        return task;
+    }
+
+    private boolean isChannelLandingLink(Long orgId, String linkUrl) {
+        return landingChannelCode(orgId, linkUrl) != null;
+    }
+
+    private boolean hasCcParam(String linkUrl) {
+        return linkUrl != null && linkUrl.matches(".*[?&]cc=.*");
+    }
+
+    private String landingChannelCode(Long orgId, String linkUrl) {
+        if (!notBlank(linkUrl)) {
+            return null;
+        }
+        try {
+            String path = URI.create(linkUrl.trim()).getPath();
+            if (path == null) {
+                return null;
+            }
+            int idx = path.indexOf("/c/");
+            if (idx < 0) {
+                return null;
+            }
+            String code = path.substring(idx + 3);
+            int slash = code.indexOf('/');
+            if (slash >= 0) {
+                code = code.substring(0, slash);
+            }
+            if (!notBlank(code)) {
+                return null;
+            }
+            MktChannel channel = channelMapper.selectOne(new LambdaQueryWrapper<MktChannel>()
+                    .eq(MktChannel::getOrgId, orgId)
+                    .eq(MktChannel::getCode, code.trim().toUpperCase())
+                    .last("limit 1"));
+            return channel == null ? null : channel.getCode();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 群发落地页链接：给当前客户拼上 cc=publicToken，落地页填手机号时合并到该客户对应线索，不重复建线索 */
+    private String appendGroupContactToken(String linkUrl, WecomCustomerContact contact) {
+        String token = contact.getPublicToken();
+        if (!notBlank(token)) {
+            token = UUID.randomUUID().toString().replace("-", "");
+            contact.setPublicToken(token);
+            contact.setUpdatedAt(LocalDateTime.now());
+            contactMapper.updateById(contact);
+        }
+        return linkUrl + (linkUrl.contains("?") ? "&" : "?") + "cc=" + encode(token);
     }
 
     private void remindStaff(Long orgId, WecomGroupSendTask task, SysUser staff) {
@@ -1631,6 +2105,38 @@ public class WecomCustomerService {
                 } else {
                     groupResultMapper.updateById(result);
                 }
+                // 企微回执明确返回「客户不是好友」：把该员工与该客户的客户关系标记为已删除，
+                // 后续群发预览/创建只取 ACTIVE 关系，不会反复命中失效客户
+                if (providerStatus == 2 && notBlank(task.getSenderUserId())) {
+                    contactMapper.update(null, new LambdaUpdateWrapper<WecomCustomerContact>()
+                            .eq(WecomCustomerContact::getOrgId, task.getOrgId())
+                            .eq(WecomCustomerContact::getStaffUserId, task.getSenderUserId())
+                            .eq(WecomCustomerContact::getExternalUserId, externalId)
+                            .set(WecomCustomerContact::getStatus, STATUS_DELETED)
+                            .set(WecomCustomerContact::getUpdatedAt, now));
+                    log.info("wecom group send not friend, contact marked deleted org={} staff={} external={}",
+                            task.getOrgId(), task.getSenderUserId(), externalId);
+                }
+                // 补发欢迎语任务：把发送结果回写到客户欢迎语状态
+                if (task.getTitle() != null && task.getTitle().startsWith(WELCOME_TASK_PREFIX)
+                        && notBlank(task.getSenderUserId())) {
+                    String welcomeStatus = "SENT".equals(sendStatus) ? "SUCCESS"
+                            : ("FAILED".equals(sendStatus) ? "FAILED" : "PENDING");
+                    String welcomeError = "SUCCESS".equals(welcomeStatus) ? ""
+                            : ("FAILED".equals(welcomeStatus) ? failReason
+                            : "待执行员工在企业微信客户端「群发助手」确认发送");
+                    if (welcomeError.length() > 300) {
+                        welcomeError = welcomeError.substring(0, 300);
+                    }
+                    contactMapper.update(null, new LambdaUpdateWrapper<WecomCustomerContact>()
+                            .eq(WecomCustomerContact::getOrgId, task.getOrgId())
+                            .eq(WecomCustomerContact::getStaffUserId, task.getSenderUserId())
+                            .eq(WecomCustomerContact::getExternalUserId, externalId)
+                            .set(WecomCustomerContact::getWelcomeStatus, welcomeStatus)
+                            .set(WecomCustomerContact::getWelcomeError, welcomeError)
+                            .set(WecomCustomerContact::getWelcomeAt, now)
+                            .set(WecomCustomerContact::getUpdatedAt, now));
+                }
             }
             cursor = data.path("next_cursor").asText("");
             if (!notBlank(cursor)) {
@@ -1782,19 +2288,22 @@ public class WecomCustomerService {
             throw e;
         } catch (Exception e) {
             log.warn("wecom customer api request failed api={} error={}", apiPathOf(url), e.getMessage());
-            throw new BizException(502, "企业微信客户联系接口请求失败：" + e.getMessage());
+            throw new BizException(502, "企业微信客户联系接口请求失败，请稍后重试");
         }
     }
 
+    /**
+     * 企微错误码统一转成可读中文：不拼接原始 errmsg / hint / 服务器 IP，原始内容只写服务端日志
+     */
     private String customerError(int errcode, String errmsg) {
-        String suffix = errmsg == null || errmsg.isBlank() ? "" : "（" + errcode + "：" + errmsg + "）";
         return switch (errcode) {
-            case 48001 -> "应用未授权「客户联系」接口权限，请在企微后台「客户与上下游 → 客户联系 → 可调用接口的应用」中配置本应用" + suffix;
-            case 48002 -> "当前应用无权限调用「客户联系」接口（48002），请检查可调用应用与成员使用范围" + suffix;
-            case 60011 -> "无权限访问该成员或客户（60011），请确认员工在企业微信客户联系使用范围内" + suffix;
-            case 84061 -> "企业未开通客户联系能力或客户联系 Secret 不正确（84061）" + suffix;
-            case 301002 -> "客户联系 Secret 无效（301002）" + suffix;
-            default -> "企业微信客户联系接口错误" + suffix;
+            case 48001 -> "应用未授权「客户联系」接口权限（48001），请在企微后台「客户与上下游 → 客户联系 → 可调用接口的应用」中配置本应用";
+            case 48002 -> "当前应用无权限调用「客户联系」接口（48002），请检查可调用应用与成员使用范围";
+            case 60011 -> "无权限访问该成员或客户（60011），请确认员工在企业微信客户联系使用范围内";
+            case 60111 -> "员工未加入企业微信客户联系使用范围，或成员账号与企业微信不一致（60111）：请在企业微信管理后台「客户与上下游 → 客户联系 → 使用范围」中添加该成员并核对成员账号";
+            case 84061 -> "企业未开通客户联系能力或客户联系 Secret 不正确（84061）";
+            case 301002 -> "客户联系 Secret 无效（301002）";
+            default -> "企业微信客户联系接口错误（错误码 " + errcode + "），请稍后重试或联系管理员";
         };
     }
 

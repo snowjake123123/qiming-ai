@@ -497,6 +497,59 @@ public class AiService {
         return result;
     }
 
+    // ---------------- 沉睡客户主动触达文案 ----------------
+
+    /**
+     * 按客户分层与主要顾虑生成企微 / 短信触达文案；失败时用内置模板兜底，不阻断活动创建
+     */
+    public Map<String, Object> outreachContent(String tier, String concerns, String channel, String facts) {
+        String level = safe(tier, "C");
+        String concern = concerns == null || concerns.isBlank() ? "无明确顾虑" : concerns;
+        boolean sms = "SMS".equalsIgnoreCase(channel);
+        String channelName = sms ? "短信" : "企业微信";
+        String fallback = outreachFallback(level, concern, sms);
+        String system = "你是教育培训机构的资深课程顾问，为沉睡客户写一条主动触达文案。要求："
+                + "1. 按客户分层（A 高意向 / B 中意向 / C 低意向）和主要顾虑写针对性内容；"
+                + "2. 不复述负面词，不承诺提分、包过或保证效果，不编造优惠、名额与价格；"
+                + "3. 渠道为" + channelName + "，"
+                + (sms ? "60-90 字，只输出正文，不要标题、引号、链接。" : "80-150 字，口语化，只输出正文，不要标题、引号、链接。");
+        String prompt = "客户分层：" + level + "；主要顾虑：" + concern + "；补充信息：" + safe(facts, "无");
+        AiGateway.AiText text = gateway.chat("outreach_content", system, prompt, fallback);
+        String content = text.content() == null ? "" : text.content().trim().replaceAll("\\s+", " ");
+        content = content.replaceAll("^[\"“”'']+|[\"“”'']+$", "");
+        int limit = sms ? 140 : 400;
+        if (content.length() > limit) {
+            content = content.substring(0, limit);
+        }
+        if (content.isBlank()) {
+            content = fallback;
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("content", content);
+        result.put("source", text.source());
+        return result;
+    }
+
+    private String outreachFallback(String tier, String concerns, boolean sms) {
+        String concern = concerns == null ? "" : concerns;
+        String body;
+        if (concern.contains("价格贵")) {
+            body = "理解您对费用的考虑，建议先给孩子安排一次学习测评或试听，看到真实课堂反馈后再决定是否报名，不急着做决定。";
+        } else if (concern.contains("师资担心")) {
+            body = "很理解您对老师授课的在意，可以先安排一节试听，让孩子直接感受老师的上课方式和课堂互动，再判断是否合适。";
+        } else if (concern.contains("时间不合适")) {
+            body = "理解您最近时间安排比较紧，我们周中晚上和周末都有班次，也可以先了解课程安排，再挑一个适合孩子的时间。";
+        } else if (concern.contains("效果不确定")) {
+            body = "很理解您对学习效果的关注，可以先给孩子做一次学习测评，我们按孩子目前的情况给出一份学习建议，不急着报名。";
+        } else if ("A".equalsIgnoreCase(tier)) {
+            body = "之前跟您聊过孩子的学习规划，最近我们按孩子情况整理了合适的班型和试听安排，想问问您这周是否方便再详细了解一下？";
+        } else {
+            body = "之前了解过孩子的情况，最近整理了适合孩子的课程资料和试听安排，想问问您是否方便抽空了解一下？";
+        }
+        String cta = sms ? "回复1帮您预留名额或点链接留言。" : "您可以点下方链接留下方便联系的时间，或直接回复我。";
+        return body + cta;
+    }
+
     // ---------------- 家长回复 ----------------
     public Map<String, Object> parentReply(Long studentId, String parentText, String scene) {
         Student student = requireStudent(studentId);

@@ -86,6 +86,7 @@ public class CreditService {
             new RuleDef("renewal_plan", "续费方案", 4, "生成续费沟通方案"),
             new RuleDef("parent_profile", "家长画像", 4, "根据跟进记录生成家长六维画像与推课建议"),
             new RuleDef("marketing_script", "营销文案", 3, "生成口播脚本与营销内容"),
+            new RuleDef("outreach_content", "主动触达文案", 1, "按客户分层与顾虑生成企微/短信触达文案"),
             // 高消耗功能：按秒 / 按分钟计费，默认按岗位授权而非全角色开放
             new RuleDef("clone_video", "克隆人视频·口型同步", 100,
                     "OmniHuman 口型同步按成片秒数计费，默认 100 积分/秒（成本参考 1 元/秒）；默认仅校长、招生顾问与平台管理员可用",

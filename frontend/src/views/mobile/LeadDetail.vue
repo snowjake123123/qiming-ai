@@ -58,10 +58,19 @@
           <span>来源 / 标签</span>
           <b>{{ sourceName(lead.source) }} · {{ tags.length ? tags.join('、') : '未打标签' }}</b>
         </div>
+        <div v-if="lead.phoneHistory && lead.phoneHistory.length" class="small muted" style="margin-top: 6px; line-height: 1.7">
+          历史号码：
+          <template v-for="(h, idx) in lead.phoneHistory" :key="idx">
+            <a :href="'tel:' + h.phone" class="mono" style="color: var(--pine); text-decoration: underline">{{ h.phone }}</a>
+            <span>（{{ h.changedAt || '时间未知' }} 更换为 {{ h.newPhone || '—' }}）</span>
+            <span v-if="idx < lead.phoneHistory.length - 1">、</span>
+          </template>
+        </div>
         <div class="contact-actions">
           <button class="btn btn-sm tap-btn" :disabled="!lead.phone" @click="copyPhone">复制电话</button>
           <a v-if="lead.phone" :href="'tel:' + lead.phone" class="btn btn-pine btn-sm tap-btn"><Icon name="phone" :size="14" /> 拨号</a>
           <button v-else class="btn btn-sm tap-btn" disabled>无电话，无法拨号</button>
+          <button class="btn btn-sm tap-btn" @click="openEditInfo">编辑资料</button>
         </div>
       </div>
 
@@ -428,6 +437,45 @@
       </div>
     </Teleport>
 
+    <!-- 编辑线索基本资料 -->
+    <Teleport to="body">
+      <div v-if="editInfoOpen" class="sheet-mask" @click.self="editInfoOpen = false">
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="detail-edit-title">
+          <div class="sheet-grip"></div>
+          <div class="row">
+            <b id="detail-edit-title" style="font-size: 16px">编辑线索资料</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ghost" aria-label="关闭编辑资料" @click="editInfoOpen = false"><Icon name="close" :size="15" /></button>
+          </div>
+          <div class="field" style="margin-top: 10px">
+            <label>孩子姓名<span class="req-mark" aria-hidden="true">*</span></label>
+            <input v-model="editInfoForm.childName" class="input" :class="{ 'input-error': editInfoErrors.childName }"
+                   maxlength="32" placeholder="如果果" @input="editInfoErrors.childName = ''" />
+            <div v-if="editInfoErrors.childName" class="field-error" role="alert">{{ editInfoErrors.childName }}</div>
+          </div>
+          <div class="field" style="margin-top: 10px">
+            <label>家长称呼</label>
+            <input v-model="editInfoForm.parentName" class="input" maxlength="32" placeholder="如果果妈妈" />
+          </div>
+          <div class="field" style="margin-top: 10px">
+            <label>手机号</label>
+            <input v-model="editInfoForm.phone" class="input" :class="{ 'input-error': editInfoErrors.phone }"
+                   maxlength="11" inputmode="numeric" placeholder="11 位手机号，可留空" @input="editInfoErrors.phone = ''" />
+            <div v-if="editInfoErrors.phone" class="field-error" role="alert">{{ editInfoErrors.phone }}</div>
+            <div class="small muted">同一机构内不能与其他线索手机号重复。</div>
+          </div>
+          <div class="field" style="margin-top: 10px">
+            <label>备注</label>
+            <textarea v-model="editInfoForm.remark" class="textarea" rows="2" placeholder="跟进备注、报名意向等"></textarea>
+          </div>
+          <div v-if="lead.studentId" class="small muted" style="margin-top: 8px">该线索已转学员，这里的修改只更新线索资料，不会改动学员档案。</div>
+          <button class="btn btn-primary btn-block" style="margin-top: 12px" :disabled="editInfoSaving" @click="saveEditInfo">
+            {{ editInfoSaving ? '保存中…' : '保存资料' }}
+          </button>
+        </div>
+      </div>
+    </Teleport>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -485,6 +533,12 @@ const convertForm = reactive({ totalLessons: 12, amount: 0, paid: 0, payMethod: 
 const profileOpen = ref(false)
 const profileSaving = ref(false)
 const profileForm = reactive({ age: '', grade: '', course: '', location: '', tags: '' })
+
+// 编辑线索基本资料
+const editInfoOpen = ref(false)
+const editInfoSaving = ref(false)
+const editInfoForm = reactive({ childName: '', parentName: '', phone: '', remark: '' })
+const editInfoErrors = reactive({ childName: '', phone: '' })
 
 // AI 家长画像
 const aiProfile = ref(null)
@@ -930,6 +984,38 @@ const saveProfile = async () => {
   }
 }
 
+const openEditInfo = () => {
+  Object.assign(editInfoForm, {
+    childName: lead.value.childName || '',
+    parentName: lead.value.parentName || '',
+    phone: lead.value.phone || '',
+    remark: lead.value.remark || ''
+  })
+  Object.assign(editInfoErrors, { childName: '', phone: '' })
+  editInfoOpen.value = true
+}
+
+const saveEditInfo = async () => {
+  if (editInfoSaving.value) return
+  const childName = editInfoForm.childName.trim()
+  const parentName = editInfoForm.parentName.trim()
+  const phone = editInfoForm.phone.trim()
+  editInfoErrors.childName = childName ? '' : '请填写孩子姓名'
+  editInfoErrors.phone = phone && !/^1\d{10}$/.test(phone) ? '请输入 1 开头的 11 位手机号' : ''
+  if (editInfoErrors.childName || editInfoErrors.phone) return
+  editInfoSaving.value = true
+  try {
+    await api.updateLead(lead.value.id, { childName, parentName, phone, remark: editInfoForm.remark })
+    editInfoOpen.value = false
+    notify('线索资料已更新')
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    editInfoSaving.value = false
+  }
+}
+
 const sourceName = (s) => ({ DOUYIN: '抖音', WECHAT: '微信', REFERRAL: '转介绍', WALKIN: '到店', MEITUAN: '美团' }[s] || s || '未填写')
 const stageName = (s) => ({ NEW: '新线索', CONTACTED: '已联系', BOOKED: '已约试听', ARRIVED: '已到店', TRIAL: '试听', SIGNED: '已报名', LOST: '流失' }[s] || s)
 const stageClass = (s) => ({ SIGNED: 'tag-jade', NEW: 'tag-cinnabar', LOST: 'tag-plain' }[s] || 'tag-amber')
@@ -950,7 +1036,8 @@ const onKeydown = (e) => {
   if (trialOpen.value) { trialOpen.value = false; return }
   if (convertOpen.value) { convertOpen.value = false; return }
   if (releaseOpen.value) { releaseOpen.value = false; return }
-  if (profileOpen.value) profileOpen.value = false
+  if (profileOpen.value) { profileOpen.value = false; return }
+  if (editInfoOpen.value) editInfoOpen.value = false
 }
 
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
@@ -992,7 +1079,10 @@ watch(() => route.params.id, async (id, old) => {
 .kv-line .phone { margin-left: 6px; }
 /* 联系卡操作行：复制 / 拨号命中区不低于 44×44 */
 .contact-actions { display: flex; gap: 8px; margin-top: 8px; }
-.contact-actions .btn { flex: 1; }
+.contact-actions .btn { flex: 1; min-width: 0; padding: 0 8px; }
+.req-mark { color: var(--cinnabar); margin-left: 3px; }
+.input-error { border-color: var(--cinnabar); }
+.field-error { margin-top: 4px; color: var(--cinnabar); font-size: 12px; }
 .tap-btn { min-height: 44px; min-width: 44px; }
 .profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .profile-grid > div { display: flex; flex-direction: column; gap: 1px; }

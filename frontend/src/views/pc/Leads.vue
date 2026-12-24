@@ -7,6 +7,7 @@
       </div>
       <div class="page-actions">
         <input v-model="keyword" class="input lead-search" placeholder="搜索孩子 / 家长 / 手机号" @keyup.enter="search" />
+        <button class="btn btn-sm" @click="customerOpen = true"><Icon name="work" :size="14" /> 客户联系</button>
         <button class="btn btn-sm" :disabled="loading || refreshing" :aria-busy="loading || refreshing" @click="refresh">
           <span v-if="loading || refreshing" class="spin" aria-hidden="true"></span>
           <Icon name="refresh" :size="14" /> {{ loading || refreshing ? '刷新中…' : '刷新' }}
@@ -156,15 +157,24 @@
       <div v-if="current" class="stack lead-detail">
         <span ref="detailTop" class="lead-detail-anchor"></span>
         <div class="lead-sticky">
-          <div class="row lead-summary-main">
-            <div class="avatar lg" :style="{ background: 'var(--pine)' }">{{ current.childName?.slice(0, 1) }}</div>
+          <div class="lead-summary-main">
+            <div class="avatar lg lead-avatar" :style="{ background: 'var(--pine)' }">{{ current.childName?.slice(0, 1) }}</div>
             <div class="lead-identity">
-              <div class="row lead-name-row">
+              <div class="lead-name-row">
                 <b class="lead-name">{{ current.childName }}</b>
-                <span class="tag" :class="stageClass(current.stage)">{{ stageName(current.stage) }}</span>
-                <span class="tag" :class="current.intentLevel === 'A' ? 'tag-cinnabar' : 'tag-plain'">
-                  {{ current.intentLevel }} 级 · {{ current.intentScore || 0 }} 分
-                </span>
+                <div class="status-pill" :class="stageTone(current.stage)" title="点击修改阶段">
+                  <select v-model="editStage" aria-label="阶段" @change="saveStage">
+                    <option v-for="s in stages.filter(x => x.value !== 'ALL')" :key="s.value" :value="s.value">{{ s.label }}</option>
+                  </select>
+                </div>
+                <div class="status-pill intent-pill" :class="intentTone(current.intentLevel)" title="点击修改意向等级">
+                  <span class="pill-caption">意向</span>
+                  <select v-model="editIntent" aria-label="意向等级" @change="saveStage">
+                    <option value="A">A · 高</option><option value="B">B · 中</option>
+                    <option value="C">C · 低</option><option value="D">D · 观望</option>
+                  </select>
+                </div>
+                <span class="score-chip" :class="scoreClass(current.intentScore)">{{ current.intentScore || 0 }} 分</span>
                 <span class="tag" :class="current.inPool ? 'tag-amber' : 'tag-jade'">
                   {{ current.inPool ? '公海 · 待认领' : '私海 · ' + (current.ownerName || '我') }}
                 </span>
@@ -172,19 +182,41 @@
                   沉睡中 · {{ current.dormantType === 'TRIAL' ? '试听未转化' : '长期未跟进' }}
                 </span>
                 <span v-else-if="current.wakeCount" class="tag tag-amber">已唤醒 {{ current.wakeCount }} 次</span>
+                <span v-if="current.studentId" class="tag tag-jade">已转学员 #{{ current.studentId }}</span>
               </div>
-              <div class="small muted lead-contact">
-                {{ current.parentName || '未填家长' }} · <span class="mono">{{ current.phone || '未填电话' }}</span>
+              <div class="lead-meta-line">
+                <span class="lead-parent">{{ current.parentName || '未填家长' }}</span>
+                <span class="meta-sep">·</span>
+                <a v-if="current.phone" :href="'tel:' + current.phone" class="lead-phone-link mono" title="点击拨号">
+                  <Icon name="phone" :size="12" /> {{ current.phone }}
+                </a>
+                <span v-else class="muted">未填电话</span>
                 <template v-if="!current.inPool && current.claimedAt">
-                  · 认领于 {{ (current.claimedAt || '').slice(0, 10) }}
+                  <span class="meta-sep">·</span>
+                  <span class="muted">认领于 {{ (current.claimedAt || '').slice(0, 10) }}</span>
                 </template>
               </div>
-              <div v-if="current.remark" class="small muted lead-remark">备注：{{ current.remark }}</div>
+            </div>
+          </div>
+          <div class="lead-toolbar">
+            <div class="lead-toolbar-history">
+              <div v-if="current.phoneHistory && current.phoneHistory.length" class="phone-history">
+                <span class="phone-history-title">历史号码</span>
+                <div class="phone-history-list">
+                  <a v-for="(h, idx) in current.phoneHistory" :key="idx" class="phone-history-chip"
+                     :href="'tel:' + h.phone" :title="'拨打历史号码 ' + h.phone">
+                    <Icon name="phone" :size="11" />
+                    <span class="phone-history-number mono">{{ h.phone }}</span>
+                    <span class="phone-history-time">{{ h.changedAt || '时间未知' }} 停用</span>
+                  </a>
+                </div>
+              </div>
             </div>
             <div class="lead-quick-actions">
               <a v-if="current.phone" :href="'tel:' + current.phone" class="btn btn-sm btn-pine">
                 <Icon name="phone" :size="14" /> 拨号
               </a>
+              <button type="button" class="btn btn-sm" @click="openEditInfo">编辑资料</button>
               <button type="button" class="btn btn-sm" @click="commOpen = true">沟通记录</button>
               <details class="lead-more">
                 <summary class="btn btn-sm">更多</summary>
@@ -197,23 +229,7 @@
               </details>
             </div>
           </div>
-          <div class="row lead-edit-row">
-            <div class="lead-inline-field">
-              <label>阶段</label>
-              <select v-model="editStage" class="select" @change="saveStage">
-                <option v-for="s in stages.filter(x => x.value !== 'ALL')" :key="s.value" :value="s.value">{{ s.label }}</option>
-              </select>
-            </div>
-            <div class="lead-inline-field">
-              <label>意向等级</label>
-              <select v-model="editIntent" class="select" @change="saveStage">
-                <option value="A">A · 高</option><option value="B">B · 中</option>
-                <option value="C">C · 低</option><option value="D">D · 观望</option>
-              </select>
-            </div>
-            <span class="spacer"></span>
-            <span v-if="current.studentId" class="tag tag-jade">已转学员 #{{ current.studentId }}</span>
-          </div>
+          <div v-if="current.remark" class="lead-remark" :title="current.remark">备注：{{ current.remark }}</div>
         </div>
 
         <div class="lead-focus">
@@ -556,6 +572,51 @@
       </div>
     </Drawer>
 
+    <!-- 编辑线索基本资料：孩子姓名、家长称呼、手机号与备注 -->
+    <Drawer :open="editInfoOpen" title="编辑线索资料" width="460px" @close="editInfoOpen = false">
+      <div class="stack">
+        <div class="info-line">
+          可修改孩子姓名、家长称呼、手机号和备注；阶段与意向等级在详情页顶部直接调整。手机号会同步到关联的企微客户关系。
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="edit-lead-child">孩子姓名<span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="edit-lead-child" v-model="editInfoForm.childName" class="input"
+                   :class="{ 'input-error': editInfoErrors.childName }" maxlength="32" placeholder="如果果"
+                   @input="editInfoErrors.childName = ''" />
+            <div v-if="editInfoErrors.childName" class="field-error" role="alert">{{ editInfoErrors.childName }}</div>
+          </div>
+          <div class="field">
+            <label for="edit-lead-parent">家长称呼</label>
+            <input id="edit-lead-parent" v-model="editInfoForm.parentName" class="input" maxlength="32" placeholder="如果果妈妈" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="edit-lead-phone">手机号</label>
+          <input id="edit-lead-phone" v-model="editInfoForm.phone" class="input"
+                 :class="{ 'input-error': editInfoErrors.phone }" maxlength="11" inputmode="numeric"
+                 placeholder="11 位手机号，可留空" @input="editInfoErrors.phone = ''" />
+          <div v-if="editInfoErrors.phone" class="field-error" role="alert">{{ editInfoErrors.phone }}</div>
+          <div class="small muted">同一机构内不能与其他线索手机号重复；留空表示暂未留电话。</div>
+        </div>
+        <div class="field">
+          <label for="edit-lead-remark">备注</label>
+          <textarea id="edit-lead-remark" v-model="editInfoForm.remark" class="textarea" rows="3"
+                    placeholder="跟进备注、报名意向等"></textarea>
+        </div>
+        <div v-if="current?.studentId" class="small muted">
+          该线索已转学员，这里的修改只更新线索资料，不会改动学员档案。
+        </div>
+        <div class="row">
+          <button class="btn" :disabled="editInfoSaving" @click="editInfoOpen = false">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" :disabled="editInfoSaving" @click="saveEditInfo">
+            {{ editInfoSaving ? '保存中…' : '保存资料' }}
+          </button>
+        </div>
+      </div>
+    </Drawer>
+
     <!-- 线索转学员：独立子弹窗，避免把长表单塞进详情抽屉 -->
     <Drawer :open="convertOpen && !!current && !current.studentId" title="转为学员" width="480px" @close="convertOpen = false">
       <div v-if="current" class="stack">
@@ -705,6 +766,8 @@
       </div>
     </Teleport>
 
+    <WecomCustomerDrawer :open="customerOpen" @close="customerOpen = false" @open-lead="openCustomerLead" />
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -716,6 +779,7 @@ import { api, downloadCsv } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
+import WecomCustomerDrawer from '../../components/WecomCustomerDrawer.vue'
 import LeadCommunication from '../../components/LeadCommunication.vue'
 import AiBlock from '../../components/AiBlock.vue'
 import Toast from '../../components/Toast.vue'
@@ -795,6 +859,7 @@ const loading = ref(false)
 const refreshing = ref(false)
 const toast = ref('')
 const detailOpen = ref(false)
+const customerOpen = ref(false)
 const commOpen = ref(false)
 const releaseOpen = ref(false)
 const releaseTarget = ref(null)
@@ -805,6 +870,10 @@ const releaseReasons = ['跟进不动', '家长暂无意向', '时间冲突', '�
 const current = ref(null)
 const editStage = ref('')
 const editIntent = ref('')
+const editInfoOpen = ref(false)
+const editInfoSaving = ref(false)
+const editInfoForm = reactive({ childName: '', parentName: '', phone: '', remark: '' })
+const editInfoErrors = reactive({ childName: '', phone: '' })
 
 // 详情抽屉：最近一次通话、下一步重点、画像补充摘要与分页展示
 const lastCall = computed(() => {
@@ -1203,9 +1272,15 @@ const radarLabels = computed(() => radarDims.value.map((dim, index) => {
 
 const scoreClass = (score) => (score >= 80 ? 'score-a' : score >= 65 ? 'score-b' : 'score-c')
 
+const openCustomerLead = (leadId) => {
+  customerOpen.value = false
+  if (leadId) openLead({ id: leadId })
+}
+
 const openLead = async (lead) => {
   detailOpen.value = true
   commOpen.value = false
+  editInfoOpen.value = false
   current.value = lead
   convertOpen.value = false
   activeLeadTab.value = 'follow'
@@ -1256,6 +1331,40 @@ const saveStage = async () => {
     load()
   } catch (e) {
     notify(e.message)
+  }
+}
+
+const openEditInfo = () => {
+  if (!current.value) return
+  Object.assign(editInfoForm, {
+    childName: current.value.childName || '',
+    parentName: current.value.parentName || '',
+    phone: current.value.phone || '',
+    remark: current.value.remark || ''
+  })
+  Object.assign(editInfoErrors, { childName: '', phone: '' })
+  editInfoOpen.value = true
+}
+
+const saveEditInfo = async () => {
+  if (!current.value || editInfoSaving.value) return
+  const childName = editInfoForm.childName.trim()
+  const parentName = editInfoForm.parentName.trim()
+  const phone = editInfoForm.phone.trim()
+  editInfoErrors.childName = childName ? '' : '请填写孩子姓名'
+  editInfoErrors.phone = phone && !PHONE_PATTERN.test(phone) ? '请输入 1 开头的 11 位手机号' : ''
+  if (editInfoErrors.childName || editInfoErrors.phone) return
+  editInfoSaving.value = true
+  try {
+    await api.updateLead(current.value.id, { childName, parentName, phone, remark: editInfoForm.remark })
+    current.value = await api.lead(current.value.id)
+    editInfoOpen.value = false
+    notify('线索资料已更新')
+    await load()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    editInfoSaving.value = false
   }
 }
 
@@ -1439,6 +1548,8 @@ const createLead = async () => {
 const sourceName = (s) => ({ DOUYIN: '抖音', WECHAT: '微信', REFERRAL: '转介绍', WALKIN: '到店', MEITUAN: '美团' }[s] || s || '—')
 const stageName = (s) => stages.find((x) => x.value === s)?.label || s
 const stageClass = (s) => ({ SIGNED: 'tag-jade', LOST: 'tag-plain', NEW: 'tag-cinnabar' }[s] || 'tag-amber')
+const stageTone = (s) => ({ SIGNED: 'stage-won', LOST: 'stage-lost', NEW: 'stage-new' }[s] || 'stage-following')
+const intentTone = (level) => ({ A: 'intent-a', B: 'intent-b', C: 'intent-c', D: 'intent-d' }[level] || 'intent-c')
 const resultName = (r) => callResults.find((x) => x.value === r)?.label || r
 
 const convertLead = async () => {
@@ -1505,12 +1616,45 @@ onMounted(async () => {
   display: flex; flex-direction: column; gap: 9px;
 }
 .lead-summary-main { align-items: flex-start; gap: 11px; flex-wrap: nowrap; }
-.lead-identity { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.lead-name-row { gap: 5px; row-gap: 4px; }
-.lead-name { font-size: 17px; color: var(--pine-deep); line-height: 1.3; }
-.lead-contact { line-height: 1.5; }
-.lead-remark { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lead-quick-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.lead-avatar { flex: none; }
+.lead-identity { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.lead-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lead-name { font-size: 18px; color: var(--pine-deep); line-height: 1.25; margin-right: 2px; }
+.status-pill { position: relative; display: inline-flex; align-items: center; height: 25px; padding: 0 21px 0 10px; border-radius: 999px; border: 1px solid transparent; background: var(--pine-soft); color: var(--pine); font-size: 11.5px; font-weight: 600; line-height: 1; }
+.status-pill::after { content: ''; position: absolute; right: 8px; top: 50%; width: 0; height: 0; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 4px solid currentColor; transform: translateY(-40%); opacity: .65; pointer-events: none; }
+.status-pill select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; padding: 0; height: 23px; cursor: pointer; outline: none; max-width: 120px; }
+.status-pill select:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; border-radius: 999px; }
+.status-pill.stage-new { background: var(--c-danger-soft); color: var(--c-danger); }
+.status-pill.stage-following { background: var(--amber-soft); color: var(--amber); }
+.status-pill.stage-won { background: var(--jade-soft); color: var(--c-success); }
+.status-pill.stage-lost { background: var(--c-surface-2); color: var(--ink-2); }
+.intent-pill { background: #fff; border-color: var(--line-2); color: var(--ink-2); font-weight: 500; }
+.intent-pill .pill-caption { font-size: 10.5px; color: var(--ink-3); margin-right: 2px; white-space: nowrap; }
+.intent-pill select { color: var(--ink); font-weight: 600; max-width: 78px; }
+.intent-pill.intent-a { border-color: #E7C9BF; background: var(--cinnabar-soft); }
+.intent-pill.intent-a select, .intent-pill.intent-a .pill-caption { color: var(--cinnabar); }
+.intent-pill.intent-b { border-color: #EADFC4; background: var(--amber-soft); }
+.intent-pill.intent-b select, .intent-pill.intent-b .pill-caption { color: var(--amber); }
+.intent-pill.intent-c, .intent-pill.intent-d { background: #F7F8F6; }
+.score-chip { display: inline-flex; align-items: center; height: 25px; padding: 0 8px; border-radius: 999px; background: #F1F4F0; color: var(--ink-2); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.score-chip.score-a { background: var(--cinnabar-soft); color: var(--cinnabar); }
+.score-chip.score-b { background: var(--amber-soft); color: var(--amber); }
+.lead-meta-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); line-height: 1.5; }
+.meta-sep { color: var(--line-2); }
+.lead-phone-link { display: inline-flex; align-items: center; gap: 3px; color: var(--pine); text-decoration: none; font-size: 12px; }
+.lead-phone-link:hover { text-decoration: underline; }
+.lead-toolbar { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.lead-toolbar-history { flex: 1; min-width: 0; }
+.lead-toolbar-history .phone-history { margin-top: 0; }
+.phone-history { display: flex; align-items: flex-start; gap: 8px; }
+.phone-history-title { flex: none; font-size: 11px; color: var(--ink-3); padding-top: 4px; }
+.phone-history-list { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.phone-history-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid #D8E2D8; border-radius: 999px; background: #F7FAF7; color: var(--pine); text-decoration: none; line-height: 1.4; transition: border-color .15s, background .15s; }
+.phone-history-chip:hover { border-color: var(--pine); background: var(--jade-soft); }
+.phone-history-number { font-size: 11.5px; color: var(--pine-deep); }
+.phone-history-time { font-size: 10.5px; color: var(--ink-3); }
+.lead-remark { font-size: 12px; line-height: 1.65; color: var(--ink-3); background: #FAF8F2; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.lead-quick-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .lead-more { position: relative; }
 .lead-more summary { list-style: none; cursor: pointer; }
 .lead-more summary::-webkit-details-marker { display: none; }
@@ -1527,10 +1671,6 @@ onMounted(async () => {
   border-radius: 6px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; white-space: nowrap;
 }
 .lead-more-pop button:hover { background: var(--table-hover); color: var(--pine); }
-.lead-edit-row { gap: 12px; }
-.lead-inline-field { display: flex; align-items: center; gap: 6px; }
-.lead-inline-field label { margin: 0; white-space: nowrap; font-size: 11.5px; color: var(--ink-3); }
-.lead-inline-field .select { height: 32px; min-width: 112px; font-size: 12.5px; }
 .lead-focus {
   display: flex; align-items: center; gap: 12px; padding: 10px 12px;
   border: 1px solid #DCEAE2; border-left: 3px solid var(--pine); border-radius: 10px;
@@ -1624,8 +1764,9 @@ onMounted(async () => {
 
 @media (max-width: 860px) {
   .lead-sticky { position: static; margin: 0; padding: 0; border-bottom: 0; background: transparent; }
-  .lead-summary-main { flex-wrap: wrap; }
-  .lead-quick-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  .lead-summary-main { flex-wrap: nowrap; }
+  .lead-toolbar { flex-direction: column; align-items: stretch; }
+  .lead-quick-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; margin-left: 0; }
   .lead-focus { flex-direction: column; align-items: stretch; }
   .lead-focus-grid { grid-template-columns: 1fr 1fr; }
   .lead-focus-ai { grid-column: 1 / -1; }

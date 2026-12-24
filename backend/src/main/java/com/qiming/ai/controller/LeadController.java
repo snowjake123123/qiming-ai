@@ -20,6 +20,7 @@ import com.qiming.ai.entity.LeadClaimLog;
 import com.qiming.ai.entity.LeadIntentLog;
 import com.qiming.ai.entity.Student;
 import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.entity.WecomCustomerContact;
 import com.qiming.ai.mapper.CallLogMapper;
 import com.qiming.ai.mapper.EduClassMapper;
 import com.qiming.ai.mapper.LeadClaimLogMapper;
@@ -27,10 +28,12 @@ import com.qiming.ai.mapper.LeadIntentLogMapper;
 import com.qiming.ai.mapper.LeadMapper;
 import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.mapper.WecomCustomerContactMapper;
 import com.qiming.ai.service.CampusService;
 import com.qiming.ai.service.DormantLeadService;
 import com.qiming.ai.service.EnrollmentService;
 import com.qiming.ai.service.LeadFollowupService;
+import com.qiming.ai.service.LeadPhoneHistoryService;
 import com.qiming.ai.service.LeadTestDataFilter;
 import com.qiming.ai.service.ParentAccountService;
 import com.qiming.ai.service.ReferralService;
@@ -74,8 +77,10 @@ public class LeadController {
     private final ReferralService referralService;
     private final DormantLeadService dormantLeadService;
     private final LeadFollowupService followupService;
+    private final LeadPhoneHistoryService phoneHistoryService;
     private final LeadTestDataFilter leadTestDataFilter;
     private final WecomReadService readService;
+    private final WecomCustomerContactMapper wecomCustomerContactMapper;
     private final ObjectMapper objectMapper;
 
     private static final Pattern PHONE_PATTERN = Pattern.compile("^1\\d{10}$");
@@ -162,7 +167,8 @@ public class LeadController {
         if (keyword != null && !keyword.isBlank()) {
             query.and(w -> w.like(Lead::getChildName, keyword)
                     .or().like(Lead::getParentName, keyword)
-                    .or().like(Lead::getPhone, keyword));
+                    .or().like(Lead::getPhone, keyword)
+                    .or().like(Lead::getPhoneHistory, keyword));
         }
         // 着急（逾期/今日回访）置顶，其次新线索，再按意向分与回访日期
         query.last("ORDER BY CASE WHEN next_follow_date IS NOT NULL AND next_follow_date <= CURRENT_DATE "
@@ -183,6 +189,7 @@ public class LeadController {
             view.put("childName", lead.getChildName());
             view.put("parentName", lead.getParentName());
             view.put("phone", lead.getPhone());
+            view.put("phoneHistory", phoneHistoryService.parse(lead.getPhoneHistory()));
             view.put("source", lead.getSource());
             view.put("stage", lead.getStage());
             view.put("intentLevel", lead.getIntentLevel());
@@ -263,7 +270,8 @@ public class LeadController {
         if (keyword != null && !keyword.isBlank()) {
             query.and(w -> w.like(Lead::getChildName, keyword)
                     .or().like(Lead::getParentName, keyword)
-                    .or().like(Lead::getPhone, keyword));
+                    .or().like(Lead::getPhone, keyword)
+                    .or().like(Lead::getPhoneHistory, keyword));
         }
         List<Lead> leads = leadMapper.selectList(query
                 .orderByDesc(Lead::getCreatedAt).orderByDesc(Lead::getId).last("limit 5000"));
@@ -327,12 +335,14 @@ public class LeadController {
         view.put("childName", lead.getChildName());
         view.put("parentName", lead.getParentName());
         view.put("phone", lead.getPhone());
+        view.put("phoneHistory", phoneHistoryService.parse(lead.getPhoneHistory()));
         view.put("source", lead.getSource());
         view.put("stage", lead.getStage());
         view.put("intentLevel", lead.getIntentLevel());
         view.put("nextFollowDate", lead.getNextFollowDate());
         view.put("remark", lead.getRemark());
         view.put("createdAt", lead.getCreatedAt());
+        view.put("lastFollowAt", lead.getLastFollowAt());
         view.put("studentId", lead.getStudentId());
         view.put("intentScore", lead.getIntentScore() == null ? 0 : lead.getIntentScore());
         view.put("profile", readProfile(lead.getProfileJson()));
@@ -413,6 +423,23 @@ public class LeadController {
     public Result<Lead> update(@PathVariable Long id, @RequestBody Lead payload) {
         Lead lead = requireLead(id);
         boolean intentChanged = false;
+        if (payload.getChildName() != null) {
+            String childName = payload.getChildName().trim();
+            if (childName.isEmpty()) {
+                throw new BizException("请填写孩子姓名");
+            }
+            if (childName.length() > 32) {
+                throw new BizException("孩子姓名最多 32 个字，请精简后再保存");
+            }
+            lead.setChildName(childName);
+        }
+        if (payload.getParentName() != null) {
+            String parentName = payload.getParentName().trim();
+            if (parentName.length() > 32) {
+                throw new BizException("家长称呼最多 32 个字，请精简后再保存");
+            }
+            lead.setParentName(parentName);
+        }
         if (payload.getStage() != null && !payload.getStage().equals(lead.getStage())) {
             // 阶段变化时由状态机接管跟进任务：终态关闭，其余按新阶段重建截止日
             followupService.applyStage(lead, payload.getStage(), payload.getNextFollowDate());
@@ -425,15 +452,33 @@ public class LeadController {
             intentChanged = true;
         }
         if (payload.getRemark() != null) lead.setRemark(payload.getRemark());
+        String oldPhone = lead.getPhone() == null ? "" : lead.getPhone().trim();
+        boolean phoneChanged = false;
         if (payload.getPhone() != null) {
             String phone = payload.getPhone().trim();
             if (!phone.isEmpty()) {
                 assertPhoneUsable(phone, lead.getId());
             }
+            phoneChanged = !Objects.equals(oldPhone, phone);
             lead.setPhone(phone);
         }
-        lead.setUpdatedAt(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        if (phoneChanged && !oldPhone.isEmpty()) {
+            // 手动改号同样保留旧号码到历史号码列表，并记录旧号码、新号码与时间
+            lead.setPhoneHistory(phoneHistoryService.recordChange(
+                    lead.getPhoneHistory(), oldPhone, lead.getPhone(), "手动修改", now));
+            lead.setRemark(phoneHistoryService.appendRemark(lead.getRemark(),
+                    phoneHistoryService.phoneChangeRemark(oldPhone, lead.getPhone(), "手动修改", now)));
+        }
+        lead.setUpdatedAt(now);
         leadMapper.updateById(lead);
+        if (phoneChanged) {
+            // 企微客户关系单独存了手机号（H5 回填会写这里），线索改号时同步过去，避免客户列表显示旧号码
+            wecomCustomerContactMapper.update(null, new LambdaUpdateWrapper<WecomCustomerContact>()
+                    .eq(WecomCustomerContact::getOrgId, UserContext.orgId())
+                    .eq(WecomCustomerContact::getLeadId, lead.getId())
+                    .set(WecomCustomerContact::getPhone, lead.getPhone()));
+        }
         if (intentChanged) {
             refreshIntent(lead, "STAGE", "阶段或意向调整");
         }

@@ -40,7 +40,7 @@
         <div class="small muted" style="margin-top: 8px">
           投放成本 ￥{{ Number(channel.cost || 0).toFixed(2) }} · 今日扫码 {{ channel.scanToday || 0 }} 人 · 校区：{{ channel.campusName || '总部' }} · {{
             channel.contactType === 'CUSTOMER_CONTACT' ? '加企微好友' : '客服：' + (channel.kfName || '默认客服')
-          }} · 负责人：{{ channel.ownerName || '未指定' }} · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
+          }} · 负责人：{{ channel.ownerName || '未指定' }}<template v-if="channel.contactType === 'CUSTOMER_CONTACT' && channel.servicerName"> · 接待员工：{{ channel.servicerName }}</template> · 创建于 {{ (channel.createdAt || '').slice(0, 10) }}
         </div>
 
         <div class="row" style="margin-top: 12px; flex-wrap: wrap">
@@ -82,48 +82,67 @@
         </div>
         <div class="field">
           <label>渠道类型</label>
-          <div class="mode-switch">
-            <button type="button" class="mode-option" :class="{ on: form.contactType !== 'CUSTOMER_CONTACT' }"
+          <div class="channel-type-grid" role="radiogroup" aria-label="渠道类型">
+            <button type="button" role="radio" aria-checked="form.contactType !== 'CUSTOMER_CONTACT'"
+                    class="channel-type-card" :class="{ on: form.contactType !== 'CUSTOMER_CONTACT' }"
                     @click="form.contactType = 'KF'">
-              <b>微信客服</b>
-              <span>扫码进入微信客服会话，由 AI / 接待人员接待</span>
+              <span class="ct-icon"><Icon name="chat" :size="18" /></span>
+              <span class="ct-text">
+                <b>微信客服</b>
+                <span>扫码进入微信客服会话，由 AI / 接待人员接待</span>
+              </span>
+              <span class="ct-check"><Icon name="check" :size="12" /></span>
             </button>
-            <button type="button" class="mode-option" :class="{ on: form.contactType === 'CUSTOMER_CONTACT' }"
+            <button type="button" role="radio" aria-checked="form.contactType === 'CUSTOMER_CONTACT'"
+                    class="channel-type-card" :class="{ on: form.contactType === 'CUSTOMER_CONTACT' }"
                     @click="form.contactType = 'CUSTOMER_CONTACT'">
-              <b>加企微好友</b>
-              <span>扫码直接添加员工企业微信，入线索池并可群发</span>
+              <span class="ct-icon"><Icon name="user" :size="18" /></span>
+              <span class="ct-text">
+                <b>加企微好友</b>
+                <span>扫码直接添加员工企业微信，入线索池并可群发</span>
+              </span>
+              <span class="ct-check"><Icon name="check" :size="12" /></span>
             </button>
           </div>
         </div>
         <template v-if="form.contactType === 'CUSTOMER_CONTACT'">
           <div class="field">
-            <label>接待员工（可多选，必须已填写企业微信成员账号）</label>
-            <div class="checkbox-list">
-              <label v-for="s in wecomStaffOptions" :key="s.id" class="checkbox-item">
+            <label>接待员工 <span class="label-optional">可多选，已选 {{ form.staffIds.length }} 人</span></label>
+            <div v-if="eligibleStaffOptions.length" class="staff-picker">
+              <label v-for="s in eligibleStaffOptions" :key="s.id" class="staff-option" :class="{ on: form.staffIds.includes(s.id) }">
                 <input type="checkbox" :value="s.id" v-model="form.staffIds" />
-                <span>{{ s.name }}（{{ s.wecomUserId }}）</span>
+                <span class="staff-avatar">{{ (s.name || '员').slice(0, 1) }}</span>
+                <span class="staff-info">
+                  <b>{{ s.name }}</b>
+                  <em>{{ s.wecomUserId }}</em>
+                </span>
+                <Icon v-if="form.staffIds.includes(s.id)" name="check" :size="13" class="staff-check" />
               </label>
-              <div v-if="!wecomStaffOptions.length" class="small muted">
-                还没有填写企业微信成员账号的在职员工，请先到「角色与员工」补充
-              </div>
             </div>
-            <div class="small muted" style="margin-top: 6px">
-              客户扫码添加后由实际添加的员工负责该线索；多人活码由企业微信「均分曝光机会」，不是按顾问负载动态分配，需要按校区/负载路由请拆成每位顾问单独活码。
-              请确保员工已在企业微信客户联系使用范围并填写成员账号。
+            <div v-else-if="wecomStaffOptions.length" class="staff-empty">
+              当前员工均未加入企业微信客户联系使用范围，或成员账号与企业微信不一致，请先在企业微信管理后台「客户与上下游 → 客户联系 → 使用范围」中添加成员，再重新打开本页面。
+            </div>
+            <div v-else class="staff-empty">
+              还没有填写企业微信成员账号的在职员工，请先到「角色与员工」补充，或点击「从企微同步成员」自动获取
+            </div>
+            <div v-if="outOfScopeStaff.length" class="field-note" style="color: var(--cinnabar)">
+              已按企业微信客户联系使用范围（get_follow_user_list）过滤，未展示：{{ outOfScopeStaff.map(s => s.name + '（' + s.wecomUserId + '）').join('、') }}
+            </div>
+            <div class="field-note">
+              客户扫码添加后由实际添加的员工负责该线索；多人活码由企业微信「均分曝光机会」，不是按顾问负载动态分配，需要按校区/负载路由时请拆成每位顾问单独活码。请确保员工已在企业微信客户联系使用范围并填写成员账号。
             </div>
           </div>
-          <div class="field-row">
-            <div class="field">
-              <label>欢迎语（可选，覆盖客户联系全局欢迎语）</label>
-              <input v-model="form.welcomeText" class="input" placeholder="您好，欢迎添加企业微信，后续由我为您服务～" />
-            </div>
-            <div class="field">
-              <label>欢迎语链接（可选）</label>
-              <input v-model="form.welcomeLink" class="input" placeholder="https://..." />
-            </div>
+          <div class="field">
+            <label>欢迎语 <span class="label-optional">可选，覆盖客户联系全局欢迎语</span></label>
+            <input v-model="form.welcomeText" class="input" placeholder="您好，欢迎添加企业微信，后续由我为您服务～" />
+          </div>
+          <div class="field">
+            <label>欢迎语链接 <span class="label-optional">可选，留空自动使用该渠道落地页</span></label>
+            <input v-model="form.welcomeLink" class="input" placeholder="https://..." />
+            <div class="field-note">使用渠道落地页时，家长提交手机号会自动合并到当前企微客户对应的线索，不会重复建线索。</div>
           </div>
           <div class="info-line">
-            加企微好友渠道需要在「企微模块 → 客服账号 → 客户联系」中先配置客户联系 Secret、回调 Token/EncodingAESKey 并启用。
+            加企微好友渠道需要先在「企微模块 → 客服账号 → 客户联系」完成对接配置并启用（服务商代管模式复用服务商授权配置）。
           </div>
         </template>
         <div v-else class="field">
@@ -171,10 +190,16 @@
         </div>
 
         <div class="material-consultant">
-          <div class="material-avatar">{{ (material.ownerName || '顾').slice(0, 1) }}</div>
+          <div class="material-avatar">{{ ((material.contactType === 'CUSTOMER_CONTACT' ? (material.servicerName || material.ownerName) : material.ownerName) || '顾').slice(0, 1) }}</div>
           <div style="min-width: 0">
-            <b>{{ material.ownerName || '未指定顾问' }}</b>
-            <div class="small muted">{{ material.ownerTitle || '课程顾问' }}<template v-if="material.ownerPhone"> · {{ material.ownerPhone }}</template></div>
+            <b>{{ material.contactType === 'CUSTOMER_CONTACT'
+              ? (material.servicerName || material.ownerName || '未指定接待员工')
+              : (material.ownerName || '未指定顾问') }}</b>
+            <div class="small muted" v-if="material.contactType === 'CUSTOMER_CONTACT'">
+              实际接待员工<template v-if="material.servicerPhone"> · {{ material.servicerPhone }}</template>
+              <template v-if="material.servicerName && material.ownerName && material.servicerName !== material.ownerName"> · 负责人 {{ material.ownerName }}</template>
+            </div>
+            <div class="small muted" v-else>{{ material.ownerTitle || '课程顾问' }}<template v-if="material.ownerPhone"> · {{ material.ownerPhone }}</template></div>
           </div>
           <span class="spacer"></span>
           <span class="tag tag-plain">{{ material.campusName || '总部' }}</span>
@@ -259,6 +284,18 @@ const kfOptions = computed(() => {
   return list
 })
 
+// 接待员工按企业微信「客户联系使用范围」过滤：inScope=false 的员工直接不展示，避免选到王婷这类 60111
+const eligibleStaffOptions = computed(() => wecomStaffOptions.value.filter((s) => s.inScope !== false))
+const outOfScopeStaff = computed(() => wecomStaffOptions.value.filter((s) => s.inScope === false))
+
+const loadWecomStaff = async () => {
+  try {
+    wecomStaffOptions.value = (await api.marketingWecomStaffOptions()) || []
+  } catch (e) {
+    wecomStaffOptions.value = []
+  }
+}
+
 const notify = (text) => {
   toast.value = text
   setTimeout(() => (toast.value = ''), 2200)
@@ -272,12 +309,13 @@ const load = async () => {
   }
 }
 
-const openCreate = () => {
+const openCreate = async () => {
   editing.value = null
   Object.assign(form, {
     name: '', code: '', ownerId: null, cost: '', openKfId: '',
     contactType: 'KF', staffIds: [], welcomeText: '', welcomeLink: ''
   })
+  await loadWecomStaff()
   formOpen.value = true
 }
 
@@ -286,8 +324,9 @@ const openMaterial = (channel) => {
   materialOpen.value = true
 }
 
-const openEdit = (channel) => {
+const openEdit = async (channel) => {
   editing.value = channel
+  await loadWecomStaff()
   const savedStaffIds = String(channel.staffUserIds || '').split(',').map((s) => s.trim()).filter(Boolean)
   Object.assign(form, {
     name: channel.name,
@@ -296,7 +335,7 @@ const openEdit = (channel) => {
     cost: channel.cost ?? '',
     openKfId: channel.openKfId ?? '',
     contactType: channel.contactType || 'KF',
-    staffIds: wecomStaffOptions.value.filter((s) => savedStaffIds.includes(s.wecomUserId)).map((s) => s.id),
+    staffIds: eligibleStaffOptions.value.filter((s) => savedStaffIds.includes(s.wecomUserId)).map((s) => s.id),
     welcomeText: channel.welcomeText || '',
     welcomeLink: channel.welcomeLink || ''
   })
@@ -415,6 +454,7 @@ onMounted(async () => {
     wecomStaffOptions.value = (await api.marketingWecomStaffOptions()) || []
   } catch (e) { /* 无权限时忽略 */ }
 })
+
 </script>
 
 <style scoped>
@@ -435,8 +475,33 @@ onMounted(async () => {
 .material-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; padding: 10px 0; border-top: 1px dashed var(--line-2); }
 .material-stats span { font-size: 10.5px; color: var(--ink-3); }
 .material-stats b { display: block; font-size: 17px; color: var(--pine-deep); margin-top: 2px; }
-.checkbox-list { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: #FCFBF7; }
-.checkbox-item { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.channel-type-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.channel-type-card { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 12px 12px 12px 11px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--card); text-align: left; cursor: pointer; transition: border-color .16s, background .16s, box-shadow .16s; }
+.channel-type-card:hover { border-color: #B9CFC4; background: #FCFDFB; }
+.channel-type-card:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+.channel-type-card.on { border-color: var(--pine); background: linear-gradient(180deg, #F3F8F4 0%, var(--pine-soft) 100%); box-shadow: 0 6px 16px -12px rgba(23, 82, 74, .55); }
+.ct-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--c-surface-2); color: var(--ink-2); transition: .16s; }
+.channel-type-card.on .ct-icon { background: var(--pine); color: #F7EBD9; }
+.ct-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-right: 14px; }
+.ct-text b { font-size: 13.5px; color: var(--ink); font-weight: 600; }
+.ct-text span { font-size: 11.5px; line-height: 1.55; color: var(--ink-3); }
+.channel-type-card.on .ct-text b { color: var(--pine-deep); }
+.ct-check { position: absolute; top: 9px; right: 9px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-2); background: #fff; color: transparent; display: grid; place-items: center; transition: .16s; }
+.channel-type-card.on .ct-check { background: var(--pine); border-color: var(--pine); color: #fff; }
+.staff-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; max-height: 216px; overflow-y: auto; padding: 2px; }
+.staff-option { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; transition: .15s; }
+.staff-option:hover { border-color: #B9CFC4; }
+.staff-option.on { border-color: var(--pine); background: var(--pine-soft); }
+.staff-option input { width: 15px; height: 15px; flex: none; accent-color: var(--pine); cursor: pointer; }
+.staff-avatar { width: 26px; height: 26px; border-radius: 50%; background: #EEF4EF; color: var(--pine-deep); display: grid; place-items: center; font-size: 12px; flex: none; font-family: var(--kai); }
+.staff-option.on .staff-avatar { background: #DCEAE1; }
+.staff-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.staff-info b { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staff-info em { font-style: normal; font-size: 11px; color: var(--ink-3); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staff-check { color: var(--pine); flex: none; }
+.staff-empty { padding: 14px; border: 1px dashed var(--line-2); border-radius: 10px; background: var(--c-surface-2); text-align: center; color: var(--ink-3); font-size: 12.5px; line-height: 1.7; }
+.field-note { margin-top: 2px; font-size: 11.5px; line-height: 1.65; color: var(--ink-3); }
+.label-optional { margin-left: 4px; font-size: 11px; font-weight: 400; color: var(--ink-3); }
 .confirm-mask { position: fixed; inset: 0; background: rgba(30, 41, 38, .34); display: grid; place-items: center; z-index: 1300; padding: 18px; }
 .confirm-card { width: 100%; max-width: 400px; background: #fff; border-radius: 16px; padding: 20px; box-shadow: 0 22px 48px rgba(20, 40, 34, .2); }
 .confirm-card h3 { font-size: 16px; color: var(--pine-deep); }
@@ -444,5 +509,6 @@ onMounted(async () => {
 @media (max-width: 860px) {
   .channel-stats b { font-size: 18px; }
   .channel-card .row { flex-wrap: wrap; }
+  .channel-type-grid { grid-template-columns: 1fr; }
 }
 </style>

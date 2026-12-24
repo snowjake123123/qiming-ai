@@ -148,6 +148,7 @@ public class WecomService {
     private final com.qiming.ai.service.PromotionService promotionService;
     private final ScopeService scopeService;
     private final WecomReadService readService;
+    private final WecomCustomerService wecomCustomerService;
     private final WecomProviderTokenService providerTokenService;
     private final ShopService shopService;
     private final TrialInviteService trialInviteService;
@@ -801,6 +802,406 @@ public class WecomService {
             list.add(view);
         }
         return list;
+    }
+
+    // ---------------- 通讯录成员与平台员工账号同步 ----------------
+
+    /** 企微通讯录成员（仅已激活成员），用于匹配平台员工 wecom_userid */
+    private record AddressMember(String userId, String name, String mobile) {
+    }
+
+    private List<AddressMember> addressBookMembers(WecomConfig config) {
+        String token = appToken(config);
+        String url = API + "/user/list?access_token=" + encode(token) + "&department_id=1&fetch_child=1";
+        JsonNode data;
+        try {
+            data = request(url, null);
+        } catch (BizException e) {
+            String reason = e.getMessage() == null ? "" : e.getMessage().trim();
+            throw new BizException(502, "读取企业微信通讯录失败：" + reason
+                    + "。请确认已在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」且应用可见范围包含员工；"
+                    + "服务商代管需企业已授权通讯录权限");
+        }
+        List<AddressMember> list = new ArrayList<>();
+        for (JsonNode node : data.path("userlist")) {
+            String userId = node.path("userid").asText("").trim();
+            if (userId.isEmpty()) {
+                continue;
+            }
+            // status：1 已激活；2 已禁用 / 4 未激活 / 5 退出企业不参与自动匹配
+            int status = node.path("status").asInt(1);
+            if (status != 1) {
+                continue;
+            }
+            list.add(new AddressMember(userId, node.path("name").asText("").trim(),
+                    node.path("mobile").asText("").trim()));
+        }
+        return list;
+    }
+
+    private static String normalizeMobileKey(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String digits = raw.replaceAll("[^0-9]", "");
+        if (digits.length() == 15 && digits.startsWith("0086")) {
+            digits = digits.substring(4);
+        } else if (digits.length() == 13 && digits.startsWith("86")) {
+            digits = digits.substring(2);
+        }
+        return digits;
+    }
+
+    /**
+     * 通讯录成员同步预览：手机号优先、姓名唯一兜底；仅自动建议未填写账号的员工，
+     * 冲突 / 多员工命中同一成员 / 已填写但不一致均不自动覆盖。
+     */
+    public Map<String, Object> membersPreview(Long orgId) {
+        WecomConfig config = requireConfig(orgId);
+        if (standalone(config) && !providerManaged(config) && !notBlank(config.getAppSecret())) {
+            throw new BizException(502, "当前为微信客服独立版，无法直接用独立版 Secret 读取企业微信通讯录；"
+                    + "请在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」，或使用服务商代管同步");
+        }
+        List<AddressMember> members = addressBookMembers(config);
+        List<SysUser> staff = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getStatus, "ACTIVE")
+                .ne(SysUser::getRole, "PARENT")
+                .ne(SysUser::getRole, "PLATFORM_ADMIN")
+                .orderByAsc(SysUser::getId));
+        Map<String, AddressMember> memberById = new LinkedHashMap<>();
+        Map<String, List<AddressMember>> byMobile = new LinkedHashMap<>();
+        Map<String, List<AddressMember>> byName = new LinkedHashMap<>();
+        for (AddressMember member : members) {
+            memberById.putIfAbsent(member.userId(), member);
+            String mobileKey = normalizeMobileKey(member.mobile());
+            if (notBlank(mobileKey)) {
+                byMobile.computeIfAbsent(mobileKey, k -> new ArrayList<>()).add(member);
+            }
+            if (notBlank(member.name())) {
+                byName.computeIfAbsent(member.name(), k -> new ArrayList<>()).add(member);
+            }
+        }
+        Map<String, SysUser> boundByUserId = new LinkedHashMap<>();
+        for (SysUser user : staff) {
+            String bound = user.getWecomUserId() == null ? "" : user.getWecomUserId().trim();
+            if (notBlank(bound)) {
+                boundByUserId.putIfAbsent(bound, user);
+            }
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (SysUser user : staff) {
+            String current = user.getWecomUserId() == null ? "" : user.getWecomUserId().trim();
+            String mobileKey = normalizeMobileKey(user.getPhone());
+            List<AddressMember> mobileHits = notBlank(mobileKey)
+                    ? byMobile.getOrDefault(mobileKey, List.of()) : List.of();
+            List<AddressMember> nameHits = notBlank(user.getName())
+                    ? byName.getOrDefault(user.getName().trim(), List.of()) : List.of();
+            AddressMember suggestion = null;
+            String suggestedBy = "";
+            List<AddressMember> ambiguous = List.of();
+            if (mobileHits.size() == 1) {
+                suggestion = mobileHits.get(0);
+                suggestedBy = "MOBILE";
+            } else if (mobileHits.size() > 1) {
+                ambiguous = mobileHits;
+            } else if (nameHits.size() == 1) {
+                suggestion = nameHits.get(0);
+                suggestedBy = "NAME";
+            } else if (nameHits.size() > 1) {
+                ambiguous = nameHits;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("staffId", user.getId());
+            item.put("staffName", safe(user.getName()));
+            item.put("phone", safe(user.getPhone()));
+            item.put("role", safe(user.getRole()));
+            item.put("currentWecomUserId", current);
+            item.put("suggestedWecomUserId", "");
+            item.put("suggestedName", "");
+            item.put("suggestedMobile", "");
+            item.put("suggestedBy", "");
+            List<Map<String, Object>> candidates = new ArrayList<>();
+            String status;
+            String reason;
+            if (!current.isEmpty()) {
+                AddressMember existing = memberById.get(current);
+                if (existing != null) {
+                    status = "SAME";
+                    reason = "与通讯录成员一致";
+                    suggestion = existing;
+                    suggestedBy = "CURRENT";
+                } else if (suggestion != null && !suggestion.userId().equals(current)) {
+                    status = "CONFLICT";
+                    reason = "已填写账号与通讯录不一致（建议 " + suggestion.name() + " / " + suggestion.userId()
+                            + "），未自动覆盖";
+                    candidates.add(memberCandidate(suggestion, boundByUserId));
+                } else if (!ambiguous.isEmpty()) {
+                    status = "CONFLICT";
+                    reason = "已填写账号且手机号/姓名匹配到多位成员，请人工确认";
+                    for (AddressMember m : ambiguous) {
+                        candidates.add(memberCandidate(m, boundByUserId));
+                    }
+                    suggestion = null;
+                } else {
+                    status = "KEEP";
+                    reason = "通讯录未返回该成员（可能不在应用可见范围），保留原账号";
+                    suggestion = null;
+                }
+            } else if (suggestion != null) {
+                SysUser owner = boundByUserId.get(suggestion.userId());
+                if (owner != null && !Objects.equals(owner.getId(), user.getId())) {
+                    status = "CONFLICT";
+                    reason = "匹配到的企微成员已被员工「" + safe(owner.getName()) + "」绑定";
+                    candidates.add(memberCandidate(suggestion, boundByUserId));
+                } else {
+                    status = "AUTO";
+                    reason = "MOBILE".equals(suggestedBy) ? "手机号匹配" : "姓名唯一匹配";
+                }
+            } else if (!ambiguous.isEmpty()) {
+                status = "CONFLICT";
+                reason = (mobileHits.size() > 1 ? "手机号" : "姓名") + "匹配到多位企微成员，请人工选择";
+                for (AddressMember m : ambiguous) {
+                    candidates.add(memberCandidate(m, boundByUserId));
+                }
+                suggestion = null;
+            } else {
+                status = "UNMATCHED";
+                reason = "通讯录中未找到匹配成员，可手动选择";
+            }
+            item.put("status", status);
+            item.put("reason", reason);
+            if (suggestion != null) {
+                item.put("suggestedWecomUserId", suggestion.userId());
+                item.put("suggestedName", suggestion.name());
+                item.put("suggestedMobile", suggestion.mobile());
+                item.put("suggestedBy", suggestedBy);
+                if (candidates.isEmpty()) {
+                    candidates.add(memberCandidate(suggestion, boundByUserId));
+                }
+            }
+            item.put("candidates", candidates);
+            items.add(item);
+        }
+        // 同一企微成员同时被多位员工填写时标记冲突，提醒人工处理
+        Map<String, List<Map<String, Object>>> sameByMember = new LinkedHashMap<>();
+        for (Map<String, Object> item : items) {
+            if ("SAME".equals(item.get("status"))) {
+                sameByMember.computeIfAbsent(String.valueOf(item.get("currentWecomUserId")),
+                        k -> new ArrayList<>()).add(item);
+            }
+        }
+        for (Map.Entry<String, List<Map<String, Object>>> entry : sameByMember.entrySet()) {
+            if (entry.getValue().size() <= 1) {
+                continue;
+            }
+            List<String> names = new ArrayList<>();
+            for (Map<String, Object> item : entry.getValue()) {
+                names.add(String.valueOf(item.get("staffName")));
+            }
+            for (Map<String, Object> item : entry.getValue()) {
+                item.put("status", "CONFLICT");
+                item.put("reason", "该企微成员（" + entry.getKey() + "）同时被多位员工绑定："
+                        + String.join("、", names) + "，请人工确认");
+            }
+        }
+        // 多位员工同时自动匹配到同一个企微成员时全部降级为冲突，避免重复绑定
+        Map<String, List<Map<String, Object>>> autoByMember = new LinkedHashMap<>();
+        for (Map<String, Object> item : items) {
+            if ("AUTO".equals(item.get("status"))) {
+                autoByMember.computeIfAbsent(String.valueOf(item.get("suggestedWecomUserId")),
+                        k -> new ArrayList<>()).add(item);
+            }
+        }
+        for (Map.Entry<String, List<Map<String, Object>>> entry : autoByMember.entrySet()) {
+            if (entry.getValue().size() <= 1) {
+                continue;
+            }
+            for (Map<String, Object> item : entry.getValue()) {
+                item.put("status", "CONFLICT");
+                item.put("reason", "多位员工同时匹配到同一企微成员（" + entry.getKey() + "），请人工确认");
+            }
+        }
+        List<Map<String, Object>> memberViews = new ArrayList<>();
+        for (AddressMember member : members) {
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("userId", member.userId());
+            view.put("name", member.name());
+            view.put("mobile", member.mobile());
+            SysUser bound = boundByUserId.get(member.userId());
+            view.put("boundStaffId", bound == null ? null : bound.getId());
+            view.put("boundStaffName", bound == null ? "" : safe(bound.getName()));
+            memberViews.add(view);
+        }
+        Map<String, Object> counts = new LinkedHashMap<>();
+        counts.put("staffCount", items.size());
+        counts.put("memberCount", members.size());
+        counts.put("autoCount", countMemberSyncStatus(items, "AUTO"));
+        counts.put("sameCount", countMemberSyncStatus(items, "SAME"));
+        counts.put("conflictCount", countMemberSyncStatus(items, "CONFLICT"));
+        counts.put("unmatchedCount", countMemberSyncStatus(items, "UNMATCHED"));
+        counts.put("keepCount", countMemberSyncStatus(items, "KEEP"));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", items);
+        result.put("members", memberViews);
+        result.put("summary", counts);
+        result.put("mobileAvailable", members.stream().anyMatch(m -> notBlank(m.mobile())));
+        return result;
+    }
+
+    private Map<String, Object> memberCandidate(AddressMember member, Map<String, SysUser> boundByUserId) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("userId", member.userId());
+        row.put("name", member.name());
+        row.put("mobile", member.mobile());
+        SysUser bound = boundByUserId.get(member.userId());
+        row.put("boundStaffId", bound == null ? null : bound.getId());
+        row.put("boundStaffName", bound == null ? "" : safe(bound.getName()));
+        return row;
+    }
+
+    private int countMemberSyncStatus(List<Map<String, Object>> items, String status) {
+        int count = 0;
+        for (Map<String, Object> item : items) {
+            if (status.equals(item.get("status"))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 应用成员同步：overrides 为人工指定的 [{staffId, wecomUserId}]；
+     * 其余唯一匹配（AUTO）自动写入；任何冲突都不会被自动覆盖。
+     */
+    public Map<String, Object> syncMembers(Long orgId, List<Map<String, Object>> overrides) {
+        Map<String, Object> preview = membersPreview(orgId);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) preview.get("items");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> memberViews = (List<Map<String, Object>>) preview.get("members");
+        Map<Long, Map<String, Object>> itemByStaff = new LinkedHashMap<>();
+        for (Map<String, Object> item : items) {
+            itemByStaff.put(((Number) item.get("staffId")).longValue(), item);
+        }
+        Set<String> memberIds = new LinkedHashSet<>();
+        for (Map<String, Object> member : memberViews) {
+            memberIds.add(String.valueOf(member.get("userId")));
+        }
+        Map<Long, String> original = new LinkedHashMap<>();
+        Map<Long, String> finalMapping = new LinkedHashMap<>();
+        for (Map<String, Object> item : items) {
+            Long staffId = ((Number) item.get("staffId")).longValue();
+            String current = safe(String.valueOf(item.get("currentWecomUserId"))).trim();
+            original.put(staffId, current);
+            finalMapping.put(staffId, current);
+        }
+        Map<Long, String> chosen = new LinkedHashMap<>();
+        if (overrides != null) {
+            for (Map<String, Object> raw : overrides) {
+                if (raw == null) {
+                    continue;
+                }
+                Long staffId = null;
+                try {
+                    staffId = raw.get("staffId") == null || String.valueOf(raw.get("staffId")).isBlank()
+                            ? null : Long.valueOf(String.valueOf(raw.get("staffId")).trim());
+                } catch (NumberFormatException ignored) {
+                    // 非法 staffId 交给下面统一提示
+                }
+                String userId = raw.get("wecomUserId") == null ? ""
+                        : String.valueOf(raw.get("wecomUserId")).trim();
+                if (staffId == null || userId.isEmpty()) {
+                    continue;
+                }
+                if (!itemByStaff.containsKey(staffId)) {
+                    throw new BizException("所选员工不存在或已停用，请刷新后重试");
+                }
+                if (!memberIds.contains(userId)) {
+                    throw new BizException("所选企业微信成员不在当前通讯录中：" + userId);
+                }
+                chosen.put(staffId, userId);
+            }
+        }
+        for (Map.Entry<Long, String> entry : chosen.entrySet()) {
+            finalMapping.put(entry.getKey(), entry.getValue());
+        }
+        // 只拦截本次改动造成的重复绑定；历史遗留的重复绑定在预览中提示冲突，不阻塞其他员工同步
+        Set<Long> changedStaff = new HashSet<>();
+        for (Map.Entry<Long, String> entry : finalMapping.entrySet()) {
+            if (!Objects.equals(original.get(entry.getKey()), entry.getValue())) {
+                changedStaff.add(entry.getKey());
+            }
+        }
+        Map<String, List<Long>> used = new LinkedHashMap<>();
+        for (Map.Entry<Long, String> entry : finalMapping.entrySet()) {
+            if (notBlank(entry.getValue())) {
+                used.computeIfAbsent(entry.getValue(), k -> new ArrayList<>()).add(entry.getKey());
+            }
+        }
+        for (Map.Entry<String, List<Long>> entry : used.entrySet()) {
+            if (entry.getValue().size() <= 1) {
+                continue;
+            }
+            if (entry.getValue().stream().noneMatch(changedStaff::contains)) {
+                continue;
+            }
+            List<String> names = new ArrayList<>();
+            for (Long staffId : entry.getValue()) {
+                Map<String, Object> item = itemByStaff.get(staffId);
+                names.add(item == null ? String.valueOf(staffId) : safe(String.valueOf(item.get("staffName"))));
+            }
+            throw new BizException("企业微信成员「" + entry.getKey() + "」不能同时绑定给多位员工："
+                    + String.join("、", names));
+        }
+        int overrideUpdated = 0;
+        int autoUpdated = 0;
+        Set<String> reserved = new LinkedHashSet<>();
+        for (String value : finalMapping.values()) {
+            if (notBlank(value)) {
+                reserved.add(value);
+            }
+        }
+        for (Map.Entry<Long, String> entry : chosen.entrySet()) {
+            String before = original.get(entry.getKey());
+            if (!Objects.equals(before, entry.getValue())) {
+                updateWecomUserId(orgId, entry.getKey(), entry.getValue());
+                overrideUpdated++;
+            }
+        }
+        for (Map<String, Object> item : items) {
+            if (!"AUTO".equals(item.get("status"))) {
+                continue;
+            }
+            Long staffId = ((Number) item.get("staffId")).longValue();
+            if (chosen.containsKey(staffId)) {
+                continue;
+            }
+            String candidate = safe(String.valueOf(item.get("suggestedWecomUserId"))).trim();
+            if (candidate.isEmpty() || reserved.contains(candidate)) {
+                continue;
+            }
+            updateWecomUserId(orgId, staffId, candidate);
+            reserved.add(candidate);
+            autoUpdated++;
+        }
+        int updated = overrideUpdated + autoUpdated;
+        log.info("wecom member sync org={} operator={} autoUpdated={} overrideUpdated={}",
+                orgId, UserContext.userId(), autoUpdated, overrideUpdated);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("autoUpdated", autoUpdated);
+        result.put("overrideUpdated", overrideUpdated);
+        result.put("updated", updated);
+        result.put("message", updated == 0 ? "没有需要更新的企业微信成员账号"
+                : "同步完成：自动匹配 " + autoUpdated + " 人，手动指定 " + overrideUpdated + " 人");
+        return result;
+    }
+
+    private void updateWecomUserId(Long orgId, Long staffId, String wecomUserId) {
+        userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getId, staffId)
+                .set(SysUser::getWecomUserId, wecomUserId));
     }
 
     private final Map<String, String> memberNameCache = new ConcurrentHashMap<>();
@@ -5484,7 +5885,7 @@ public class WecomService {
             throw new BizException(403, "回调校验失败：未匹配到企业，请检查 Token 与 EncodingAESKey");
         }
         if (!notBlank(config.getToken()) || !notBlank(config.getEncodingAesKey())) {
-            throw new BizException("企业微信回调未配置 Token / EncodingAESKey");
+            throw new BizException(403, "企业微信回调未配置 Token / EncodingAESKey");
         }
         if (!notBlank(echostr)) {
             return "ok";
@@ -5492,7 +5893,11 @@ public class WecomService {
         if (!WecomCrypto.verify(config.getToken(), timestamp, nonce, echostr, signature)) {
             throw new BizException(403, "回调签名校验失败");
         }
-        return WecomCrypto.decrypt(config.getEncodingAesKey(), echostr);
+        try {
+            return WecomCrypto.decrypt(config.getEncodingAesKey(), echostr);
+        } catch (Exception e) {
+            throw new BizException(400, "回调校验消息解密失败，请检查 EncodingAESKey");
+        }
     }
 
     private WecomConfig resolveCallbackConfig(Long orgId, String signature, String timestamp,
@@ -5519,20 +5924,30 @@ public class WecomService {
     }
 
     public String handleCallback(Long orgId, String signature, String timestamp, String nonce, String xml) {
+        // 非法 XML / 缺 Encrypt 返回 400；验签失败返回 403；处理异常返回 5xx 可重试错误，不能一律 200 success 吞掉
+        if (!WecomCrypto.isValidXml(xml)) {
+            throw new BizException(400, "微信客服回调 XML 格式不合法");
+        }
         String encrypt = WecomCrypto.extract(xml, "Encrypt");
         if (!notBlank(encrypt)) {
-            return "success";
+            throw new BizException(400, "微信客服回调 XML 缺少 Encrypt 节点");
         }
         WecomConfig config = resolveCallbackConfig(orgId, signature, timestamp, nonce, encrypt);
-        if (config == null) {
+        if (config == null || !notBlank(config.getToken()) || !notBlank(config.getEncodingAesKey())) {
             log.warn("wecom callback cannot resolve tenant, signature={}", signature);
-            return "success";
+            throw new BizException(403, "微信客服回调签名校验失败或未匹配到企业配置");
         }
-        if (notBlank(config.getToken()) && !WecomCrypto.verify(config.getToken(), timestamp, nonce, encrypt, signature)) {
-            log.warn("wecom callback signature mismatch");
-            return "success";
+        if (!WecomCrypto.verify(config.getToken(), timestamp, nonce, encrypt, signature)) {
+            log.warn("wecom callback signature mismatch org={}", config.getOrgId());
+            throw new BizException(403, "微信客服回调签名校验失败");
         }
-        String plain = WecomCrypto.decrypt(config.getEncodingAesKey(), encrypt);
+        String plain;
+        try {
+            plain = WecomCrypto.decrypt(config.getEncodingAesKey(), encrypt);
+        } catch (Exception e) {
+            log.warn("wecom callback decrypt failed org={}: {}", config.getOrgId(), e.getMessage());
+            throw new BizException(400, "微信客服回调消息解密失败，请检查 EncodingAESKey");
+        }
         String receiveId = WecomCrypto.receiveId(config.getEncodingAesKey(), encrypt);
         if (notBlank(config.getCorpId()) && notBlank(receiveId) && !receiveId.equals(config.getCorpId())) {
             log.warn("wecom callback receiveId mismatch: {}", receiveId);
@@ -5544,7 +5959,25 @@ public class WecomService {
             final Long tenantId = config.getOrgId();
             final WecomConfig callbackConfig = config;
             // 企微要求 5 秒内应答，否则会重试多次回调；这里立即返回 success，同步与自动回复放到后台线程执行
-            callbackExecutor.submit(() -> processCallbackSync(callbackConfig, callbackToken, openKfId, tenantId));
+            try {
+                callbackExecutor.submit(() -> processCallbackSync(callbackConfig, callbackToken, openKfId, tenantId));
+            } catch (Exception e) {
+                log.warn("wecom callback dispatch failed org={}: {}", tenantId, e.getMessage());
+                throw new BizException(500, "微信客服回调处理繁忙，请稍后重试");
+            }
+            return "success";
+        }
+        // 客户联系事件（加好友/删好友/编辑客户）可能被企微推到同一个自建应用接收消息回调：
+        // 之前这里只处理 kf_msg_or_event，其他事件直接 return success 丢弃，导致没有实时入池和 WelcomeCode 欢迎语
+        String infoType = WecomCrypto.extract(plain, "InfoType");
+        String changeType = WecomCrypto.extract(plain, "ChangeType");
+        String externalUserId = WecomCrypto.extract(plain, "ExternalUserID");
+        boolean customerEvent = "change_external_contact".equalsIgnoreCase(event)
+                || "change_external_contact".equalsIgnoreCase(infoType)
+                || ((!notBlank(event) && notBlank(externalUserId)) && notBlank(changeType));
+        if (customerEvent) {
+            String toUser = WecomCrypto.extract(plain, "ToUserName");
+            return wecomCustomerService.handleSharedCallbackEvent(plain, toUser, receiveId);
         }
         return "success";
     }

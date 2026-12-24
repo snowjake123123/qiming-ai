@@ -173,7 +173,7 @@ public class MarketingController {
      */
     @GetMapping("/marketing/channels/wecom-staff-options")
     public Result<List<Map<String, Object>>> wecomStaffOptions() {
-        return Result.ok(wecomCustomerService.staffOptions(UserContext.orgId()));
+        return Result.ok(wecomCustomerService.channelStaffOptions(UserContext.orgId()));
     }
 
     /**
@@ -203,8 +203,14 @@ public class MarketingController {
         channel.setType(request.type() == null || request.type().isBlank() ? "QR" : request.type());
         channel.setScene(code);
         channel.setOpenKfId(normalizeKf(UserContext.orgId(), request.openKfId()));
-        channel.setOwnerId(request.ownerId() == null ? UserContext.userId() : request.ownerId());
         String contactType = normalizeContactType(request.contactType());
+        // 加企微好友渠道：未单独指定负责人时默认联动首位接待员工，避免落地页顾问与实际添加人不一致
+        Long ownerId = request.ownerId();
+        if (ownerId == null && "CUSTOMER_CONTACT".equals(contactType)
+                && request.staffIds() != null && !request.staffIds().isEmpty()) {
+            ownerId = request.staffIds().get(0);
+        }
+        channel.setOwnerId(ownerId == null ? UserContext.userId() : ownerId);
         channel.setContactType(contactType);
         applyCustomerContactFields(channel, contactType, request.staffIds(), request.welcomeText(), request.welcomeLink());
         channel.setScanCount(0);
@@ -558,6 +564,9 @@ public class MarketingController {
         Map<Long, SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                         .eq(SysUser::getOrgId, UserContext.orgId())).stream()
                 .collect(Collectors.toMap(SysUser::getId, Function.identity()));
+        Map<String, SysUser> usersByWecom = users.values().stream()
+                .filter(u -> u.getWecomUserId() != null && !u.getWecomUserId().isBlank())
+                .collect(Collectors.toMap(u -> u.getWecomUserId().trim(), Function.identity(), (a, b) -> a));
         Map<Long, String> campusNames = campusService.list(UserContext.orgId()).stream()
                 .collect(Collectors.toMap(Campus::getId, Campus::getName));
         Map<String, String> kfNames = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
@@ -604,6 +613,28 @@ public class MarketingController {
             row.put("ownerName", owner == null ? "" : owner.getName());
             row.put("ownerTitle", owner == null ? "" : Objects.toString(owner.getTitle(), ""));
             row.put("ownerPhone", owner == null ? "" : Objects.toString(owner.getPhone(), ""));
+            SysUser servicer = null;
+            if ("CUSTOMER_CONTACT".equalsIgnoreCase(channel.getContactType())
+                    && channel.getStaffUserIds() != null && !channel.getStaffUserIds().isBlank()) {
+                for (String rawStaff : channel.getStaffUserIds().split(",")) {
+                    String staffKey = rawStaff == null ? "" : rawStaff.trim();
+                    SysUser matched = usersByWecom.get(staffKey);
+                    if (matched == null && staffKey.matches("\\d+")) {
+                        try {
+                            matched = users.get(Long.valueOf(staffKey));
+                        } catch (NumberFormatException ignored) {
+                            matched = null;
+                        }
+                    }
+                    if (matched != null) {
+                        servicer = matched;
+                        break;
+                    }
+                }
+            }
+            row.put("servicerName", servicer == null ? "" : servicer.getName());
+            row.put("servicerTitle", servicer == null ? "" : Objects.toString(servicer.getTitle(), ""));
+            row.put("servicerPhone", servicer == null ? "" : Objects.toString(servicer.getPhone(), ""));
             row.put("leadCount", related.size());
             row.put("signedCount", signed);
             row.put("cost", channel.getCost() == null ? java.math.BigDecimal.ZERO : channel.getCost());

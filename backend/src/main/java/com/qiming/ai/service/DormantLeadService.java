@@ -313,7 +313,8 @@ public class DormantLeadService {
         if (keyword != null && !keyword.isBlank()) {
             query.and(w -> w.like(Lead::getChildName, keyword)
                     .or().like(Lead::getParentName, keyword)
-                    .or().like(Lead::getPhone, keyword));
+                    .or().like(Lead::getPhone, keyword)
+                    .or().like(Lead::getPhoneHistory, keyword));
         }
         int pageNo = page == null || page < 1 ? 1 : page;
         int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);

@@ -6,6 +6,7 @@
         <div class="page-sub">按校区维护员工账号并分配角色；角色决定账号可见菜单与数据范围，人员必须归属到具体校区</div>
       </div>
       <div class="page-actions">
+        <button class="btn btn-sm" @click="memberSyncOpen = true"><Icon name="renew" :size="14" /> 从企微同步成员</button>
         <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
         <button class="btn btn-sm btn-primary" v-action="'staff.create'" @click="openCreate"><Icon name="plus" :size="14" /> 新增员工</button>
       </div>
@@ -217,7 +218,7 @@
           <div class="field">
             <label>企业微信成员账号（可选）</label>
             <input v-model.trim="form.wecomUserId" class="input" placeholder="企业微信成员账号 userid，如 zhangsan" />
-            <div class="field-hint">用于给家长发送企业微信名片（business_card），需员工在「客户联系」使用范围内。</div>
+            <div class="field-hint">用于给家长发送企业微信名片（business_card）、客户联系接待与群发，需员工在「客户联系」使用范围内；也可点击页面右上角「从企微同步成员」自动匹配。</div>
           </div>
           <div class="field">
             <label>企业微信名片二维码（可选）</label>
@@ -324,6 +325,8 @@
       </div>
     </Drawer>
 
+    <WecomMemberSyncDrawer :open="memberSyncOpen" @close="memberSyncOpen = false" @synced="load" />
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -334,6 +337,7 @@ import { api } from '../../api'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
+import WecomMemberSyncDrawer from '../../components/WecomMemberSyncDrawer.vue'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -343,6 +347,7 @@ const roles = ref([])
 const summary = ref({})
 const toast = ref('')
 const formOpen = ref(false)
+const memberSyncOpen = ref(false)
 const statusLocked = ref(false)
 const filter = reactive({ campusId: '', role: 'ALL', keyword: '' })
 const form = reactive({

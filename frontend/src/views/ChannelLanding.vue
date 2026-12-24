@@ -153,6 +153,16 @@ const load = async () => {
   }
 }
 
+// 仅认当前 URL 明确携带的 cc 参数：不读 localStorage、不缓存、不在会话内复用旧 token，
+// 固定群发链接（不带 cc）留资时后端只按手机号匹配或新建线索，不会挂到历史客户
+const currentContactToken = () => {
+  try {
+    return (new URLSearchParams(window.location.search).get('cc') || '').trim()
+  } catch (e) {
+    return ''
+  }
+}
+
 const submit = async () => {
   if (!form.name.trim()) return notify('请填写您的称呼')
   if (!/^1\d{10}$/.test(form.phone.trim())) return notify('请填写正确的手机号')
@@ -165,7 +175,7 @@ const submit = async () => {
       age: form.age.trim(),
       note: form.note.trim(),
       scanId: scanId(),
-      contactToken: String(route.query.cc || '')
+      contactToken: currentContactToken()
     })
     submitted.value = true
     successText.value = result.duplicate ? '您的信息已经收到' : '留资成功，顾问马上联系您'

@@ -64,6 +64,13 @@
                 <span class="tag tag-plain">意向 {{ current.intentScore || 0 }} 分</span>
               </b>
               <div class="small muted">{{ current.parentName }} · <span class="mono">{{ current.phone || '未留电话' }}</span></div>
+              <div v-if="current.phoneHistory && current.phoneHistory.length" class="small muted" style="line-height: 1.6">
+                历史号码：
+                <template v-for="(h, idx) in current.phoneHistory" :key="idx">
+                  <a :href="'tel:' + h.phone" class="mono" style="color: var(--pine); text-decoration: underline">{{ h.phone }}</a>
+                  <span v-if="idx < current.phoneHistory.length - 1">、</span>
+                </template>
+              </div>
             </div>
             <span class="spacer"></span>
             <a v-if="current.phone" :href="'tel:' + current.phone" class="btn btn-pine btn-sm"><Icon name="phone" :size="14" /> 拨号</a>

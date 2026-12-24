@@ -15,6 +15,7 @@ import com.qiming.ai.mapper.MktChannelMapper;
 import com.qiming.ai.mapper.MktChannelScanMapper;
 import com.qiming.ai.mapper.OrgMapper;
 import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.service.LeadPhoneHistoryService;
 import com.qiming.ai.service.QrCodeService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -26,7 +27,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +56,7 @@ public class PublicChannelController {
     private final QrCodeService qrCodeService;
     private final com.qiming.ai.wecom.WecomReadService readService;
     private final com.qiming.ai.mapper.WecomCustomerContactMapper customerContactMapper;
+    private final LeadPhoneHistoryService phoneHistoryService;
 
     @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
@@ -126,13 +130,11 @@ public class PublicChannelController {
         if (boundContact != null) {
             return boundContact;
         }
-        Lead existing = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
-                .eq(Lead::getOrgId, channel.getOrgId())
-                .eq(Lead::getPhone, phone)
-                .eq(Lead::getDeleted, 0)
-                .orderByDesc(Lead::getId)
-                .last("limit 1"));
+        Lead existing = findLeadByPhone(channel.getOrgId(), phone);
         if (existing != null) {
+            LocalDateTime now = LocalDateTime.now();
+            // 命中历史号码时，本次提交的最新号码作为主号码，旧号码进入历史号码列表并记录变更时间
+            updatePrimaryPhone(existing, phone, "H5 再次留资", now);
             // 老家长扫新渠道：不重复建线索，但补记渠道触点，保证渠道归因与转化统计完整
             if (existing.getChannelCode() == null || existing.getChannelCode().isBlank()) {
                 existing.setChannelCode(channel.getCode());
@@ -145,10 +147,10 @@ public class PublicChannelController {
             if (existing.getCampusId() == null && channel.getCampusId() != null) {
                 existing.setCampusId(channel.getCampusId());
             }
-            String touch = "再次扫码渠道：" + channel.getName();
-            existing.setRemark((existing.getRemark() == null || existing.getRemark().isBlank())
-                    ? touch : existing.getRemark() + "；" + touch);
-            existing.setUpdatedAt(LocalDateTime.now());
+            String touch = "再次扫码渠道：" + channel.getName()
+                    + "（" + phoneHistoryService.formatTime(now) + "）";
+            existing.setRemark(phoneHistoryService.appendRemark(existing.getRemark(), touch));
+            existing.setUpdatedAt(now);
             leadMapper.updateById(existing);
             // 负责人从「无」变成渠道顾问：补交接基线，历史聊天不算新负责人的未读
             if (ownerChanged) {
@@ -208,10 +210,10 @@ public class PublicChannelController {
         if (token.isEmpty()) {
             return null;
         }
+        // cc 是客户级匿名令牌：同一机构内任意渠道落地页都可用它把手机号回填到该客户关系，避免重复建线索
         com.qiming.ai.entity.WecomCustomerContact contact = customerContactMapper.selectOne(
                 new LambdaQueryWrapper<com.qiming.ai.entity.WecomCustomerContact>()
                         .eq(com.qiming.ai.entity.WecomCustomerContact::getOrgId, channel.getOrgId())
-                        .eq(com.qiming.ai.entity.WecomCustomerContact::getChannelId, channel.getId())
                         .eq(com.qiming.ai.entity.WecomCustomerContact::getPublicToken, token)
                         .last("limit 1"));
         if (contact == null) {
@@ -244,11 +246,33 @@ public class PublicChannelController {
             readService.onOwnerChanged(lead.getOrgId(), lead.getExternalUserId(), lead.getOwnerId(),
                     "CHANNEL", now);
         } else {
-            lead.setParentName(name);
-            lead.setPhone(phone);
+            String oldParent = safe(lead.getParentName()).trim();
+            String oldChild = safe(lead.getChildName()).trim();
+            String oldPhone = safe(lead.getPhone()).trim();
             String childName = clip(request.childName(), 30);
+            List<String> changes = new ArrayList<>();
+            // 称呼、孩子信息以最新提交为准，同时把修改前的值记录到备注，保证可追溯
+            if (placeholderParent(oldParent)) {
+                lead.setParentName(name);
+            } else if (!oldParent.equals(name)) {
+                lead.setParentName(name);
+                changes.add("家长称呼变更：「" + oldParent + "」→「" + name + "」");
+            }
             if (childName != null && !childName.isBlank()) {
-                lead.setChildName(childName);
+                if (placeholderChild(oldChild)) {
+                    lead.setChildName(childName);
+                } else if (!oldChild.equals(childName)) {
+                    lead.setChildName(childName);
+                    changes.add("孩子称呼变更：「" + oldChild + "」→「" + childName + "」");
+                }
+            }
+            if (!phone.equals(oldPhone)) {
+                updatePrimaryPhone(lead, phone, "H5 重复提交", now);
+            }
+            if (!changes.isEmpty()) {
+                String note = "H5 重复提交（" + phoneHistoryService.formatTime(now) + "）："
+                        + String.join("；", changes);
+                lead.setRemark(phoneHistoryService.appendRemark(lead.getRemark(), note));
             }
             if (lead.getOwnerId() == null && contact.getStaffId() != null) {
                 lead.setOwnerId(contact.getStaffId());
@@ -256,13 +280,17 @@ public class PublicChannelController {
             if (!"SIGNED".equalsIgnoreCase(lead.getStage()) && !"LOST".equalsIgnoreCase(lead.getStage())) {
                 lead.setStage("NEW");
             }
-            lead.setRemark((lead.getRemark() == null || lead.getRemark().isBlank() ? "" : lead.getRemark() + "；")
-                    + "H5 补全手机号：" + phone);
             lead.setUpdatedAt(now);
             leadMapper.updateById(lead);
         }
         contact.setLeadId(lead.getId());
         contact.setPhone(phone);
+        if (contact.getChannelId() == null) {
+            contact.setChannelId(channel.getId());
+        }
+        if (contact.getChannelCode() == null || contact.getChannelCode().isBlank()) {
+            contact.setChannelCode(channel.getCode());
+        }
         if (contact.getName() == null || contact.getName().isBlank()) {
             contact.setName(name);
         }
@@ -277,6 +305,44 @@ public class PublicChannelController {
                 channel.getCode(), lead.getId(), contact.getId());
         return Result.ok(Map.of("duplicate", !created, "leadId", lead.getId(),
                 "message", "提交成功，顾问会尽快与您联系"));
+    }
+
+    /**
+     * 按手机号匹配线索：同时匹配当前主号码与历史号码，历史号码再次提交时可以找回原线索
+     */
+    private Lead findLeadByPhone(Long orgId, String phone) {
+        return leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, orgId)
+                .eq(Lead::getDeleted, 0)
+                .and(w -> w.eq(Lead::getPhone, phone).or().like(Lead::getPhoneHistory, phone))
+                .orderByDesc(Lead::getId)
+                .last("limit 1"));
+    }
+
+    /** 最新提交的号码作为主号码，旧号码写入 phone_history 并在备注记录旧号码、新号码与时间 */
+    private void updatePrimaryPhone(Lead lead, String newPhone, String source, LocalDateTime now) {
+        String oldPhone = safe(lead.getPhone()).trim();
+        String target = safe(newPhone).trim();
+        if (target.isEmpty() || oldPhone.equals(target)) {
+            return;
+        }
+        lead.setPhoneHistory(phoneHistoryService.recordChange(
+                lead.getPhoneHistory(), oldPhone, target, source, now));
+        if (!oldPhone.isEmpty()) {
+            lead.setRemark(phoneHistoryService.appendRemark(lead.getRemark(),
+                    phoneHistoryService.phoneChangeRemark(oldPhone, target, source, now)));
+        }
+        lead.setPhone(target);
+    }
+
+    private boolean placeholderParent(String value) {
+        String text = safe(value).trim();
+        return text.isEmpty() || "待补充".equals(text);
+    }
+
+    private boolean placeholderChild(String value) {
+        String text = safe(value).trim();
+        return text.isEmpty() || "新线索".equals(text) || text.startsWith("微信客户");
     }
 
     private MktChannel activeChannel(String code) {
@@ -342,7 +408,11 @@ public class PublicChannelController {
     private Map<String, Object> channelView(MktChannel channel, boolean preview) {
         Org org = orgMapper.selectById(channel.getOrgId());
         Campus campus = channel.getCampusId() == null ? null : campusMapper.selectById(channel.getCampusId());
-        SysUser consultant = channel.getOwnerId() == null ? null : userMapper.selectById(channel.getOwnerId());
+        // 加企微好友渠道：落地页展示实际接待员工（扫码真正添加的人），而不是渠道负责人；
+        // 负责人与接待员工不是同一人时避免家长看到的顾问姓名 / 电话与真实添加人不一致
+        SysUser servicer = channelServicer(channel);
+        SysUser consultant = servicer != null ? servicer
+                : (channel.getOwnerId() == null ? null : userMapper.selectById(channel.getOwnerId()));
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("code", channel.getCode());
         view.put("name", channel.getName());
@@ -364,6 +434,42 @@ public class PublicChannelController {
         return view;
     }
 
+    /**
+     * 加企微好友渠道的第一位接待员工（按 staffUserIds 顺序）；非企微好友渠道或员工已被删除时返回 null
+     */
+    private SysUser channelServicer(MktChannel channel) {
+        if (channel == null || !"CUSTOMER_CONTACT".equalsIgnoreCase(channel.getContactType())
+                || channel.getStaffUserIds() == null || channel.getStaffUserIds().isBlank()) {
+            return null;
+        }
+        for (String raw : channel.getStaffUserIds().split(",")) {
+            String userId = raw == null ? "" : raw.trim();
+            if (userId.isEmpty()) {
+                continue;
+            }
+            List<SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                    .eq(SysUser::getOrgId, channel.getOrgId())
+                    .eq(SysUser::getWecomUserId, userId));
+            if (!users.isEmpty()) {
+                SysUser matched = users.stream().filter(u -> "ACTIVE".equalsIgnoreCase(u.getStatus())).findFirst()
+                        .orElse(users.get(0));
+                return matched;
+            }
+            // 兼容历史数据把接待员工存成平台员工 ID 的情况
+            if (userId.matches("\\d+")) {
+                try {
+                    SysUser byId = userMapper.selectById(Long.valueOf(userId));
+                    if (byId != null && Objects.equals(byId.getOrgId(), channel.getOrgId())) {
+                        return byId;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // 非数字账号按企微成员账号处理
+                }
+            }
+        }
+        return null;
+    }
+
     private String shareUrl(MktChannel channel) {
         return trimSlash(publicBaseUrl) + "/c/" + channel.getCode();
     }
@@ -374,6 +480,10 @@ public class PublicChannelController {
             return forwarded.split(",")[0].trim();
         }
         return request.getRemoteAddr();
+    }
+
+    private static String safe(String value) {
+        return value == null ? "" : value;
     }
 
     private static String clip(String value, int max) {

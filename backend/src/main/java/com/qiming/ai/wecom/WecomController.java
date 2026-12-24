@@ -15,6 +15,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -179,6 +180,37 @@ public class WecomController {
     @GetMapping("/members")
     public Result<Map<String, Object>> members() {
         return Result.ok(service.membersResult(UserContext.orgId()));
+    }
+
+    /** 企业微信通讯录成员与平台员工账号同步预览（仅校长 / 平台管理员） */
+    @GetMapping("/members/preview")
+    public Result<Map<String, Object>> membersPreview() {
+        requireMemberSyncManager();
+        return Result.ok(service.membersPreview(UserContext.orgId()));
+    }
+
+    /** 应用企业微信通讯录成员同步：自动填充唯一匹配，支持人工指定冲突项 */
+    @PostMapping("/members/sync")
+    public Result<Map<String, Object>> syncMembers(@RequestBody(required = false) Map<String, Object> body) {
+        requireMemberSyncManager();
+        List<Map<String, Object>> overrides = new ArrayList<>();
+        Object raw = body == null ? null : body.get("overrides");
+        if (raw instanceof List<?> list) {
+            for (Object entry : list) {
+                if (entry instanceof Map<?, ?> map) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    map.forEach((key, value) -> row.put(String.valueOf(key), value));
+                    overrides.add(row);
+                }
+            }
+        }
+        return Result.ok(service.syncMembers(UserContext.orgId(), overrides));
+    }
+
+    private void requireMemberSyncManager() {
+        if (!scopeService.canManageWecom()) {
+            throw new BizException(403, "仅校长、平台管理员可同步企业微信成员");
+        }
     }
 
     @PostMapping("/service-state")

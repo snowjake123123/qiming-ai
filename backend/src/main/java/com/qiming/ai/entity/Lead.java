@@ -19,6 +19,8 @@ public class Lead {
     private String childName;
     private String parentName;
     private String phone;
+    /** 历史手机号 JSON 列表：最新号码在 phone，被替换的旧号码保存在这里 */
+    private String phoneHistory;
     private String source;
     private String stage;
     private String intentLevel;

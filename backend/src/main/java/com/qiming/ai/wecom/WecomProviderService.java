@@ -210,7 +210,12 @@ public class WecomProviderService {
             notifyAlert("verify", "服务商回调 URL 验证签名失败，请核对 Token / EncodingAESKey");
             throw new BizException(403, "服务商回调签名校验失败");
         }
-        String plain = WecomCrypto.decrypt(tokenService.plainAesKey(config), echostr);
+        String plain;
+        try {
+            plain = WecomCrypto.decrypt(tokenService.plainAesKey(config), echostr);
+        } catch (Exception e) {
+            throw new BizException(400, "服务商回调校验消息解密失败，请检查 EncodingAESKey");
+        }
         log.info("wecom provider callback url verify success");
         return plain;
     }
@@ -218,33 +223,45 @@ public class WecomProviderService {
     /** 指令回调：先快速落库/更新 ticket 并立即返回 success，授权事件异步处理 */
     public String handleCommandCallback(String signature, String timestamp, String nonce, String xml) {
         WecomProviderConfig config = tokenService.requireCallbackConfig();
+        if (!WecomCrypto.isValidXml(xml)) {
+            throw new BizException(400, "服务商指令回调 XML 格式不合法");
+        }
         String encrypt = WecomCrypto.extract(xml, "Encrypt");
         if (!notBlank(encrypt)) {
-            return "success";
+            throw new BizException(400, "服务商指令回调 XML 缺少 Encrypt 节点");
         }
         if (!WecomCrypto.verify(tokenService.plainToken(config), timestamp, nonce, encrypt, signature)) {
             callbackVerifyFailCount.incrementAndGet();
             log.warn("wecom provider command callback signature mismatch");
             notifyAlert("verify", "服务商指令回调验签失败，请检查回调 Token / EncodingAESKey 配置");
-            return "success";
+            throw new BizException(403, "服务商指令回调签名校验失败");
         }
-        String plain = WecomCrypto.decrypt(tokenService.plainAesKey(config), encrypt);
+        String plain;
+        try {
+            plain = WecomCrypto.decrypt(tokenService.plainAesKey(config), encrypt);
+        } catch (Exception e) {
+            throw new BizException(400, "服务商指令回调消息解密失败，请检查 EncodingAESKey");
+        }
         String infoType = WecomCrypto.extract(plain, "InfoType");
         if (!notBlank(infoType)) {
-            return "success";
+            throw new BizException(400, "服务商指令回调缺少 InfoType");
         }
         if (!"suite_ticket".equalsIgnoreCase(infoType)) {
             log.info("wecom provider command callback received type={}", infoType);
         }
-        try {
-            if ("suite_ticket".equalsIgnoreCase(infoType)) {
-                String ticket = WecomCrypto.extract(plain, "SuiteTicket");
-                tokenService.updateSuiteTicket(ticket);
-                return "success";
+        if ("suite_ticket".equalsIgnoreCase(infoType)) {
+            String ticket = WecomCrypto.extract(plain, "SuiteTicket");
+            if (!notBlank(ticket)) {
+                throw new BizException(400, "服务商指令回调缺少 SuiteTicket");
             }
+            tokenService.updateSuiteTicket(ticket);
+            return "success";
+        }
+        try {
             enqueueEvent(infoType, plain, timestamp);
         } catch (Exception e) {
             log.warn("wecom provider command callback process failed type={}: {}", infoType, e.getMessage());
+            throw new BizException(500, "服务商指令回调处理失败，请稍后重试");
         }
         return "success";
     }
@@ -252,17 +269,25 @@ public class WecomProviderService {
     /** 数据回调：解密后按被授权企业 corpId（ToUserName）路由，异步拉取客服消息 */
     public String handleDataCallback(String signature, String timestamp, String nonce, String xml) {
         WecomProviderConfig config = tokenService.requireCallbackConfig();
+        if (!WecomCrypto.isValidXml(xml)) {
+            throw new BizException(400, "服务商数据回调 XML 格式不合法");
+        }
         String encrypt = WecomCrypto.extract(xml, "Encrypt");
         if (!notBlank(encrypt)) {
-            return "success";
+            throw new BizException(400, "服务商数据回调 XML 缺少 Encrypt 节点");
         }
         if (!WecomCrypto.verify(tokenService.plainToken(config), timestamp, nonce, encrypt, signature)) {
             callbackVerifyFailCount.incrementAndGet();
             log.warn("wecom provider data callback signature mismatch");
             notifyAlert("verify", "服务商数据回调验签失败，请检查回调 Token / EncodingAESKey 配置");
-            return "success";
+            throw new BizException(403, "服务商数据回调签名校验失败");
         }
-        String plain = WecomCrypto.decrypt(tokenService.plainAesKey(config), encrypt);
+        String plain;
+        try {
+            plain = WecomCrypto.decrypt(tokenService.plainAesKey(config), encrypt);
+        } catch (Exception e) {
+            throw new BizException(400, "服务商数据回调消息解密失败，请检查 EncodingAESKey");
+        }
         String event = WecomCrypto.extract(plain, "Event");
         if (!"kf_msg_or_event".equalsIgnoreCase(event)) {
             log.info("wecom provider data callback ignored event={}", event);
@@ -271,7 +296,7 @@ public class WecomProviderService {
         String openKfId = WecomCrypto.extract(plain, "OpenKfId");
         String callbackToken = WecomCrypto.extract(plain, "Token");
         if (!notBlank(openKfId)) {
-            return "success";
+            throw new BizException(400, "服务商数据回调缺少 OpenKfId");
         }
         String corpId = WecomCrypto.extract(plain, "ToUserName");
         if (!notBlank(corpId)) {
@@ -310,25 +335,30 @@ public class WecomProviderService {
         final String cbToken = callbackToken;
         final Long orgId = auth.getOrgId();
         final String authorizedCorpId = auth.getAuthorizedCorpId();
-        dataExecutor.submit(() -> {
-            LoginUser previous = UserContext.current();
-            try {
-                if (previous == null) {
-                    UserContext.set(new LoginUser(null, orgId, "微信客服服务商回调", "SYSTEM"));
+        try {
+            dataExecutor.submit(() -> {
+                LoginUser previous = UserContext.current();
+                try {
+                    if (previous == null) {
+                        UserContext.set(new LoginUser(null, orgId, "微信客服服务商回调", "SYSTEM"));
+                    }
+                    String corpToken = tokenService.corpAccessTokenByOrg(orgId);
+                    wecomService.syncProviderKf(orgId, kfId, cbToken, corpToken);
+                } catch (Exception e) {
+                    log.warn("wecom provider data sync failed org={} corp={} kf={}: {}",
+                            orgId, authorizedCorpId, kfId, e.getMessage());
+                } finally {
+                    if (previous == null) {
+                        UserContext.clear();
+                    } else {
+                        UserContext.set(previous);
+                    }
                 }
-                String corpToken = tokenService.corpAccessTokenByOrg(orgId);
-                wecomService.syncProviderKf(orgId, kfId, cbToken, corpToken);
-            } catch (Exception e) {
-                log.warn("wecom provider data sync failed org={} corp={} kf={}: {}",
-                        orgId, authorizedCorpId, kfId, e.getMessage());
-            } finally {
-                if (previous == null) {
-                    UserContext.clear();
-                } else {
-                    UserContext.set(previous);
-                }
-            }
-        });
+            });
+        } catch (Exception e) {
+            log.warn("wecom provider data callback dispatch failed org={} kf={}: {}", orgId, kfId, e.getMessage());
+            throw new BizException(500, "服务商数据回调处理繁忙，请稍后重试");
+        }
         return "success";
     }
 

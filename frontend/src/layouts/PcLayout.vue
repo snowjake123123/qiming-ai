@@ -357,6 +357,7 @@ const navGroups = [
           { path: '/pc/leads', label: '线索池', icon: 'leads', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
           { path: '/pc/trials', label: '试听转化', icon: 'target', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
           { path: '/pc/dormant', label: '沉睡客户', icon: 'bell', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/outreach', label: '主动触达', icon: 'send', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
           { path: '/pc/wecom', label: '微信客服会话', icon: 'chat', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
           { path: '/pc/quality', label: '企微 AI 质检', icon: 'check', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'ai_quality' },
           { path: '/pc/scripts', label: '销售话术库', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'script_library' }

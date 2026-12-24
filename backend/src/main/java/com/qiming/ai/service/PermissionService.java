@@ -68,6 +68,7 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/channels", "渠道活码");
         MENU_CATALOG.put("/pc/intake", "线索接入");
         MENU_CATALOG.put("/pc/dormant", "沉睡客户");
+        MENU_CATALOG.put("/pc/outreach", "主动触达");
         MENU_CATALOG.put("/pc/wecom", "微信客服会话");
         MENU_CATALOG.put("/pc/wecom-accounts", "客服账号");
         MENU_CATALOG.put("/pc/quality", "企微质检");
@@ -117,7 +118,7 @@ public class PermissionService {
 
         PRESET_MENUS.put("SALES", List.of(
                 "/pc/dashboard", "/pc/todos", "/pc/message-center",
-                "/pc/leads", "/pc/trials", "/pc/channels", "/pc/dormant", "/pc/wecom",
+                "/pc/leads", "/pc/trials", "/pc/channels", "/pc/dormant", "/pc/outreach", "/pc/wecom",
                 "/pc/quality", "/pc/scripts", "/pc/referrals", "/pc/assets", "/pc/marketing",
                 "/pc/marketing-data", "/pc/students", "/pc/assessments", "/pc/orders",
                 "/pc/student-changes", "/pc/renewals"));

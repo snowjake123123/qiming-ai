@@ -78,6 +78,7 @@ public final class TodoTargetService {
             case "SURVEY_FOLLOWUP" -> "/pc/survey";
             case "PARENT_MEETING" -> "/pc/parent-meetings";
             case "DORMANT_WAKE" -> "/pc/dormant";
+            case "OUTREACH_HANDOFF", "OUTREACH_REPLY" -> "/pc/outreach";
             case "TRIAL_NO_SHOW" -> "/pc/trials";
             case "AI_HANDOFF", "AI_HANDOFF_PARENT", "QUALITY_RISK_ALERT", "QUALITY_FOLLOW" -> "/pc/leads";
             case "HANDOVER" -> "/pc/staff";
