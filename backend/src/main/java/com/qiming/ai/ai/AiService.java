@@ -2087,7 +2087,8 @@ public class AiService {
         }
         items.sort(Comparator.comparingInt(
                 (Map<String, Object> item) -> (Integer) item.get("severity")).reversed());
-        List<Map<String, Object>> top = items.stream().limit(8).toList();
+        // 完整风险名单供「查看全部」列表页使用，首页只展示前 5 条，避免工作台被拉长
+        List<Map<String, Object>> top = items.stream().limit(200).toList();
         long p0 = items.stream().filter(i -> "P0".equals(i.get("priority"))).count();
         long p1 = items.size() - p0;
 

@@ -187,6 +187,7 @@ const confirmEnterOrg = async () => {
   }
   enterTarget.value = null
   localStorage.setItem('qm_active_org', String(org.id))
+  localStorage.setItem('qm_active_org_name', org.name || '')
   notify(`已切换到 ${org.name}`)
   setTimeout(() => {
     router.push('/m/home')
@@ -196,6 +197,7 @@ const confirmEnterOrg = async () => {
 
 const exitOrg = () => {
   localStorage.removeItem('qm_active_org')
+  localStorage.removeItem('qm_active_org_name')
   notify('已退出企业视角')
   setTimeout(() => location.reload(), 400)
 }

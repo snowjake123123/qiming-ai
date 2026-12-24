@@ -534,6 +534,7 @@ CREATE TABLE IF NOT EXISTS wecom_config (
   auto_reply TINYINT NOT NULL DEFAULT 1,
   auto_reply_prompt VARCHAR(1000),
   auto_reply_max INT NOT NULL DEFAULT 15,
+  auto_reply_fresh_minutes INT DEFAULT 10,
   welcome_message VARCHAR(500),
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uk_wecom_org (org_id)
@@ -551,6 +552,7 @@ CREATE TABLE IF NOT EXISTS wecom_kf (
   campus_id BIGINT,
   sync_cursor VARCHAR(160),
   last_sync_at DATETIME,
+  disabled TINYINT DEFAULT 0,
   UNIQUE KEY uk_kf (org_id, open_kf_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -594,7 +596,7 @@ CREATE TABLE IF NOT EXISTS wecom_message (
   send_time DATETIME,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_wmsg (org_id, external_user_id, id),
-  UNIQUE KEY uk_wmsg_id (msg_id)
+  UNIQUE KEY uk_wmsg_org_msg (org_id, msg_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS edu_trial_invite (

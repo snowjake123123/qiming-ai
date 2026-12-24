@@ -374,7 +374,7 @@ public class WechatMpService {
     public SysWechatMpConfig requireUsable(Long orgId) {
         SysWechatMpConfig config = config(orgId);
         if (config == null || !notBlank(config.getAppId()) || !notBlank(config.getAppSecret())) {
-            throw new BizException("还没有配置微信服务号，请先在「微信触达」里填写 appId 与 appSecret");
+            throw new BizException("还没有配置微信服务号，请先在「家校触达」里填写 appId 与 appSecret");
         }
         return config;
     }

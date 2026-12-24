@@ -1,5 +1,5 @@
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ 'platform-console': isPlatformConsole }">
     <!-- 键盘用户首个焦点即可跳过侧栏直达正文 -->
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <!-- 全局提示的屏幕阅读器播报区（视觉隐藏但仍可被朗读） -->
@@ -14,7 +14,7 @@
           <div class="seal">启明</div>
           <div class="brand-copy">
             <b>启明AI</b>
-            <span>{{ auth.user?.orgName || '教育机构' }}</span>
+            <span v-if="isPlatformConsole" class="platform-brand-sub">平台控制台</span>
           </div>
         </router-link>
         <nav class="board-tabs" aria-label="业务板块">
@@ -36,15 +36,18 @@
           <i v-if="messageUnread > 0" class="top-action-badge" aria-hidden="true">{{ messageUnread > 99 ? '99+' : messageUnread }}</i>
         </router-link>
         <span class="tag tag-plain today">{{ today }}</span>
-        <select v-if="campusSwitcher && campuses.length > 1" v-model="campusId" class="campus-select"
+        <select v-if="campusSwitcher && campuses.length > 1 && !isPlatformConsole" v-model="campusId" class="campus-select"
                 title="切换校区，数据按校区过滤" @change="changeCampus">
           <option v-if="canViewAllReports" value="">全部校区</option>
           <option v-for="c in campuses" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
         </select>
-        <span v-if="auth.user?.platformAdmin && activeOrgName" class="tag tag-cinnabar org-tag">
-          当前企业：{{ activeOrgName }}
+        <span v-if="isPlatformConsole" class="tag platform-console-chip">平台控制台 · 跨企业视图</span>
+        <span v-else-if="orgContextName" class="tag org-context-tag" :class="{ 'tag-cinnabar': auth.user?.platformAdmin }"
+              :title="auth.user?.platformAdmin ? '当前查看企业，仅影响业务页面，不代表微信客服授权托管' : '当前企业上下文'">
+          {{ auth.user?.platformAdmin ? '当前查看企业' : '当前企业' }}：{{ orgContextName }}
         </span>
-        <router-link v-if="wecomManage" to="/pc/wecom" class="status-pill" :class="wecomTone">
+        <router-link v-if="wecomManage && !isPlatformConsole" to="/pc/wecom" class="status-pill" :class="wecomTone"
+                     :title="wecomLoading ? '正在检测当前企业的企业微信接入状态' : '当前企业的企业微信接入状态'">
           <i></i>{{ wecomText }}
         </router-link>
         <router-link v-else-if="auth.user?.role === 'SALES'" to="/pc/wecom" class="status-pill pill-on"
@@ -65,7 +68,7 @@
     <div class="shell-body">
       <aside class="side">
         <div class="side-board">
-          <span class="side-eyebrow">当前板块</span>
+          <span class="side-eyebrow">{{ isPlatformConsole ? '平台视图' : '当前板块' }}</span>
           <b>{{ activeBoard.title || '业务菜单' }}</b>
         </div>
         <div class="nav-search">
@@ -73,19 +76,46 @@
         </div>
         <nav class="nav" aria-label="当前板块菜单">
           <div v-if="menuKeyword" class="nav-result-label">搜索结果 · {{ sideItems.length }} 项</div>
-          <router-link v-for="item in sideItems" :key="item.path" :to="item.path" class="nav-item"
-                       :class="{ on: route.path === item.path }" @click="menuKeyword = ''"
-                       :aria-label="item.label
-                         + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
-                         + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
-            <Icon :name="item.icon" :size="17" />
-            <span>{{ item.label }}</span>
-            <em v-if="menuKeyword && item.boardTitle" class="nav-board-tag">{{ item.boardTitle }}</em>
-            <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
-            <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
-              {{ wecomUnread > 99 ? '99+' : wecomUnread }}
-            </i>
-          </router-link>
+          <template v-for="section in navDisplaySections" :key="section.key">
+            <div v-if="section.showTitle" class="nav-section-head">
+              <button type="button" class="nav-section-btn" :disabled="!section.collapsible"
+                      :aria-expanded="section.collapsed ? 'false' : 'true'"
+                      @click="section.collapsible && toggleSection(section.key)">
+                <span>{{ section.title }}</span>
+                <i v-if="section.collapsible" class="nav-section-caret"
+                   :class="{ collapsed: section.collapsed }" aria-hidden="true"></i>
+              </button>
+            </div>
+            <template v-if="!section.collapsed">
+              <div v-for="item in section.items" :key="item.path" class="nav-item-wrap"
+                   :class="{ on: route.path === item.path }">
+                <router-link :to="item.path" class="nav-item"
+                             :class="{ on: route.path === item.path }" @click="menuKeyword = ''"
+                             :aria-label="item.label
+                               + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
+                               + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
+                  <Icon :name="item.icon" :size="17" />
+                  <span>{{ item.label }}</span>
+                  <span v-if="((menuKeyword || item.pinned) && item.boardTitle) || (item.path === '/pc/checkin' && pending > 0) || (item.path === '/pc/wecom' && wecomUnread > 0)"
+                        class="nav-meta">
+                    <em v-if="(menuKeyword || item.pinned) && item.boardTitle" class="nav-board-tag">
+                      {{ item.boardTitle }}{{ item.sectionTitle ? ' · ' + item.sectionTitle : '' }}
+                    </em>
+                    <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
+                    <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
+                      {{ wecomUnread > 99 ? '99+' : wecomUnread }}
+                    </i>
+                  </span>
+                </router-link>
+                <button v-if="!menuKeyword" type="button" class="nav-pin" :class="{ active: isFavorite(item.path) }"
+                        :aria-label="isFavorite(item.path) ? '取消置顶 ' + item.label : '置顶 ' + item.label"
+                        :title="isFavorite(item.path) ? '取消置顶' : '置顶到我的收藏'"
+                        @click.prevent.stop="toggleFavorite(item)">
+                  {{ isFavorite(item.path) ? '★' : '☆' }}
+                </button>
+              </div>
+            </template>
+          </template>
           <div v-if="!sideItems.length" class="small muted nav-empty">没有匹配的菜单</div>
         </nav>
 
@@ -160,20 +190,47 @@
             <b>{{ menuKeyword ? sideItems.length + ' 项' : (activeBoard.title || '业务菜单') }}</b>
           </div>
           <nav class="nav" aria-label="当前板块菜单">
-            <router-link v-for="item in sideItems" :key="item.path" :to="item.path" class="nav-item"
-                         :class="{ on: route.path === item.path }"
-                         @click="menuOpen = false; menuKeyword = ''"
-                         :aria-label="item.label
-                           + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
-                           + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
-              <Icon :name="item.icon" :size="17" />
-              <span>{{ item.label }}</span>
-              <em v-if="menuKeyword && item.boardTitle" class="nav-board-tag">{{ item.boardTitle }}</em>
-              <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
-              <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
-                {{ wecomUnread > 99 ? '99+' : wecomUnread }}
-              </i>
-            </router-link>
+            <template v-for="section in navDisplaySections" :key="section.key">
+              <div v-if="section.showTitle" class="nav-section-head">
+                <button type="button" class="nav-section-btn" :disabled="!section.collapsible"
+                        :aria-expanded="section.collapsed ? 'false' : 'true'"
+                        @click="section.collapsible && toggleSection(section.key)">
+                  <span>{{ section.title }}</span>
+                  <i v-if="section.collapsible" class="nav-section-caret"
+                     :class="{ collapsed: section.collapsed }" aria-hidden="true"></i>
+                </button>
+              </div>
+              <template v-if="!section.collapsed">
+                <div v-for="item in section.items" :key="item.path" class="nav-item-wrap"
+                     :class="{ on: route.path === item.path }">
+                  <router-link :to="item.path" class="nav-item"
+                               :class="{ on: route.path === item.path }"
+                               @click="menuOpen = false; menuKeyword = ''"
+                               :aria-label="item.label
+                                 + (item.path === '/pc/checkin' && pending > 0 ? '，' + pending + ' 条待处理' : '')
+                                 + (item.path === '/pc/wecom' && wecomUnread > 0 ? '，' + wecomUnread + ' 条未读' : '')">
+                    <Icon :name="item.icon" :size="17" />
+                    <span>{{ item.label }}</span>
+                    <span v-if="((menuKeyword || item.pinned) && item.boardTitle) || (item.path === '/pc/checkin' && pending > 0) || (item.path === '/pc/wecom' && wecomUnread > 0)"
+                          class="nav-meta">
+                      <em v-if="(menuKeyword || item.pinned) && item.boardTitle" class="nav-board-tag">
+                        {{ item.boardTitle }}{{ item.sectionTitle ? ' · ' + item.sectionTitle : '' }}
+                      </em>
+                      <i v-if="item.path === '/pc/checkin' && pending > 0" class="nav-dot" aria-hidden="true">{{ pending }}</i>
+                      <i v-else-if="item.path === '/pc/wecom' && wecomUnread > 0" class="nav-dot" aria-hidden="true">
+                        {{ wecomUnread > 99 ? '99+' : wecomUnread }}
+                      </i>
+                    </span>
+                  </router-link>
+                  <button v-if="!menuKeyword" type="button" class="nav-pin" :class="{ active: isFavorite(item.path) }"
+                          :aria-label="isFavorite(item.path) ? '取消置顶 ' + item.label : '置顶 ' + item.label"
+                          :title="isFavorite(item.path) ? '取消置顶' : '置顶到我的收藏'"
+                          @click.prevent.stop="toggleFavorite(item)">
+                    {{ isFavorite(item.path) ? '★' : '☆' }}
+                  </button>
+                </div>
+              </template>
+            </template>
             <div v-if="!sideItems.length" class="small muted nav-empty">没有匹配的菜单</div>
           </nav>
           <div class="side-foot">
@@ -240,6 +297,8 @@ const quota = ref({})
 const features = ref({})
 const pending = ref(0)
 const wecom = ref({})
+const wecomLoading = ref(true)
+const wecomLoadError = ref(false)
 // 企微个人未读：与会话列表、移动端同一口径（/api/wecom/unread-summary）
 const wecomUnread = ref(0)
 let wecomTimer = null
@@ -266,104 +325,262 @@ const menuKeyword = ref('')
 const activeBoardTitle = ref('')
 const campusSwitcher = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
 
-// 左侧菜单按业务过程（引流 → 线索 → 试听 → 物料 → 数据）排列，再进入内容与教务
+// 左侧菜单按业务板块 → 子分组组织；用户可通过菜单右侧星标自行置顶到「我的置顶」
 const navGroups = [
   {
     title: '概览',
-    items: [
-      { path: '/pc/dashboard', label: '经营工作台', icon: 'dashboard' },
-      { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
-      { path: '/pc/month-close', label: '月结锁定', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] },
-      { path: '/pc/pay-reconcile', label: '支付对账', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
-      { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] }
+    sections: [
+      {
+        title: '经营看板',
+        items: [
+          { path: '/pc/dashboard', label: '经营工作台', icon: 'dashboard' },
+          { path: '/pc/risk-alerts', label: '学员风险预警', icon: 'bell', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/reports', label: '教务报表', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] },
+          { path: '/pc/tv', label: '数据大屏', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN'] }
+        ]
+      },
+      {
+        title: '财务核对',
+        items: [
+          { path: '/pc/month-close', label: '月结锁定', icon: 'chart', roles: ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'] },
+          { path: '/pc/pay-reconcile', label: '支付对账', icon: 'chart', roles: ['BOSS', 'FINANCE', 'PLATFORM_ADMIN'] }
+        ]
+      }
     ]
   },
   {
     title: '招生与营销',
-    items: [
-      { path: '/pc/leads', label: '线索公海', icon: 'leads', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/trials', label: '试听转化', icon: 'target', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/channels', label: '渠道活码', icon: 'channel', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/intake', label: '线索接入', icon: 'data', roles: ['BOSS', 'PLATFORM_ADMIN'], feature: 'multi_intake' },
-      { path: '/pc/dormant', label: '沉睡客户', icon: 'bell', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/wecom', label: '企微会话', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/quality', label: '企微质检', icon: 'check', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'ai_quality' },
-      { path: '/pc/scripts', label: '销售话术库', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'script_library' },
-      { path: '/pc/referrals', label: '转介绍奖励', icon: 'gift', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/assets', label: '礼品与体验课', icon: 'gift', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/marketing', label: '内容工厂', icon: 'marketing', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
-      { path: '/pc/marketing-data', label: '营销数据', icon: 'data', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] }
+    sections: [
+      {
+        title: '线索与跟进',
+        items: [
+          { path: '/pc/leads', label: '线索池', icon: 'leads', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/trials', label: '试听转化', icon: 'target', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/dormant', label: '沉睡客户', icon: 'bell', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/wecom', label: '微信客服会话', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/quality', label: '企微 AI 质检', icon: 'check', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'ai_quality' },
+          { path: '/pc/scripts', label: '销售话术库', icon: 'chat', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], feature: 'script_library' }
+        ]
+      },
+      {
+        title: '渠道与营销',
+        items: [
+          { path: '/pc/channels', label: '渠道活码', icon: 'channel', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/intake', label: '线索接入', icon: 'data', roles: ['BOSS', 'PLATFORM_ADMIN'], feature: 'multi_intake' },
+          { path: '/pc/referrals', label: '转介绍奖励', icon: 'gift', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/assets', label: '礼品与体验课', icon: 'gift', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/marketing', label: '内容工厂', icon: 'marketing', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] },
+          { path: '/pc/marketing-data', label: '营销数据', icon: 'data', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] }
+        ]
+      }
     ]
   },
   {
     title: '教学教务',
-    items: [
-      { path: '/pc/courses', label: '课程与教材', icon: 'book', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/coursewares', label: '课件库', icon: 'book', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'], feature: 'courseware' },
-      { path: '/pc/lessons', label: 'AI 助教备课', icon: 'lessons', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/classes', label: '班级与排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/schedule-board', label: '智能排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/one-on-one', label: '1 对 1 排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/students', label: '学员档案', icon: 'students', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/leave', label: '请假审批', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/notices', label: '上课提醒', icon: 'bell', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/makeups', label: '补课管理', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+    sections: [
+      {
+        title: '课程与排课',
+        items: [
+          { path: '/pc/courses', label: '课程与教材', icon: 'book', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/coursewares', label: '课件库', icon: 'book', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'], feature: 'courseware' },
+          { path: '/pc/lessons', label: 'AI 助教备课', icon: 'lessons', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/classes', label: '班级与排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/schedule-board', label: '智能排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/one-on-one', label: '1 对 1 排课', icon: 'clock', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+        ]
+      },
+      {
+        title: '学员与教务',
+        items: [
+          { path: '/pc/students', label: '学员档案', icon: 'students', roles: ['BOSS', 'SALES', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/leave', label: '请假审批', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/notices', label: '上课提醒', icon: 'bell', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/makeups', label: '补课管理', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+        ]
+      }
     ]
   },
   {
     title: '家校服务',
-    items: [
-      { path: '/pc/checkin', label: '打卡纠音', icon: 'checkin', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/feedback', label: '课后反馈', icon: 'feedback', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/homework', label: '作业批改', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/album', label: '课堂相册', icon: 'image', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/assessments', label: '课后测验成绩', icon: 'check', roles: ['BOSS', 'TEACHER', 'SALES', 'PLATFORM_ADMIN'], feature: 'post_assessment' },
-      { path: '/pc/assessment', label: '新生潜能测评', icon: 'assessment', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/growth', label: '成长档案', icon: 'growth', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/survey', label: '满意度调查', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
-      { path: '/pc/parent-meetings', label: '家长会记录', icon: 'chat', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+    sections: [
+      {
+        title: '日常互动',
+        items: [
+          { path: '/pc/checkin', label: '打卡纠音', icon: 'checkin', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/feedback', label: '课后反馈', icon: 'feedback', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/homework', label: '作业批改', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/album', label: '课堂相册', icon: 'image', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+        ]
+      },
+      {
+        title: '评估与沟通',
+        items: [
+          { path: '/pc/assessments', label: '课后测验成绩', icon: 'check', roles: ['BOSS', 'TEACHER', 'SALES', 'PLATFORM_ADMIN'], feature: 'post_assessment' },
+          { path: '/pc/assessment', label: '新生潜能测评', icon: 'assessment', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/growth', label: '成长档案', icon: 'growth', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/survey', label: '满意度调查', icon: 'check', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] },
+          { path: '/pc/parent-meetings', label: '家长会记录', icon: 'chat', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+        ]
+      }
     ]
   },
   {
     title: '财务与经营',
-    items: [
-      { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'FINANCE', 'PLATFORM_ADMIN'] },
-      { path: '/pc/promotions', label: '优惠方案', icon: 'renew', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/shop', label: '报名商城', icon: 'channel', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/payroll', label: '教师课酬', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/inventory', label: '物资与采购', icon: 'work', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+    sections: [
+      {
+        title: '收入与收费',
+        items: [
+          { path: '/pc/orders', label: '收费与课时', icon: 'work', roles: ['BOSS', 'SALES', 'FINANCE', 'PLATFORM_ADMIN'] },
+          { path: '/pc/promotions', label: '优惠方案', icon: 'renew', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/shop', label: '报名商城', icon: 'channel', roles: ['BOSS', 'PLATFORM_ADMIN'] }
+        ]
+      },
+      {
+        title: '成本与物资',
+        items: [
+          { path: '/pc/payroll', label: '教师课酬', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/inventory', label: '物资与采购', icon: 'work', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] }
+        ]
+      }
     ]
   },
   {
     title: '校区与系统',
-    items: [
-      { path: '/pc/campuses', label: '校区管理', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/staff', label: '角色与员工', icon: 'students', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/wechat-mp', label: '微信触达', icon: 'bell', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/knowledge', label: '机构知识库', icon: 'book', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/import', label: '数据导入', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/credits', label: 'AI 积分与套餐', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/settings', label: '系统设置', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-      { path: '/pc/platform', label: '平台管理', icon: 'work', platform: true }
+    sections: [
+      {
+        title: '校区与权限',
+        items: [
+          { path: '/pc/campuses', label: '校区管理', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/staff', label: '角色与员工', icon: 'students', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/settings', label: '系统设置', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] }
+        ]
+      },
+      {
+        title: '数据与工具',
+        items: [
+          { path: '/pc/wechat-mp', label: '家校触达', icon: 'bell', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/knowledge', label: '机构知识库', icon: 'book', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/import', label: '数据导入', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/credits', label: 'AI 积分与套餐', icon: 'wallet', roles: ['BOSS', 'PLATFORM_ADMIN'] }
+        ]
+      }
+    ]
+  },
+  {
+    title: '平台控制台',
+    platformOnly: true,
+    sections: [
+      {
+        title: '平台运营',
+        items: [
+          { path: '/pc/platform', label: '平台管理', icon: 'work', platform: true }
+        ]
+      }
     ]
   }
 ]
 
 // 菜单可见性不再做第二层角色过滤：校长/平台管理员全量，其余角色严格按「角色与权限」勾选的菜单展示
 const visibleGroups = computed(() => navGroups
-  .map((group) => ({
-    title: group.title,
-    items: group.items.filter((item) => {
-      if (item.platform && !auth.user?.platformAdmin) return false
-      // 套餐未开通的功能不显示入口；后端同样会校验，避免直接调用接口绕过
-      if (item.feature && features.value[item.feature] === false) return false
-      if (!isFullAccessRole.value && item.path !== '/pc/dashboard' && !permissionMenus.value.includes(item.path)) {
-        return false
-      }
-      return true
-    })
-  }))
+  .filter((group) => !group.platformOnly || auth.user?.platformAdmin)
+  .map((group) => {
+    const sections = (group.sections || []).map((section) => ({
+      title: section.title || '',
+      items: section.items.filter((item) => {
+        if (item.platform && !auth.user?.platformAdmin) return false
+        // 套餐未开通的功能不显示入口；后端同样会校验，避免直接调用接口绕过
+        if (item.feature && features.value[item.feature] === false) return false
+        if (!isFullAccessRole.value && item.path !== '/pc/dashboard' && !permissionMenus.value.includes(item.path)) {
+          return false
+        }
+        return true
+      })
+    })).filter((section) => section.items.length > 0)
+    return {
+      title: group.title,
+      sections,
+      items: sections.flatMap((section) => section.items)
+    }
+  })
   .filter((group) => group.items.length > 0))
+
+// 子分组折叠状态（记住用户选择；当前路由所在分组强制展开）
+const collapsedSectionKeys = ref((() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem('qm_nav_collapsed_sections') || '[]')
+    return Array.isArray(raw) ? raw : []
+  } catch (e) {
+    return []
+  }
+})())
+const toggleSection = (key) => {
+  const next = collapsedSectionKeys.value.includes(key)
+    ? collapsedSectionKeys.value.filter((item) => item !== key)
+    : [...collapsedSectionKeys.value, key]
+  collapsedSectionKeys.value = next
+  try {
+    localStorage.setItem('qm_nav_collapsed_sections', JSON.stringify(next))
+  } catch (e) { /* 隐私模式下忽略存储失败 */ }
+}
+// 用户自定义置顶：不预设“重点”，由用户自己收藏常用菜单
+const FAVORITES_KEY = 'qm_nav_favorites'
+const favoritePaths = ref((() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]')
+    return Array.isArray(raw) ? raw.filter((path) => typeof path === 'string') : []
+  } catch (e) {
+    return []
+  }
+})())
+const isFavorite = (path) => favoritePaths.value.includes(path)
+const toggleFavorite = (item) => {
+  const path = typeof item === 'string' ? item : item?.path
+  if (!path) return
+  const pinned = !favoritePaths.value.includes(path)
+  const next = pinned ? [...favoritePaths.value, path] : favoritePaths.value.filter((p) => p !== path)
+  favoritePaths.value = next
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify(next))
+  } catch (e) { /* 隐私模式下忽略存储失败 */ }
+  notify(pinned ? `已置顶「${item.label || path}」` : `已取消置顶「${item.label || path}」`)
+}
+const pinnedItems = computed(() => {
+  const visible = new Map()
+  visibleGroups.value.forEach((group) => (group.sections || []).forEach((section) => section.items.forEach((item) => {
+    visible.set(item.path, { ...item, boardTitle: group.title, sectionTitle: section.title, pinned: true })
+  })))
+  return favoritePaths.value.map((path) => visible.get(path)).filter(Boolean)
+})
+const navDisplaySections = computed(() => {
+  const keyword = menuKeyword.value.trim()
+  if (keyword) {
+    return [{ key: 'search', title: '', showTitle: false, collapsed: false, collapsible: false, items: sideItems.value }]
+  }
+  const board = activeBoard.value || { title: '', sections: [] }
+  const sections = board.sections || []
+  const multiple = sections.length > 1
+  const mapped = sections.map((section) => {
+    const key = `${board.title}::${section.title}`
+    const hasActive = section.items.some((item) => item.path === route.path)
+    const collapsed = !!section.title && !hasActive && collapsedSectionKeys.value.includes(key)
+    return {
+      ...section,
+      key,
+      showTitle: multiple && !!section.title,
+      collapsed,
+      collapsible: !hasActive
+    }
+  })
+  if (!pinnedItems.value.length) return mapped
+  return [{
+    key: 'pinned',
+    title: '我的置顶',
+    showTitle: true,
+    collapsed: false,
+    collapsible: false,
+    items: pinnedItems.value
+  }, ...mapped]
+})
 
 // 隐藏子页面（不在菜单里但属于某个板块）也要让顶部板块高亮正确
 const boardAliases = {
@@ -384,10 +601,13 @@ const sideItems = computed(() => {
   const matched = []
   visibleGroups.value.forEach((group) => {
     const groupMatch = group.title.toLowerCase().includes(keyword)
-    group.items.forEach((item) => {
-      if (groupMatch || item.label.toLowerCase().includes(keyword)) {
-        matched.push({ ...item, boardTitle: group.title })
-      }
+    ;(group.sections || []).forEach((section) => {
+      const sectionMatch = section.title.toLowerCase().includes(keyword)
+      section.items.forEach((item) => {
+        if (groupMatch || sectionMatch || item.label.toLowerCase().includes(keyword)) {
+          matched.push({ ...item, boardTitle: group.title, sectionTitle: section.title })
+        }
+      })
     })
   })
   return matched
@@ -409,8 +629,16 @@ const boardTitleForPath = (path) => {
   if (alias && visibleGroups.value.some((group) => group.title === alias)) return alias
   return ''
 }
-const activeOrgName = computed(() => {
-  if (!auth.user?.platformAdmin) return ''
+// 平台管理是跨企业控制台，与机构视图做明显区分
+const isPlatformConsole = computed(() => route.path === '/pc/platform')
+const orgContextName = computed(() => {
+  if (auth.user?.platformAdmin) {
+    const activeId = localStorage.getItem('qm_active_org')
+    if (activeId && String(activeId) !== String(auth.user?.orgId)) {
+      return localStorage.getItem('qm_active_org_name') || `企业 #${activeId}`
+    }
+    return auth.user?.orgName || ''
+  }
   return auth.user?.orgName || ''
 })
 const wecomManage = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
@@ -484,12 +712,16 @@ const usedPercent = computed(() => {
   return Math.min(100, Math.round(((quota.value.used || 0) / capacity) * 100))
 })
 const wecomText = computed(() => {
-  if (!wecom.value.configured) return '企业微信未接入'
-  if (wecom.value.autoReply === 0) return '企业微信已接入 · 人工接待'
-  if (!quota.value.modelConfigured) return '企业微信已接入 · AI模板接待'
-  return '企业微信已接入 · AI接待中'
+  if (wecomLoading.value) return '本企业：企微状态检测中…'
+  if (wecomLoadError.value) return '本企业：企微状态获取失败'
+  if (!wecom.value.configured) return '本企业：企业微信未接入'
+  if (wecom.value.autoReply === 0) return '本企业：已接入 · 人工接待'
+  if (!quota.value.modelConfigured) return '本企业：已接入 · AI模板接待'
+  return '本企业：已接入 · AI接待中'
 })
 const wecomTone = computed(() => {
+  if (wecomLoading.value) return 'pill-loading'
+  if (wecomLoadError.value) return 'pill-warn'
   if (!wecom.value.configured) return 'pill-off'
   return wecom.value.autoReply === 0 ? 'pill-warn' : 'pill-on'
 })
@@ -616,13 +848,14 @@ onMounted(async () => {
   } catch (e) {
     /* 套餐开关加载失败时按全部显示，避免误藏菜单 */
   }
-  try {
-    if (wecomManage.value) {
+  if (wecomManage.value) {
+    try {
       wecom.value = (await api.wecomConfig()) || {}
+    } catch (e) {
+      wecomLoadError.value = true
     }
-  } catch (e) {
-    /* 企微未配置时忽略 */
   }
+  wecomLoading.value = false
   await loadWecomUnread()
   window.addEventListener('qm-wecom-unread', onWecomUnread)
   window.addEventListener('focus', onWecomFocus)
@@ -687,12 +920,40 @@ onBeforeUnmount(() => {
 .nav-search .input::placeholder { color: var(--sidebar-muted); }
 .nav-result-label { padding: 6px 8px 8px; font-size: 10.5px; color: var(--sidebar-muted); }
 .nav-empty { padding: 12px 10px; color: var(--sidebar-muted) !important; }
+.nav-item-wrap { position: relative; }
+.nav-item-wrap .nav-item { padding-right: 30px; }
+.nav-item-wrap .nav-item > span:not(.nav-meta) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 9px 11px; border-radius: var(--r-sm); font-size: 13.5px; color: var(--sidebar-item); transition: .16s; position: relative; }
 .nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .nav-item.on { background: var(--pine-hover); color: #fff; font-weight: 600; }
-.nav-board-tag { margin-left: auto; font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--sidebar-input-bg); color: var(--sidebar-muted); white-space: nowrap; max-width: 72px; overflow: hidden; text-overflow: ellipsis; }
+/* 用户自行置顶：悬停/聚焦/已置顶时显示星标按钮 */
+.nav-pin { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--sidebar-muted); font-size: 13px; line-height: 1; cursor: pointer; opacity: .45; transition: .16s; }
+.nav-item-wrap:hover .nav-pin, .nav-item-wrap:focus-within .nav-pin, .nav-pin.active { opacity: 1; }
+.nav-pin:hover { background: rgba(255,255,255,.1); color: #F5D79B; }
+.nav-pin.active { color: #F5D79B; }
+.nav-pin:focus-visible { outline: 2px solid #F5D79B; outline-offset: 1px; }
+.nav-board-tag { margin-left: auto; font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--sidebar-input-bg); color: var(--sidebar-muted); white-space: nowrap; max-width: 132px; overflow: hidden; text-overflow: ellipsis; }
 .nav-dot { margin-left: auto; background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; font-style: normal; }
 .nav-item .nav-board-tag + .nav-dot { margin-left: 4px; }
+.nav-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 112px; }
+.nav-meta .nav-board-tag, .nav-meta .nav-dot { margin-left: 0; }
+.nav-meta .nav-board-tag { max-width: 100%; }
+/* 左侧二级分组头：弱化展示，可折叠；当前路由所在分组强制展开 */
+.nav-section-head { margin-top: 8px; }
+.nav-section-head:first-child { margin-top: 0; }
+.nav-section-btn {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  border: 0; background: transparent; padding: 5px 8px; border-radius: 6px;
+  font-size: 10.5px; letter-spacing: .06em; color: inherit; opacity: .62; cursor: pointer;
+}
+.nav-section-btn:hover { opacity: .9; background: rgba(128, 128, 128, .08); }
+.nav-section-btn:disabled { cursor: default; }
+.nav-section-btn:disabled:hover { background: transparent; opacity: .62; }
+.nav-section-caret {
+  width: 6px; height: 6px; flex: none; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg); transition: transform .16s ease; margin-right: 2px;
+}
+.nav-section-caret.collapsed { transform: rotate(-45deg); }
 /* 招生顾问顶栏的企微未读数：跟在文案后面，不改变 pill 高度 */
 .pill-badge { font-style: normal; background: var(--cinnabar); color: #fff; font-size: 10px; line-height: 15px; border-radius: 999px; padding: 0 5px; }
 .side-foot { border-top: 1px solid rgba(255,255,255,.09); padding-top: 14px; }
@@ -706,7 +967,14 @@ onBeforeUnmount(() => {
 .user-row .meta span { font-size: 10.5px; color: var(--sidebar-muted); display: block; }
 .user-row .btn { color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.org-tag { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-context-tag, .platform-console-chip { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.platform-console-chip { background: #3b2a12; color: #F5D79B; border: 1px solid #8a6a2f; font-weight: 600; }
+.platform-brand-sub { color: #B8862F !important; font-weight: 600; }
+/* 平台控制台使用独立视觉皮肤：与机构视图明显区分，避免误以为在修改当前机构 */
+.shell.platform-console .topbar { background: #FBF4E2; border-bottom-color: #C99A3E; box-shadow: inset 0 -3px 0 #C99A3E; }
+.shell.platform-console .side { background: #2b2114; }
+.shell.platform-console .side-board { border-bottom-color: rgba(245, 215, 155, .25); }
+.shell.platform-console .main { background: #FDFBF6; }
 .status-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); white-space: nowrap; transition: .16s; }
 .status-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .status-pill.pill-on { border-color: #CFE0D6; background: #F7FBF8; color: var(--pine); }
@@ -714,6 +982,10 @@ onBeforeUnmount(() => {
 .status-pill.pill-warn { border-color: var(--info-border); background: #FDF9F0; color: var(--amber); }
 .status-pill.pill-warn i { background: var(--amber); }
 .status-pill.pill-off i { background: var(--ink-3); }
+.status-pill.pill-loading { border-style: dashed; background: #F7F7F4; color: var(--ink-3); }
+.status-pill.pill-loading i { background: var(--ink-3); animation: pillPulse 1.1s ease-in-out infinite; }
+@keyframes pillPulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .status-pill.pill-loading i { animation: none; } }
 .status-pill:hover { border-color: var(--pine); }
 /* 顶栏固定入口：待办 / 消息（唯一入口，不再重复出现在左侧菜单） */
 .top-action { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: .16s; }
@@ -749,10 +1021,11 @@ onBeforeUnmount(() => {
   .topbar-left { flex: 1 1 auto; flex-wrap: nowrap; gap: 10px; }
   .board-tabs { display: none; }
   .topbar-actions { width: auto; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; }
-  .org-tag { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .org-context-tag, .platform-console-chip { max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (max-width: 700px) {
-  .today, .status-pill, .org-tag { display: none; }
+  .today, .status-pill, .org-context-tag { display: none; }
+  .platform-console-chip { font-size: 10.5px; padding: 0 6px; max-width: 40vw; }
   .topbar { padding: 8px 12px; }
   .topbar .brand-copy span { display: none; }
   .campus-select { max-width: 110px; }

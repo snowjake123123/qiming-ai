@@ -134,12 +134,14 @@
             <div v-if="cloneEngines.length" class="engine-tabs">
               <button v-for="e in cloneEngines" :key="e.code" type="button" class="engine-tab"
                       :class="{ on: cloneEngine === e.code }" :disabled="!e.available || cloneWorking || cloneSubmitting"
-                      @click="cloneEngine = e.code">
+                      :title="e.denyReason || ''" @click="cloneEngine = e.code">
                 <div class="engine-tab-head">
                   <b>{{ e.name }}</b>
-                  <span class="engine-eta">{{ e.available ? e.eta : '未配置' }}</span>
+                  <span class="engine-eta">
+                    {{ !e.technicalAvailable ? '未配置' : (!e.allowed ? '未开通' : `${e.unitPrice} 积分/${e.unitName}`) }}
+                  </span>
                 </div>
-                <span class="engine-desc">{{ e.desc }}</span>
+                <span class="engine-desc">{{ e.denyReason || e.desc }}</span>
               </button>
             </div>
 
@@ -185,12 +187,35 @@
                     {{ cloneUploading ? '上传中…' : (clonePhotoUrl ? '更换照片' : '上传照片') }}
                   </button>
                 </div>
-                <div class="small muted" style="text-align: center">建议正脸、光线充足、竖版照片</div>
+                <div class="small muted" style="text-align: center">上传后自动检测照片质量，并按正脸、清晰、光线、背景给出建议</div>
                 <input ref="cameraInput" type="file" accept="image/*" capture="user" style="display: none" @change="onClonePhotoPicked" />
                 <input ref="albumInput" type="file" accept="image/*" style="display: none" @change="onClonePhotoPicked" />
               </div>
 
               <div class="clone-form">
+                <div v-if="clonePhotoChecking" class="clone-quality checking">正在检测照片质量…</div>
+                <div v-else-if="clonePhotoQuality" class="clone-quality" :class="clonePhotoQuality.level.toLowerCase()">
+                  <div class="row">
+                    <b>照片检测：{{ cloneQualityLabel(clonePhotoQuality.level) }}</b>
+                    <span class="tag" :class="cloneQualityTag(clonePhotoQuality.level)">{{ clonePhotoQuality.score }} 分</span>
+                    <span class="spacer"></span>
+                    <span class="small muted">{{ clonePhotoQuality.width }}×{{ clonePhotoQuality.height }}</span>
+                  </div>
+                  <div v-if="clonePhotoQuality.issues?.length" class="clone-quality-list">
+                    <div v-for="it in clonePhotoQuality.issues" :key="it.code"
+                         class="clone-quality-item" :class="{ blocking: it.blocking }">
+                      <b>{{ it.blocking ? '需要重拍' : '优化建议' }} · {{ it.label }}</b>
+                      <span>{{ it.advice }}</span>
+                    </div>
+                  </div>
+                  <div class="small muted">{{ clonePhotoQuality.summary }}</div>
+                </div>
+                <div v-if="cloneMeta.shootingTips?.length && (!clonePhotoQuality || clonePhotoQuality.level !== 'PASS')" class="clone-tips">
+                  <span v-for="tip in cloneMeta.shootingTips" :key="tip.title">
+                    <b>{{ tip.title }}：</b>{{ tip.desc }}
+                  </span>
+                </div>
+
                 <div class="field-row">
                   <div class="field">
                     <label>称呼 / 署名</label>
@@ -202,16 +227,42 @@
                   </div>
                 </div>
                 <div class="field" style="margin-top: 10px">
-                  <label>口播文案 <span class="muted">（{{ cloneScript.length }}/150）</span></label>
+                  <label>配音音色</label>
+                  <div class="voice-grid">
+                    <button v-for="v in cloneVoices" :key="v.code" type="button" class="voice-chip"
+                            :class="{ on: cloneVoiceCode === v.code }" :disabled="cloneWorking || cloneSubmitting"
+                            @click="cloneVoiceCode = v.code">
+                      <b>{{ v.name }}</b>
+                      <span>{{ v.description }}</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="field" style="margin-top: 10px">
+                  <label>口播文案 <span class="muted">（{{ cloneScript.length }}/{{ cloneMeta.maxChars || 150 }} 字左右，最多 150 字）</span></label>
                   <textarea v-model="cloneScript" class="textarea" rows="5" maxlength="150"
-                            placeholder="输入想让数字人念出来的口播文案，6~150 个字"
+                            placeholder="输入想让数字人念出来的口播文案，6~150 个字；预计时长超过单条上限会提示缩短"
                             @input="cloneScriptAuto = false"></textarea>
                 </div>
                 <div v-if="selectedTemplate" class="small muted" style="margin-top: 8px">
                   <b>{{ selectedTemplate.name }}</b>：{{ selectedTemplate.description }}
                 </div>
+                <div class="clone-estimate" :class="{ bad: cloneEstimate && (!cloneEstimate.valid || !cloneEstimate.allowed || !cloneEstimate.enough) }">
+                  <template v-if="cloneEstimateLoading">正在计算预计时长与扣费…</template>
+                  <template v-else-if="cloneEstimate">
+                    <div v-if="cloneEstimate.valid" class="row">
+                      <span>预计时长 <b>{{ cloneEstimate.estimatedSeconds }} 秒</b></span>
+                      <span>预计扣费 <b>{{ cloneEstimate.estimatedCredits }} 积分</b></span>
+                      <span class="spacer"></span>
+                      <span class="small muted">{{ cloneEstimate.unitPrice }} 积分/{{ cloneEstimate.unitName }} · 机构余 {{ cloneEstimate.remainingCredits }} 积分</span>
+                    </div>
+                    <div v-if="!cloneEstimate.allowed" class="clone-estimate-msg">{{ cloneEstimate.denyReason || '当前岗位暂未开通该生成方式' }}</div>
+                    <div v-else-if="!cloneEstimate.valid || cloneEstimate.exceeded || !cloneEstimate.enough" class="clone-estimate-msg">{{ cloneEstimate.message || '暂不可生成' }}</div>
+                    <div v-else class="small muted">按成片秒数扣 AI 积分，当前版本输出时长与预估一致</div>
+                  </template>
+                  <template v-else>填写文案后显示预计时长与扣费</template>
+                </div>
                 <button class="btn btn-primary" style="margin-top: 12px"
-                        :disabled="!clonePhotoUrl || !cloneScript.trim() || cloneSubmitting || cloneWorking || cloneUploading"
+                        :disabled="!cloneCanGenerate"
                         @click="generateClone">
                   <Icon name="spark" :size="14" />
                   {{ cloneWorking ? '正在生成…' : (cloneSubmitting ? '提交中…' : '生成克隆人视频') }}
@@ -221,8 +272,9 @@
                     调用火山 OmniHuman 2.0 生成真实口型、表情与头部动作，再叠加模板字幕与包装；{{ cloneEngineInfo?.eta }}，生成期间可离开页面，完成后自动刷新结果。
                   </template>
                   <template v-else>
-                    本地合成 9:16 竖屏口播视频：照片推镜、自动配音、字幕与模板包装，{{ cloneEngineInfo?.eta || '约 10 秒' }}，生成后可下载或加入内容队列。
+                    本地合成 9:16 竖屏口播视频：照片推镜、自动配音、字幕与模板包装，{{ cloneEngineInfo?.eta || '约 10 秒' }}，价格更低，可作为口型同步的低价替代。
                   </template>
+                  单条最长 {{ cloneMeta.maxSeconds || 20 }} 秒，同一账号同时最多 {{ cloneMeta.maxConcurrentPerUser || 2 }} 个任务。
                 </div>
               </div>
             </div>
@@ -248,7 +300,11 @@
                       <b>{{ cloneActiveTask.title }}</b>
                     </div>
                     <div class="small muted" style="margin-top: 6px">
-                      {{ cloneActiveTask.templateName }} · {{ engineName(cloneActiveTask.engine) }} · {{ cloneActiveTask.presenterName }} · {{ cloneActiveTask.durationSeconds }} 秒
+                      {{ cloneActiveTask.templateName }} · {{ engineName(cloneActiveTask.engine) }} · {{ cloneActiveTask.voiceName || '女声 · 亲切' }} · {{ cloneActiveTask.presenterName }} · {{ cloneActiveTask.durationSeconds }} 秒
+                    </div>
+                    <div v-if="cloneActiveTask.estimatedCredits" class="small" style="margin-top: 4px">
+                      预估 {{ cloneActiveTask.estimatedSeconds || cloneActiveTask.durationSeconds }} 秒 / {{ cloneActiveTask.estimatedCredits }} 积分
+                      <template v-if="cloneActiveTask.actualCredits"> · 实扣 {{ cloneActiveTask.actualCredits }} 积分</template>
                     </div>
                     <p class="small muted" style="margin-top: 8px; white-space: pre-line">{{ cloneActiveTask.script }}</p>
                     <div class="row" style="margin-top: 10px">
@@ -287,8 +343,9 @@
                   <span class="tag" :class="cloneStatusClass(t.status)">{{ cloneStatusName(t.status) }}</span>
                 </div>
                 <div class="small muted" style="margin-top: 4px">
-                  {{ t.templateName }} · {{ engineName(t.engine) }} · {{ t.presenterName }} · {{ formatTime(t.createdAt) }}
+                  {{ t.templateName }} · {{ engineName(t.engine) }} · {{ t.voiceName || '女声 · 亲切' }} · {{ t.presenterName }} · {{ formatTime(t.createdAt) }}
                   <template v-if="t.durationSeconds"> · {{ t.durationSeconds }} 秒</template>
+                  <template v-if="t.actualCredits || t.estimatedCredits"> · {{ t.actualCredits || t.estimatedCredits }} 积分</template>
                 </div>
                 <div v-if="t.status === 'FAILED'" class="small" style="color: var(--cinnabar); margin-top: 4px">
                   {{ t.errorMsg || '视频生成失败，请重试' }}
@@ -430,6 +487,15 @@ const notice = reactive({ title: '', body: '', shortBody: '', momentText: '', so
 const cloneTemplates = ref([])
 const cloneEngines = ref([])
 const cloneEngine = ref('local')
+const cloneVoices = ref([])
+const cloneVoiceCode = ref('female_warm')
+const cloneMeta = ref({ minSeconds: 3, maxSeconds: 20, maxChars: 70, maxConcurrentPerUser: 2, omniMaxConcurrent: 1, shootingTips: [] })
+const cloneEstimate = ref(null)
+const cloneEstimateLoading = ref(false)
+const clonePhotoQuality = ref(null)
+const clonePhotoChecking = ref(false)
+let cloneEstimateTimer = null
+let cloneEstimateSeq = 0
 const cloneNow = ref(Date.now())
 const cloneTemplateCode = ref('example')
 const clonePhotoUrl = ref('')
@@ -473,6 +539,17 @@ const cloneCaptionPreview = computed(() => {
 const isActiveStatus = (status) => status === 'PENDING' || status === 'GENERATING'
 const cloneWorking = computed(() => isActiveStatus(cloneActiveTask.value?.status))
 const hasRunningTask = computed(() => cloneWorking.value || cloneTasks.value.some((t) => isActiveStatus(t.status)))
+const cloneQualityLabel = (level) => ({ PASS: '合格', WARN: '有优化建议', FAIL: '不达标' }[level] || '检测中')
+const cloneQualityTag = (level) => ({ PASS: 'tag-jade', WARN: 'tag-amber', FAIL: 'tag-cinnabar' }[level] || 'tag-plain')
+const cloneEstimateReady = computed(() => {
+  const e = cloneEstimate.value
+  return !!e && e.valid && e.allowed && e.enough && !e.exceeded
+})
+const cloneCanGenerate = computed(() => !!clonePhotoUrl.value && !!cloneScript.value.trim()
+  && !cloneSubmitting.value && !cloneWorking.value && !cloneUploading.value && !clonePhotoChecking.value
+  && clonePhotoQuality.value?.level !== 'FAIL'
+  && cloneEngineInfo.value?.available !== false
+  && cloneEstimateReady.value)
 const engineName = (code) => (code === 'omni' ? '口型同步' : '极速模板')
 const cloneElapsed = computed(() => {
   const task = cloneActiveTask.value
@@ -679,11 +756,50 @@ const loadCloneOptions = async () => {
   try {
     const data = await api.cloneVideoOptions()
     cloneEngines.value = data?.engines || []
-    if (data?.defaultEngine) cloneEngine.value = data.defaultEngine
+    cloneVoices.value = data?.voices || []
+    if (data?.defaultVoice) cloneVoiceCode.value = data.defaultVoice
+    cloneMeta.value = {
+      minSeconds: data?.minSeconds ?? 3,
+      maxSeconds: data?.maxSeconds ?? 20,
+      maxChars: data?.maxChars ?? 70,
+      maxConcurrentPerUser: data?.maxConcurrentPerUser ?? 2,
+      omniMaxConcurrent: data?.omniMaxConcurrent ?? 1,
+      shootingTips: data?.shootingTips || []
+    }
+    const preferred = cloneEngines.value.find((e) => e.code === data?.defaultEngine && e.available)
+      || cloneEngines.value.find((e) => e.available)
+    if (preferred) cloneEngine.value = preferred.code
+    else if (data?.defaultEngine) cloneEngine.value = data.defaultEngine
   } catch (e) {
     if (mode.value === 'CLONE') notify(e.message)
   }
 }
+
+const refreshCloneEstimate = async () => {
+  const script = cloneScript.value.trim()
+  if (!script) {
+    cloneEstimate.value = null
+    cloneEstimateLoading.value = false
+    return
+  }
+  const seq = ++cloneEstimateSeq
+  cloneEstimateLoading.value = true
+  try {
+    const res = await api.cloneVideoEstimate({ script, engine: cloneEngine.value })
+    if (seq === cloneEstimateSeq) cloneEstimate.value = res
+  } catch (e) {
+    if (seq === cloneEstimateSeq) {
+      cloneEstimate.value = { valid: false, allowed: true, enough: true, exceeded: false, message: e.message || '预估失败，请稍后重试' }
+    }
+  } finally {
+    if (seq === cloneEstimateSeq) cloneEstimateLoading.value = false
+  }
+}
+
+watch([cloneScript, cloneEngine, cloneEngineInfo], () => {
+  if (cloneEstimateTimer) clearTimeout(cloneEstimateTimer)
+  cloneEstimateTimer = setTimeout(refreshCloneEstimate, 320)
+})
 
 const loadCloneTemplates = async () => {
   try {
@@ -835,8 +951,28 @@ const shootPhoto = async () => {
   await uploadPhotoBlob(blob)
 }
 
+const checkClonePhotoQuality = async () => {
+  if (!clonePhotoUrl.value) {
+    clonePhotoQuality.value = null
+    return
+  }
+  clonePhotoChecking.value = true
+  clonePhotoQuality.value = null
+  try {
+    clonePhotoQuality.value = await api.cloneVideoPhotoCheck({ photoUrl: clonePhotoUrl.value })
+  } catch (e) {
+    clonePhotoQuality.value = {
+      level: 'WARN', score: 0, width: 0, height: 0, issues: [],
+      summary: e.message || '照片检测失败，请确认照片清晰后重试', tips: cloneMeta.value.shootingTips || []
+    }
+  } finally {
+    clonePhotoChecking.value = false
+  }
+}
+
 const uploadPhotoBlob = async (blob) => {
   cloneUploading.value = true
+  clonePhotoQuality.value = null
   try {
     const compressed = new File([blob], 'clone-photo.jpg', { type: 'image/jpeg' })
     const result = await api.uploadFile(compressed)
@@ -844,7 +980,15 @@ const uploadPhotoBlob = async (blob) => {
     if (cloneActiveTask.value && !isActiveStatus(cloneActiveTask.value.status)) {
       cloneActiveTask.value = null
     }
-    notify('照片已上传，选好模板就可以生成了')
+    await checkClonePhotoQuality()
+    const quality = clonePhotoQuality.value
+    if (quality?.level === 'FAIL') {
+      notify('照片质量不达标，请按检测提示重新上传')
+    } else if (quality?.level === 'WARN') {
+      notify('照片已上传，建议先查看照片检测提示')
+    } else {
+      notify('照片质量良好，选好模板就可以生成了')
+    }
   } catch (e) {
     notify(e.message || '照片上传失败，请重试')
   } finally {
@@ -917,8 +1061,16 @@ const generateClone = async () => {
     notify('请先拍照或上传一张正脸照片')
     return
   }
+  if (clonePhotoQuality.value?.level === 'FAIL') {
+    notify('照片质量不达标，请按检测提示重新上传')
+    return
+  }
   if (!cloneScript.value.trim()) {
     notify('请填写口播文案')
+    return
+  }
+  if (cloneEstimate.value && (!cloneEstimate.value.valid || !cloneEstimate.value.allowed || !cloneEstimate.value.enough)) {
+    notify(cloneEstimate.value.denyReason || cloneEstimate.value.message || '当前暂不可生成，请检查文案与额度')
     return
   }
   cloneSubmitting.value = true
@@ -929,13 +1081,17 @@ const generateClone = async () => {
       title: cloneTitle.value.trim(),
       script: cloneScript.value.trim(),
       presenterName: clonePresenter.value.trim(),
+      voiceCode: cloneVoiceCode.value,
       engine: cloneEngine.value
     })
     cloneNow.value = Date.now()
     cloneActiveTask.value = task
     cloneTasks.value = [task, ...cloneTasks.value.filter((t) => t.id !== task.id)]
     startClonePolling()
-    notify('已提交生成，正在合成语音与画面')
+    const estimate = cloneEstimate.value
+    notify(estimate?.estimatedCredits
+      ? `已提交生成，预计 ${estimate.estimatedSeconds} 秒 / ${estimate.estimatedCredits} 积分`
+      : '已提交生成，正在合成语音与画面')
     scrollToResult()
   } catch (e) {
     notify(e.message)
@@ -993,6 +1149,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopClonePolling()
+  if (cloneEstimateTimer) clearTimeout(cloneEstimateTimer)
   closeCamera()
 })
 </script>
@@ -1052,6 +1209,32 @@ onBeforeUnmount(() => {
 .clone-photo-actions { display: flex; gap: 8px; }
 .clone-photo-actions .btn { flex: 1; justify-content: center; }
 .clone-form { min-width: 0; }
+/* 照片质量检测与拍摄提示 */
+.clone-quality { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; margin-bottom: 10px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
+.clone-quality.checking { font-size: 12px; color: var(--ink-3); }
+.clone-quality.pass { border-color: #CFE0D6; background: #F7FBF8; }
+.clone-quality.warn { border-color: #F0D9A8; background: #FFFBF2; }
+.clone-quality.fail { border-color: #F0C2BE; background: #FFF6F5; }
+.clone-quality-list { display: flex; flex-direction: column; gap: 4px; }
+.clone-quality-item { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border-radius: 8px; background: rgba(255, 255, 255, .72); border: 1px solid var(--line); }
+.clone-quality-item b { font-size: 11.5px; color: var(--amber); }
+.clone-quality-item.blocking b { color: var(--cinnabar); }
+.clone-quality-item span { font-size: 11.5px; color: var(--ink-2); line-height: 1.5; }
+.clone-tips { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; background: var(--c-surface-2); font-size: 11.5px; color: var(--ink-3); line-height: 1.5; }
+.clone-tips b { color: var(--ink-2); }
+/* 预置音色 */
+.voice-grid { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 4px; }
+.voice-chip { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 6px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 1px; flex: 1 1 128px; min-width: 0; transition: .15s; }
+.voice-chip b { font-size: 12px; color: var(--ink-1); }
+.voice-chip span { font-size: 10.5px; color: var(--ink-3); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-chip:hover:not(:disabled) { border-color: var(--line-strong, #d8d2c6); }
+.voice-chip.on { border-color: var(--pine); background: rgba(31, 61, 51, .05); box-shadow: 0 2px 8px rgba(31, 61, 51, .08); }
+.voice-chip:disabled { opacity: .6; cursor: not-allowed; }
+/* 生成前预估时长与扣费 */
+.clone-estimate { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; background: var(--c-surface-2); font-size: 12px; color: var(--ink-2); display: flex; flex-direction: column; gap: 4px; }
+.clone-estimate b { color: var(--pine-deep); }
+.clone-estimate.bad { border-color: #F0C2BE; background: #FFF6F5; }
+.clone-estimate-msg { color: var(--cinnabar); font-size: 11.5px; line-height: 1.5; }
 .clone-result-card { margin-top: 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--card); padding: 12px 14px; }
 .clone-result-grid { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 14px; align-items: start; }
 .clone-result-video { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 12px; background: #0b0b0d; display: block; }

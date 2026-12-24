@@ -47,12 +47,13 @@
         </div>
       </template>
 
-      <div v-for="n in notices.slice(0, 2)" :key="n.id" class="notice-row">
-        <b class="small">{{ n.title }}</b>
-        <span class="small muted">{{ n.content }}</span>
+      <!-- 上课提醒直接按「下一节课」生成，保证日期、时间、班级与课程内容一致 -->
+      <div v-if="nextLesson && nextLessonReminder" class="notice-row">
+        <b class="small">上课提醒 · {{ nextLesson.dateLabel }}</b>
+        <span class="small muted">{{ nextLessonReminder }}</span>
       </div>
-      <div v-if="noticesLoaded && !notices.length" class="notice-row">
-        <span class="small muted">暂无上课提醒</span>
+      <div v-else-if="scheduleLoaded && !nextLesson" class="notice-row">
+        <span class="small muted">暂无下一节课提醒，老师排课后会自动生成</span>
       </div>
     </div>
 
@@ -109,23 +110,34 @@
 
     <h2 class="m-sec">最近打卡点评</h2>
     <div class="m-list">
-      <div v-for="c in child?.checkins || []" :key="c.id" class="m-row" style="align-items: flex-start">
+      <div v-for="c in confirmedCheckins" :key="c.id" class="m-row" style="align-items: flex-start">
         <div class="score" :class="scoreTone(c.score)">{{ c.score == null ? '--' : c.score }}</div>
         <div class="meta">
           <b>{{ c.checkinDate }}</b>
           <span style="white-space: pre-wrap">{{ c.teacherComment || c.aiComment || '老师确认后可见' }}</span>
-          <span class="small muted">{{ c.commentStatus === 'CONFIRMED' ? '老师已确认' : 'AI 反馈待老师确认' }}</span>
+          <span class="small muted">老师已确认</span>
         </div>
       </div>
-      <div v-if="!child?.checkins?.length" class="empty">还没有打卡记录，去录一段吧</div>
+      <div v-if="pendingCheckinCount" class="pending-checkin-note">
+        还有 <b>{{ pendingCheckinCount }}</b> 条打卡点评等老师确认
+      </div>
+      <div v-if="!confirmedCheckins.length && !pendingCheckinCount" class="empty">还没有打卡记录，去录一段吧</div>
     </div>
 
-    <h2 class="m-sec">老师课后反馈</h2>
-    <div class="m-list">
+    <div class="row" style="margin-top: 16px">
+      <h2 class="m-sec" style="margin: 0">老师课后反馈</h2>
+      <span class="spacer"></span>
+      <router-link to="/m/child/feedback" class="small muted">查看全部 →</router-link>
+    </div>
+    <div class="m-list" style="margin-top: 8px">
       <div v-for="f in child?.feedbacks || []" :key="f.id" class="m-row" style="align-items: flex-start">
         <div class="meta">
           <b>{{ f.feedbackDate }}</b>
-          <span style="white-space: pre-wrap">{{ f.draftLong || f.draftShort }}</span>
+          <p class="feedback-text" :class="{ clamped: isLongFeedback(f) && !expandedFeedbackIds.includes(f.id) }">{{ f.draftLong || f.draftShort }}</p>
+          <button v-if="isLongFeedback(f)" type="button" class="link-btn"
+                  @click="toggleFeedback(f.id)">
+            {{ expandedFeedbackIds.includes(f.id) ? '收起' : '展开全文' }}
+          </button>
         </div>
       </div>
       <div v-if="!child?.feedbacks?.length" class="empty">暂无课后反馈</div>
@@ -269,12 +281,25 @@ const extraEntries = [
 ]
 
 const child = ref(null)
-const notices = ref([])
-const noticesLoaded = ref(false)
 const schedule = ref({ days: [] })
 const scheduleLoaded = ref(false)
 const moreOpen = ref(false)
 const toast = ref('')
+const expandedFeedbackIds = ref([])
+
+// 最近打卡点评只展示老师已确认的记录；待确认的合并为一行提示，避免把 AI 草稿分当成最终成绩
+const confirmedCheckins = computed(() => (child.value?.checkins || [])
+  .filter((c) => c.commentStatus === 'CONFIRMED'))
+const pendingCheckinCount = computed(() => (child.value?.checkins || [])
+  .filter((c) => c.commentStatus !== 'CONFIRMED').length)
+
+// 长反馈折叠 4 行，避免列表被撑得很长，同时保留展开全文与查看全部入口
+const isLongFeedback = (f) => String(f?.draftLong || f?.draftShort || '').length > 80
+const toggleFeedback = (id) => {
+  expandedFeedbackIds.value = expandedFeedbackIds.value.includes(id)
+    ? expandedFeedbackIds.value.filter((item) => item !== id)
+    : [...expandedFeedbackIds.value, id]
+}
 
 // 待支付订单、支付渠道与合同 / 发票：家长自助缴费与查看凭证
 const orderData = ref({ items: [] })
@@ -473,12 +498,21 @@ const nextLesson = computed(() => {
       if (lesson.status === 'FINISHED' || lesson.status === 'CANCELED') continue
       return {
         ...lesson,
+        date: day.date,
         dateLabel: dayLabel(day.date),
         teacherName: child.value?.teacherName || ''
       }
     }
   }
   return null
+})
+
+// 上课提醒按「下一节课」实时生成，保证与卡片上的日期、时间、班级、课程内容完全一致
+const nextLessonReminder = computed(() => {
+  const lesson = nextLesson.value
+  if (!lesson || !child.value) return ''
+  const content = [lesson.courseName, lesson.unitName].filter(Boolean).join(' · ') || '课程学习'
+  return `【上课提醒】${child.value.name}家长您好，${lesson.dateLabel} ${lesson.startTime}-${lesson.endTime} 在${lesson.className || '本班'}上《${content}》，任课老师：${lesson.teacherName || '待定'}。请提前到校，如需请假请在课表中申请。`
 })
 
 onMounted(async () => {
@@ -489,13 +523,9 @@ onMounted(async () => {
     .finally(() => { scheduleLoaded.value = true })
   loadPayData()
   try {
-    const [info, noticeList] = await Promise.all([api.parentChild(), api.parentNotices()])
-    child.value = info
-    notices.value = noticeList || []
+    child.value = await api.parentChild()
   } catch (e) {
     notify(e.message)
-  } finally {
-    noticesLoaded.value = true
   }
 })
 </script>
@@ -523,8 +553,13 @@ onMounted(async () => {
 .score.low { background: var(--cinnabar-soft); color: var(--cinnabar); }
 .score.none { background: var(--line); color: var(--ink-3); font-size: 13px; }
 .notice-row { display: flex; flex-direction: column; gap: 3px; border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 8px; line-height: 1.6; }
-/* 提醒正文最多 2 行，避免一条长通知把「下一节课」卡撑到 3 行以上 */
-.notice-row span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-clamp: 2; overflow: hidden; }
+/* 提醒正文最多 3 行，避免一条长通知把「下一节课」卡撑得过高 */
+.notice-row span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; line-clamp: 3; overflow: hidden; }
+.pending-checkin-note { padding: 10px 14px; border: 1px dashed var(--line-2); border-radius: var(--r-lg); background: var(--card); font-size: 12px; color: var(--ink-3); }
+.pending-checkin-note b { color: var(--ink); }
+.feedback-text { margin: 6px 0 0; font-size: 12.5px; line-height: 1.75; white-space: pre-wrap; color: var(--ink-2); }
+.feedback-text.clamped { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.link-btn { background: none; border: none; padding: 0; font: inherit; font-size: 12px; color: var(--pine); cursor: pointer; margin-top: 4px; }
 /* 待支付订单卡：一行一笔，右侧金额与去支付按钮 */
 .pay-card { margin-top: 10px; }
 .pay-row { display: flex; align-items: center; gap: 10px; border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 8px; }

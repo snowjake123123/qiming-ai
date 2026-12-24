@@ -2,8 +2,8 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <div class="page-title">教具库存</div>
-        <div class="page-sub">按校区建卡管理教具与物料，出入库自动留流水；跨校区调拨先发货再确认到货</div>
+        <div class="page-title">物资与采购</div>
+        <div class="page-sub">教具库存、低库存预警、多校区调拨与采购单统一在这里管理；出入库自动留流水，采购入库后自动增加库存</div>
       </div>
       <div class="page-actions">
         <button class="btn" @click="goPurchase">采购单</button>

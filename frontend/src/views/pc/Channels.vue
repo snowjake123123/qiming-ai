@@ -13,7 +13,7 @@
 
     <div class="info-line" style="margin-bottom: 14px">
       每个渠道生成一张「扫码落地页」：家长扫码先看到专属顾问信息和顾问二维码，可加企微或直接留电话。
-      打开即记录扫码，留资自动进入线索公海并归属本渠道；新建/编辑时可绑定具体微信客服账号，不绑定则跟随企微对接配置里的默认客服。
+      打开即记录扫码，留资自动进入线索池并归属本渠道；新建/编辑时可绑定具体微信客服账号，不绑定则跟随企微对接配置里的默认客服。
     </div>
 
     <div class="grid grid-2">
@@ -91,7 +91,7 @@
         <div v-if="editing" class="info-line">
           修改渠道码后旧二维码会失效，需要重新生成并更换投放物料；只改名称不影响已有二维码。
         </div>
-        <div v-else class="info-line">渠道建好后，把它生成的链接或二维码投放到对应平台，扫码家长会自动进入线索公海。</div>
+        <div v-else class="info-line">渠道建好后，把它生成的链接或二维码投放到对应平台，扫码家长会自动进入线索池。</div>
         <div class="row">
           <button class="btn" @click="formOpen = false">取消</button>
           <span class="spacer"></span>
@@ -142,7 +142,7 @@
         </div>
 
         <div class="info-line">
-          投放闭环：扫码 → 落地页记录扫码并展示顾问 → 家长加企微或留电话 → 线索自动归属本渠道，可在「线索公海」继续跟进。
+          投放闭环：扫码 → 落地页记录扫码并展示顾问 → 家长加企微或留电话 → 线索自动归属本渠道，可在「线索池」继续跟进。
         </div>
 
         <div class="material-stats">

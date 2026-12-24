@@ -67,6 +67,11 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         if (path.endsWith("/audit-logs")) {
             return;
         }
+        // 高频只读 / AI 建议类 POST 不写入审计库，降低噪音（必要时看应用 debug 日志）
+        if (isLowValueRequest(method, path)) {
+            log.debug("low-value audit skipped method={} path={}", method, path);
+            return;
+        }
 
         SysOperationLog record = new SysOperationLog();
         record.setMethod(method);
@@ -154,7 +159,7 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         dict.put("POST /api/notices/generate", "生成上课提醒");
         dict.put("POST /api/notices/send", "推送企微提醒");
         dict.put("POST /api/wechat-mp/send-notices", "推送微信模板消息");
-        dict.put("POST /api/wechat-mp/test", "测试微信触达");
+        dict.put("POST /api/wechat-mp/test", "测试家校触达");
         dict.put("POST /api/trials", "新增试听");
         dict.put("POST /api/trial-invites", "生成试听邀约链接");
         dict.put("POST /api/albums", "上传课堂相册");
@@ -177,11 +182,48 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         dict.put("POST /api/wecom/quality/precheck", "风险词预检");
         dict.put("POST /api/wecom/quality/batch-check", "批量质检");
         dict.put("PUT /api/permissions", "保存角色权限");
-        dict.put("PUT /api/wecom/kf-accounts/ai", "AI 报名链接配置");
+        dict.put("PUT /api/wecom/kf-accounts/ai", "修改客服 AI 配置");
+        dict.put("PUT /api/wecom/config", "修改企微配置");
+        dict.put("POST /api/wecom/test", "测试企微连接");
+        dict.put("POST /api/wecom/sync", "同步微信客服账号");
+        dict.put("POST /api/wecom/send", "发送企微消息");
+        dict.put("POST /api/wecom/send-media", "发送企微图片/文件");
+        dict.put("POST /api/wecom/analyze", "AI 分析会话");
+        dict.put("POST /api/wecom/read", "标记会话已读");
+        dict.put("POST /api/wecom/read-all", "全部标记已读");
+        dict.put("POST /api/wecom/ai-preview", "AI 试聊预览");
+        dict.put("POST /api/wecom/service-state", "查询会话状态");
+        dict.put("POST /api/wecom/transfer", "转接接待人员");
+        dict.put("POST /api/wecom/kf-accounts", "新增客服账号");
+        dict.put("PUT /api/wecom/kf-accounts", "修改客服账号");
+        dict.put("POST /api/wecom/kf-accounts/link", "生成客服链接");
+        dict.put("PUT /api/wecom/provider/config", "修改服务商配置");
+        dict.put("POST /api/wecom/provider/auth-link", "生成服务商授权链接");
+        dict.put("POST /api/wecom/provider/sync-accounts", "同步服务商客服账号");
+        dict.put("POST /api/wecom/provider/switch", "切换接入方式");
+        dict.put("POST /api/wecom/provider/enterprise-side-done", "确认企业侧处理完成");
         String key = method + " " + path;
         if (dict.containsKey(key)) {
             return dict.get(key);
         }
+        if (path.matches(".*/api/wecom/kf-accounts/[^/]+/servicers") && "POST".equals(method)) return "添加客服接待人员";
+        if (path.matches(".*/api/wecom/kf-accounts/[^/]+/servicers") && "DELETE".equals(method)) return "移除客服接待人员";
+        if (path.matches(".*/api/wecom/kf-accounts/[^/]+") && "DELETE".equals(method)) return "删除客服账号";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/ai-suggestions")) return "生成 AI 建议";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/memory")) return "刷新 AI 客户记忆";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/bind")) return "关联线索";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/business-card")) return "发送企业微信名片";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/handoff/claim")) return "认领会话";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/handoff/assign")) return "分配或转交人工";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/handoff/close")) return "结束人工接待";
+        if (path.matches(".*/api/wecom/conversations/[^/]+/handoff/resume")) return "交回 AI 接待";
+        if (path.matches(".*/api/wecom/students/[^/]+/push-reminder")) return "推送学员提醒";
+        if (path.matches(".*/api/wecom/students/[^/]+/bind")) return "关联学员";
+        if (path.matches(".*/api/wecom/students/[^/]+/binding")) return "解绑学员";
+        if (path.matches(".*/api/wecom/provider/auths/\\d+/disable")) return "停用服务商授权";
+        if (path.matches(".*/api/wecom/provider/auths/\\d+/sync-accounts")) return "批量同步客服账号";
+        if (path.matches(".*/api/wecom/provider/auths/\\d+/cleanup")) return "清理授权数据";
+        if (path.matches(".*/api/wecom/provider/events/\\d+/replay")) return "重放回调事件";
         if (path.matches(".*/makeups/\\d+/done")) return "补课核销";
         if (path.matches(".*/one-on-one/lessons/\\d+")) return "维护 1对1 课次";
         if (path.matches(".*/permissions/roles/[^/]+")) return "删除角色权限";
@@ -214,6 +256,19 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
         return verb + resource;
     }
 
+    /** 高频只读 / AI 建议类 POST 不进审计库（标记已读、AI 建议、试聊预览、状态查询、发送前风险词预检） */
+    private boolean isLowValueRequest(String method, String path) {
+        if (!"POST".equals(method)) {
+            return false;
+        }
+        return "/api/wecom/read".equals(path)
+                || "/api/wecom/read-all".equals(path)
+                || "/api/wecom/ai-preview".equals(path)
+                || "/api/wecom/service-state".equals(path)
+                || "/api/wecom/quality/precheck".equals(path)
+                || path.matches(".*/api/wecom/conversations/[^/]+/ai-suggestions");
+    }
+
     private String resourceOf(String path) {
         String cleaned = path.replaceFirst("^/api/", "");
         int slash = cleaned.indexOf('/');
@@ -224,7 +279,7 @@ public class OperationLogAdvice implements ResponseBodyAdvice<Object> {
                 Map.entry("orders", "收费单"), Map.entry("renewals", "续费任务"), Map.entry("trials", "试听"),
                 Map.entry("trial-invites", "试听邀约"), Map.entry("notices", "提醒"), Map.entry("albums", "相册"),
                 Map.entry("surveys", "满意度调查"), Map.entry("parent-meetings", "家长会"),
-                Map.entry("wechat-mp", "微信触达"), Map.entry("wecom", "企微"), Map.entry("marketing", "营销"),
+                Map.entry("wechat-mp", "家校触达"), Map.entry("wecom", "微信客服"), Map.entry("marketing", "营销"),
                 Map.entry("feedback", "课后反馈"), Map.entry("checkin", "打卡"), Map.entry("checkins", "打卡"),
                 Map.entry("leaves", "请假"), Map.entry("lesson-hours", "课时"), Map.entry("settings", "设置"),
                 Map.entry("platform", "平台"), Map.entry("subjects", "学科"), Map.entry("classrooms", "教室"),

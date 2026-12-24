@@ -164,7 +164,7 @@ public class LeadCommunicationService {
                 .eq(WecomConversation::getExternalUserId, externalUserId)
                 .last("limit 1"));
         if (conversation == null) {
-            throw new BizException("该微信客户不存在，请先在企微会话里同步消息");
+            throw new BizException("该微信客户不存在，请先在微信客服会话里同步消息");
         }
         Lead other = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, UserContext.orgId())

@@ -15,7 +15,7 @@
           <span>{{ kfLabel(active) }} · {{ linkSummary(active) }}</span>
         </div>
       </template>
-      <b v-else class="phone-title">企微会话</b>
+      <b v-else class="phone-title">微信客服会话</b>
       <span class="spacer"></span>
       <button v-if="mobileChat && active" class="phone-icon" type="button"
               :aria-expanded="String(phoneMoreOpen)" aria-label="更多会话操作" title="更多会话操作"
@@ -49,35 +49,43 @@
     </div>
     <div class="page-head">
       <div>
-        <div class="page-title">企微会话</div>
-        <div class="page-sub">通过微信客服与家长微信直接沟通，消息落库可追溯</div>
+        <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
+          <div class="page-title">微信客服会话</div>
+          <span class="tag" :class="isSales ? 'tag-jade' : (config.configured ? 'tag-jade' : 'tag-amber')">
+            {{ !pageReady ? '加载中…' : (isSales ? '微信客服会话' : (config.configured ? '已配置企微' : '未配置企微')) }}
+          </span>
+          <span class="tag tag-plain" v-if="pageReady && kfList.length">{{ kfList.length }} 个客服账号</span>
+          <span v-if="!isSales && config.accessMode === 'PROVIDER'" class="tag tag-plain">服务商代管</span>
+          <span v-if="isSales" class="tag tag-plain">招生顾问 · 可查看与回复</span>
+        </div>
+        <div class="page-sub" style="margin-top: 4px">通过微信客服与家长微信直接沟通，消息落库可追溯</div>
       </div>
-      <div class="page-actions">
-        <span class="tag" :class="isSales ? 'tag-jade' : (config.configured ? 'tag-jade' : 'tag-amber')">
-          {{ isSales ? '企微会话' : (config.configured ? '已配置企微' : '未配置企微') }}
-        </span>
-        <span class="tag tag-plain" v-if="kfList.length">{{ kfList.length }} 个客服</span>
-        <span v-if="isSales" class="tag tag-plain">招生顾问 · 可查看与回复</span>
-        <template v-else>
-          <div class="auto-reply">
-            <span class="small muted">AI 自动回复</span>
-            <button class="switch" :class="{ on: config.autoReply !== 0 }" :disabled="!config.configured"
-                    @click="toggleAutoReply">
-              <i></i>
-            </button>
-          </div>
-          <button class="btn btn-sm" @click="openSettings"><Icon name="work" :size="14" /> 对接配置</button>
-          <button class="btn btn-sm" :disabled="!config.configured || syncing" @click="sync">
-            <Icon name="renew" :size="14" /> {{ syncing ? '同步中…' : '同步全部客服' }}
+      <div class="page-actions" v-if="!isSales">
+        <!-- 状态徽标统一放在标题左侧；自动回复开关与渠道设置并排放在右侧，避免单独换行 -->
+        <div v-if="pageReady" class="auto-reply" :title="config.autoReply !== 0 ? '家长新消息会自动生成回复，转人工会话暂停' : '已关闭，仅人工在会话里回复'">
+          <span class="auto-label">AI 自动回复</span>
+          <button class="switch" :class="{ on: config.autoReply !== 0 }" :disabled="!config.configured"
+                  :aria-label="config.autoReply !== 0 ? '关闭 AI 自动回复' : '开启 AI 自动回复'"
+                  @click="toggleAutoReply">
+            <i></i>
           </button>
-        </template>
-        <button class="btn btn-sm" @click="openMinutes"><Icon name="feedback" :size="14" /> AI 纪要</button>
+          <span class="auto-desc">{{ config.autoReply !== 0 ? '家长新消息会自动生成回复，转人工会话暂停' : '已关闭，仅人工在会话里回复' }}</span>
+        </div>
+        <button class="btn btn-primary btn-sm" @click="openChannel('config')" title="对接配置、接入方式与授权管理">
+          <Icon name="work" :size="14" /> 渠道设置
+        </button>
       </div>
     </div>
 
     <ModuleTabs v-if="!isSales" :items="moduleTabs" label="企微模块" />
 
-    <div v-if="!config.configured && !isSales" class="card setup">
+    <div v-if="!pageReady" class="card setup page-skeleton" aria-busy="true">
+      <div class="sk-line w40" style="height: 16px"></div>
+      <div class="sk-line w70"></div>
+      <div class="sk-line w60"></div>
+      <div class="sk-line w90"></div>
+    </div>
+    <div v-else-if="!config.configured && !isSales" class="card setup">
       <div class="setup-head">
         <div class="avatar lg" style="background: var(--pine)"><Icon name="chat" :size="20" /></div>
         <div>
@@ -109,11 +117,14 @@
                   @click="markAllRead">全部已读</button>
           <button class="btn btn-sm" @click="loadConversations"><Icon name="renew" :size="13" /></button>
         </div>
+        <div v-if="isSales" class="scope-hint">
+          我的会话（{{ conversations.length }}）· 仅显示我负责的线索/学员及未分配、待认领会话
+        </div>
         <div class="kf-filter" v-if="kfList.length">
-          <select v-model="kfFilter" class="select kf-select" aria-label="按客服筛选">
-            <option value="">全部客服（{{ conversations.length }}）</option>
+          <select v-model="kfFilter" class="select kf-select" aria-label="按客服筛选会话（括号内为会话数）">
+            <option value="">全部会话（{{ conversations.length }}）</option>
             <option v-for="kf in kfOptions" :key="kf.openKfId" :value="kf.openKfId">
-              {{ kf.name }}（{{ kf.count }}）
+              {{ kf.name }}（{{ kf.count }} 个会话）
             </option>
           </select>
         </div>
@@ -166,7 +177,7 @@
               </div>
             </button>
             <div v-if="!filteredConversations.length" class="empty">
-              <b>还没有家长会话</b>家长给任一个客服发消息后会自动出现，或点右上角「同步全部客服」
+              <b>还没有家长会话</b>家长给任一个客服发消息后会自动出现，或点右上角「同步全部消息」
             </div>
           </template>
         </div>
@@ -201,11 +212,21 @@
             <button class="btn btn-sm" @click="openMinutes">
               <Icon name="feedback" :size="13" /> AI 纪要
             </button>
-            <button class="btn btn-sm" @click="openTransfer"
-                    v-if="!isSales && !standaloneMode && !active.platformHandoff">转接</button>
-            <button class="btn btn-sm" @click="openHandoff" v-if="platformHandoffUi">转人工 / 接待</button>
-            <button class="btn btn-sm" @click="openCard">发名片</button>
-            <button class="btn btn-sm btn-ghost" @click="loadMessages(active)">刷新</button>
+            <button v-if="platformHandoffUi" class="btn btn-sm" :class="{ 'btn-pine': activeHandoff === 'AI' }"
+                    :disabled="handoffBusy" @click="onHeaderHandoff">
+              {{ headerHandoffLabel }}
+            </button>
+            <div class="more-wrap">
+              <button class="btn btn-sm" type="button" :aria-expanded="String(moreOpen)" @click="moreOpen = !moreOpen">
+                更多 ▾
+              </button>
+              <div v-if="moreOpen" class="more-menu">
+                <button type="button" @click="openCardFromMore"><Icon name="work" :size="13" /> 发名片</button>
+                <button type="button" @click="refreshFromMore"><Icon name="renew" :size="13" /> 刷新消息</button>
+                <button v-if="!isSales && !standaloneMode && !active.platformHandoff" type="button"
+                        @click="transferFromMore">转接接待人员</button>
+              </div>
+            </div>
           </div>
 
           <!-- 平台内转人工状态条：AI 暂停，由平台坐席认领 / 接待 / 交回 AI -->
@@ -226,39 +247,54 @@
             <button class="btn btn-sm" :disabled="handoffBusy" @click="resumeHandoff">交回 AI</button>
           </div>
 
-          <div class="memory-card" :class="{ empty: !active.aiSummary, collapsed: !memoryOpen }">
-            <div class="row memory-head">
-              <span class="ai-label">AI 客户记忆</span>
-              <span v-if="active.aiStage" class="tag tag-jade">{{ active.aiStage }}</span>
-              <span v-for="tag in tagList" :key="tag" class="tag tag-plain">{{ tag }}</span>
-              <span class="spacer"></span>
-              <button class="btn btn-sm btn-ghost memory-toggle" @click="memoryOpen = !memoryOpen">
-                {{ memoryOpen ? '收起' : '展开' }}
-              </button>
-              <button class="btn btn-sm btn-ghost" :disabled="memoryLoading" @click="refreshMemory">
-                {{ memoryLoading ? '整理中…' : (active.aiSummary ? '刷新记忆' : '生成记忆') }}
-              </button>
+          <div class="ai-panel memory-card" :class="{ 'is-empty': !active.aiSummary, 'is-collapsed': !memoryOpen }">
+            <div class="ai-panel-head">
+              <div class="ai-panel-title">
+                <span class="ai-label">AI 客户记忆</span>
+                <span v-if="active.aiStage" class="tag tag-jade">{{ active.aiStage }}</span>
+                <span v-for="tag in tagList" :key="tag" class="tag tag-plain">{{ tag }}</span>
+                <span v-if="!memoryOpen && active.aiSummary" class="ai-preview">{{ active.aiSummary }}</span>
+              </div>
+              <div class="ai-panel-actions">
+                <button class="btn btn-sm btn-ghost" @click="memoryOpen = !memoryOpen">
+                  {{ memoryOpen ? '收起' : '展开' }}
+                </button>
+                <button class="btn btn-sm btn-ghost" :disabled="memoryLoading" @click="refreshMemory">
+                  {{ memoryLoading ? '整理中…' : (active.aiSummary ? '刷新记忆' : '生成记忆') }}
+                </button>
+              </div>
             </div>
-            <template v-if="memoryOpen">
-              <p v-if="active.aiSummary" class="small">{{ active.aiSummary }}</p>
-              <span v-else class="small muted">把这段对话沉淀成阶段、标签与下一步动作，AI 接待时会自动参考。</span>
-              <div v-if="active.aiNextAction" class="small muted">建议下一步：{{ active.aiNextAction }}</div>
-            </template>
+            <div v-if="memoryOpen" class="ai-panel-body">
+              <p v-if="active.aiSummary" class="ai-panel-text">{{ active.aiSummary }}</p>
+              <p v-else class="ai-panel-placeholder">暂无客户记忆，点击「生成记忆」从最近对话沉淀阶段、标签与下一步动作，AI 接待时会自动参考。</p>
+              <div v-if="active.aiNextAction" class="ai-next-action">
+                <span class="ai-sublabel">建议下一步</span>
+                <span>{{ active.aiNextAction }}</span>
+              </div>
+            </div>
           </div>
 
-          <div v-if="analysis" class="analysis">
-            <div class="row" style="margin-bottom: 4px">
-              <span class="ai-label">AI 会话分析</span>
-              <span class="tag tag-amber">意向 {{ analysis.intentLevel }}</span>
-              <span v-for="o in analysis.objections || []" :key="o" class="tag tag-plain">{{ o }}</span>
-              <span class="spacer"></span>
-              <button class="btn btn-sm btn-ghost analysis-collapse" @click="analysis = null">收起</button>
+          <div v-if="analysis" class="ai-panel analysis">
+            <div class="ai-panel-head">
+              <div class="ai-panel-title">
+                <span class="ai-label">AI 会话分析</span>
+                <span class="tag tag-amber">意向 {{ analysis.intentLevel }}</span>
+                <span v-for="o in analysis.objections || []" :key="o" class="tag tag-plain">{{ o }}</span>
+              </div>
+              <div class="ai-panel-actions">
+                <button class="btn btn-sm btn-ghost analysis-collapse" @click="analysis = null">收起</button>
+              </div>
             </div>
-            <p class="small">{{ analysis.summary }}</p>
-            <div class="row" style="margin-top: 8px">
-              <button v-for="(r, i) in analysis.suggestedReplies || []" :key="i" class="reply-chip" @click="draft = r">
-                {{ r }}
-              </button>
+            <div class="ai-panel-body">
+              <p class="ai-panel-text">{{ analysis.summary }}</p>
+              <div v-if="(analysis.suggestedReplies || []).length" class="ai-suggest-replies">
+                <span class="ai-sublabel">建议回复（点击填入输入框）</span>
+                <div class="reply-chip-list">
+                  <button v-for="(r, i) in analysis.suggestedReplies || []" :key="i" class="reply-chip" @click="draft = r">
+                    {{ r }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -316,16 +352,20 @@
           <div v-if="active && suggestEnabled" class="ai-suggest">
             <div class="ai-suggest-head">
               <span class="ai-label"><Icon name="spark" :size="12" /> AI 建议回复</span>
-              <span class="small muted suggest-tip">仅本平台聊天界面可见，企微/个人微信无此入口；点击填入可修改后发送</span>
+              <span class="small muted suggest-tip">点击填入可修改后发送</span>
               <span class="spacer"></span>
               <button class="btn btn-sm btn-ghost" :disabled="suggestLoading" @click="loadSuggestions(true)">
                 {{ suggestLoading ? '生成中…' : (suggestions.length ? '换一换' : '生成建议') }}
               </button>
-              <button v-if="suggestions.length" class="btn btn-sm btn-ghost" @click="suggestions = []">收起</button>
+              <button v-if="suggestions.length > 1" class="btn btn-sm btn-ghost" @click="suggestExpanded = !suggestExpanded">
+                {{ suggestExpanded ? '只留最佳' : '展开更多（' + suggestions.length + '）' }}
+              </button>
+              <button v-if="suggestions.length" class="btn btn-sm btn-ghost"
+                      @click="suggestions = []; suggestExpanded = false">收起</button>
             </div>
             <div v-if="suggestError" class="small muted suggest-err">{{ suggestError }}</div>
-            <div v-else-if="suggestions.length" class="ai-suggest-list">
-              <button v-for="(s, i) in suggestions" :key="i" class="suggest-chip" @click="useSuggestion(s)">{{ s }}</button>
+            <div v-else-if="suggestions.length" class="ai-suggest-list" :class="{ expanded: suggestExpanded }">
+              <button v-for="(s, i) in visibleSuggestions" :key="i" class="suggest-chip" @click="useSuggestion(s)">{{ s }}</button>
             </div>
           </div>
 
@@ -353,35 +393,168 @@
       </section>
     </div>
 
-    <Drawer :open="settingsOpen" title="企业微信对接配置" @close="settingsOpen = false">
+    <Drawer :open="settingsOpen" title="渠道设置" width="640px" @close="settingsOpen = false">
       <div class="stack">
+        <div class="channel-tabs chip-tabs" role="tablist" aria-label="渠道设置分区">
+          <button type="button" role="tab" :aria-selected="channelTab === 'config'"
+                  :class="{ on: channelTab === 'config' }" @click="switchChannelTab('config')">对接配置</button>
+          <button type="button" role="tab" :aria-selected="channelTab === 'auth'"
+                  :class="{ on: channelTab === 'auth' }" @click="switchChannelTab('auth')">接入与授权</button>
+          <span class="spacer"></span>
+          <button v-if="channelTab === 'config' && config.configured" type="button" class="btn btn-sm"
+                  :disabled="syncing" @click="sync" title="刷新客服账号列表，并同步全部有效客服账号的最新消息">
+            <Icon name="renew" :size="13" /> {{ syncing ? '同步中…' : '同步全部消息' }}
+          </button>
+        </div>
+
+        <template v-if="channelTab === 'config'">
         <div class="info-line">
           使用「微信客服」通道对接家长微信。配置信息仅保存在本地数据库，Secret 不会回显。下面每个字段都标注了「是什么 / 去哪找」。
         </div>
+        <div v-if="isProviderManaged" class="info-line" style="border-color:#f5d79b;background:#fffaf0">
+          <b>当前为服务商代管，以下自营凭据不生效：</b>微信客服版本固定为独立版，自营 CorpID / Secret / 回调配置与默认客服账号由服务商授权统一管理（不可在此修改）。
+          这里仍可正常调整 AI 自动回复、转人工策略、名片/二维码等业务开关。
+          <div style="margin-top:8px">
+            <button type="button" class="btn btn-sm" @click="goAuthFromSettings">查看接入与授权</button>
+          </div>
+        </div>
+        <details class="cfg-group" open>
+          <summary>基础连接与回调<span class="cfg-hint">企业微信 / 微信客服凭据、回调地址与配置指引</span></summary>
+          <div class="cfg-body">
         <div class="field">
           <label>微信客服版本</label>
           <div class="mode-switch">
-            <button type="button" class="mode-option" :class="{ on: form.mode !== 'STANDALONE' }"
-                    @click="form.mode = 'WECOM'">
-              <b>联合版</b>
+            <button type="button" class="mode-option" :class="{ on: form.mode !== 'STANDALONE', locked: isProviderManaged }"
+                    :aria-disabled="isProviderManaged ? 'true' : undefined" @click="selectProviderMode('WECOM')">
+              <b>联合版 <span v-if="isProviderManaged" class="locked-hint">代管模式下不可切换</span></b>
               <span>在企业微信中使用微信客服（原有模式）</span>
             </button>
-            <button type="button" class="mode-option" :class="{ on: form.mode === 'STANDALONE' }"
-                    @click="form.mode = 'STANDALONE'">
-              <b>独立版</b>
+            <button type="button" class="mode-option" :class="{ on: form.mode === 'STANDALONE', locked: isProviderManaged }"
+                    :aria-disabled="isProviderManaged ? 'true' : undefined" @click="selectProviderMode('STANDALONE')">
+              <b>独立版 <span v-if="isProviderManaged" class="locked-hint">当前版本</span></b>
               <span>微信客服独立版 kf.weixin.qq.com（API 接入）</span>
             </button>
           </div>
           <div class="field-hint">
             <template v-if="form.mode === 'STANDALONE'">
-              <b>独立版：</b>填写独立版企业ID（同样是 ww 开头）、独立版 Secret、客服 ID、回调 Token / EncodingAESKey 即可，
-              <b>不需要</b>企业应用 Secret / AgentID。独立版没有企微「接待人员 / 会话状态 / 转接」接口，家长需要人工时由本平台暂停 AI 并分配坐席，坐席在「企微会话」里直接通过 API 回复。
+              <b>独立版：</b>填写独立版企业ID、Secret、客服 ID 与回调配置；家长需要人工时由本平台暂停 AI 并分配坐席，坐席在「微信客服会话」直接回复。
             </template>
             <template v-else>
-              <b>联合版：</b>需要企业微信管理后台的「微信客服 Secret」，转接使用企微接待人员与会话状态接口。同一机构同时只启用一种版本，切换后请到对应后台核对回调地址。
+              <b>联合版：</b>需要企业微信后台「微信客服 Secret」，转接使用企微接待人员与会话状态接口；同一机构只启用一种版本。
             </template>
           </div>
         </div>
+
+        <details class="wecom-guide" v-if="form.mode !== 'STANDALONE'">
+          <summary>配置说明：联合版这些 ID / Secret / Token 分别在哪里找？</summary>
+          <ol>
+            <li>打开 <a href="https://work.weixin.qq.com/" target="_blank" rel="noopener">企业微信管理后台</a>（用企业管理员微信扫码登录）。</li>
+            <li><b>CorpID（企业 ID）</b>：左侧「我的企业」→「企业信息」→ 页面底部「企业ID」，复制 <code>ww</code> 开头的字符串。</li>
+            <li><b>微信客服 Secret（应用 Secret）</b>：左侧「应用管理」→「微信客服」→「开发配置」→ 复制「微信客服 Secret」。若还没有微信客服，先在应用管理里开通；如果提示无权限，点「开启 API」按页面指引先配回调。<b>注意：本系统按企业微信「联合版」微信客服对接，不要填自建应用 Secret，也不要用 kf.weixin.qq.com 独立版的 Secret；否则测试连接会报 95011 already use in wecom（两个 Secret 填反也会报这个错）。</b></li>
+            <li><b>微信客服 ID（open_kfid）</b>：同一页面进入「客服账号」，点开一个客服账号，查看「客服 ID / 账号 ID」（<code>wk</code> 开头）；手机端：企业微信 → 微信客服 → 客服账号 → 详情 →「接入链接」中 <code>kfid/</code> 后面的字符串（只有独立版才去 <a href="https://kf.weixin.qq.com/" target="_blank" rel="noopener">kf.weixin.qq.com</a> 查看，不要混用独立版 Secret）。保存 CorpID + Secret 后，也可以在本页点「测试连接」，在返回结果里直接点客服 ID 自动填入。</li>
+            <li><b>企业应用 Secret / AgentID（可选）</b>：左侧「应用管理」→「自建」→ 点开你的自建应用，详情页可看到 <code>AgentId</code> 与 <code>Secret</code>（Secret 需管理员在手机企业微信确认后查看）。它只用于读取通讯录成员（客服账号里选择接待人员）；只做微信客服聊天可以先留空，不填时会尝试用微信客服 Secret。需要时请给自建应用开通通讯录权限，并把服务器出口 IP 加入「企业可信 IP」。</li>
+            <li><b>回调 Token / EncodingAESKey</b>：左侧「应用管理」→「微信客服」→「开发配置」→「回调配置」/「接收消息」，分别点「随机获取」生成 Token（英文数字 ≤32 位）与 EncodingAESKey（43 位字母数字）。两边保持完全一致，EncodingAESKey 要完整复制 43 位、不要带空格。</li>
+            <li><b>回调 URL</b>：把本页「回调 URL」填到企微同一回调配置页的「URL」。<b>先在企微后台读到 Token / EncodingAESKey 并填到本页，保存本页配置后，再去企微后台点保存</b>（企微保存时会立刻访问这个 URL 验证签名，本页没保存就会验证失败）。自定义 URL 必须公网可访问、建议 HTTPS，并确保网关/反向代理最终转发到后端 <code>/api/wecom/callback</code>（或 <code>/api/wecom/callback/企业ID</code>）。</li>
+            <li><b>IP 白名单</b>：测试连接如果提示 60020 / 95012 或被拒绝服务器 IP，请把提示里的服务器出口 IP 同时加入「企业可信 IP」和「微信客服 → 开发配置」的可信 IP 名单。</li>
+          </ol>
+          <div class="faq">
+            常见报错：40001 / 40014 = Secret 错误或已重置；40013 = CorpID 错误；48002 / 60011 / 48007 = Secret 不是微信客服 Secret 或未开通微信客服 API 权限；<b>95011 already use in wecom</b> = 当前账号在企业微信联合版中使用，但「应用 Secret」填成了独立版 / 自建应用 Secret（或两个 Secret 填反了），请换成「企业微信管理后台 → 应用管理 → 微信客服 → 开发配置」里的「微信客服 Secret」；<b>95012 not use in wecom</b> = 该机构当前未在企业微信中使用微信客服（联合版被关闭，或已切换到微信客服独立版），请到企业微信管理后台「应用管理 → 微信客服」重新开启「在企业微信中使用微信客服」，独立版与联合版不要同时启用；回调验证失败 = 回调 URL / Token / EncodingAESKey 有一项与企微后台不一致，或本页配置还没保存。
+          </div>
+        </details>
+        <details class="wecom-guide" v-if="form.mode === 'STANDALONE'">
+          <summary>配置说明：独立版的这些 ID / Secret / Token 在后台哪里找？</summary>
+          <ol>
+            <li>登录 <a href="https://kf.weixin.qq.com/" target="_blank" rel="noopener">微信客服独立版后台</a>（kf.weixin.qq.com）。</li>
+            <li><b>企业ID</b>：独立版后台 → 开发配置 / 企业信息，复制 <code>ww</code> 开头的企业 ID（独立版也是 ww 开头，但和联合版不是同一套凭据）。</li>
+            <li><b>Secret</b>：独立版后台 → 开发配置 → API Secret / 密钥，复制独立版 Secret；不要填企业微信联合版的「微信客服 Secret」。</li>
+            <li><b>open_kfid</b>：独立版后台 → 客服账号 → 点开账号查看客服 ID（<code>wk</code> 开头），或保存企业ID + Secret 后点「测试连接」自动拉取。</li>
+            <li><b>回调 Token / EncodingAESKey / URL</b>：独立版后台 → 开发配置 → 回调配置；Token 与 EncodingAESKey 点「随机获取」生成，URL 填本页回调地址（需公网可访问并转发到后端 <code>/api/wecom/callback</code>）。<b>先保存本页配置，再回独立版后台点保存。</b></li>
+            <li><b>IP 白名单</b>：测试连接如提示 60020 / 拒绝服务器 IP，请把提示里的服务器出口 IP 加入独立版后台的可信 IP 白名单。</li>
+          </ol>
+          <div class="faq">
+            独立版没有企微「接待人员 / 会话状态 / 转接」接口，本系统会自动使用平台内转人工：AI 识别到「转人工」等意图后暂停，按客服账号默认坐席 → 线索负责人 → 在职顾问（按上方选择的「最少接待中」或「轮询」策略分配）→ 在职校长自动分配（都没有则进入待认领队列），坐席在「微信客服会话」里认领并通过微信客服 API 直接回复；支持转交、结束人工、交回 AI。开启 API 后消息都会回调到本平台，请勿再在 kf.weixin.qq.com 官网后台人工回复，避免和平台坐席同时回复。同一机构不要同时启用联合版和独立版。
+          </div>
+        </details>
+
+        <div class="field-row">
+          <div class="field">
+            <label>{{ form.mode === 'STANDALONE' ? '企业ID（独立版，ww 开头）' : 'CorpID（企业 ID）' }}</label>
+            <input v-model.trim="form.corpId" class="input" :disabled="isProviderManaged" placeholder="wwxxxxxxxxxxxxxxxx" />
+            <div class="field-hint" v-if="form.mode === 'STANDALONE'">
+              独立版企业唯一 ID（ww 开头），在 kf.weixin.qq.com → 开发配置 / 企业信息。
+            </div>
+            <div class="field-hint" v-else>企业唯一 ID（ww 开头），在企微后台 → 我的企业 → 企业信息底部。</div>
+          </div>
+          <div class="field">
+            <label>{{ form.mode === 'STANDALONE' ? '独立版 Secret' : '应用 Secret（微信客服 Secret）' }}</label>
+            <input v-model.trim="form.secret" class="input" :disabled="isProviderManaged"
+                   :placeholder="(form.mode === 'STANDALONE' ? config.standaloneSecret : config.secret) || (form.mode === 'STANDALONE' ? '独立版 Secret（kf.weixin.qq.com）' : '微信客服 Secret（AE 权限）')" />
+            <div class="field-hint" v-if="form.mode === 'STANDALONE'">
+              独立版 API Secret，在 kf.weixin.qq.com → 开发配置；与联合版 Secret 分开保存。
+            </div>
+            <div class="field-hint" v-else>企业微信后台「应用管理 → 微信客服 → 开发配置」的「微信客服 Secret」；若报 95011 多为填成自建应用或独立版 Secret。与独立版 Secret 分开保存。</div>
+          </div>
+        </div>
+        <div class="field-row" v-if="form.mode !== 'STANDALONE'">
+          <div class="field">
+            <label>企业应用 Secret（可选，用于读通讯录）</label>
+            <input v-model.trim="form.appSecret" class="input" :disabled="isProviderManaged" :placeholder="config.appSecret || '自建应用 Secret'" />
+            <div class="field-hint">自建应用 Secret，用于读取通讯录（选择接待人员），在「应用管理 → 自建 → 应用详情」获取；只聊天可留空。</div>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>微信客服 ID（open_kfid）</label>
+            <input v-model.trim="form.openKfId" class="input" :disabled="isProviderManaged" placeholder="wkxxxxxxxxxxxxxxxx" />
+            <div class="field-hint" v-if="isProviderManaged">
+              服务商代管下默认客服账号以「接入与授权 → 同步客服账号」结果为准，此处不可手工修改。
+            </div>
+            <div class="field-hint" v-if="form.mode === 'STANDALONE'">
+              客服账号 ID（wk 开头），在独立版后台「客服账号」查看；保存企业ID + Secret 后点「测试连接」可自动拉取。
+            </div>
+            <div class="field-hint" v-else>客服账号 ID（wk 开头），在「应用管理 → 微信客服 → 客服账号」查看；保存 CorpID + Secret 后点「测试连接」可自动拉取。</div>
+          </div>
+          <div class="field" v-if="form.mode !== 'STANDALONE'">
+            <label>AgentID（可选）</label>
+            <input v-model.trim="form.agentId" class="input" :disabled="isProviderManaged" placeholder="1000002" />
+            <div class="field-hint">自建应用 AgentId（纯数字），在「应用管理 → 自建 → 应用详情」顶部；只使用微信客服可不填。</div>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>回调 Token</label>
+            <input v-model.trim="form.token" class="input" :disabled="isProviderManaged" placeholder="自定义 Token（英文/数字，≤32 位）" />
+            <div class="field-hint" v-if="form.mode === 'STANDALONE'">独立版后台「开发配置 → 回调配置」点「随机获取」生成，两边保持一致。</div>
+            <div class="field-hint" v-else>「应用管理 → 微信客服 → 开发配置 → 回调配置」点「随机获取」生成，两边保持一致。</div>
+          </div>
+          <div class="field">
+            <label>EncodingAESKey</label>
+            <input v-model.trim="form.encodingAesKey" class="input" :disabled="isProviderManaged" :placeholder="config.encodingAesKey || '43 位随机串'" />
+            <div class="field-hint" v-if="form.mode === 'STANDALONE'">与 Token 同一独立版回调页点「随机获取」生成，完整复制 43 位，两边必须一致。</div>
+            <div class="field-hint" v-else>与 Token 同一回调页点「随机获取」生成，完整复制 43 位，两边必须一致。</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>回调 URL（填到企业微信后台的回调配置）</label>
+          <div class="row callback-edit-row">
+            <input v-model.trim="form.callbackUrl" class="input mono" style="flex: 1; min-width: 220px"
+                   :disabled="isProviderManaged"
+                   :placeholder="config.defaultCallbackUrl || 'https://你的域名/api/wecom/callback'" />
+            <button class="btn btn-sm" type="button" @click="copyUrl">复制</button>
+            <button class="btn btn-sm" type="button" @click="useDefaultCallback">使用默认地址</button>
+          </div>
+          <div class="field-hint">
+            企微推送家长消息到本系统的公网地址，最终转发到后端 <code>/api/wecom/callback</code>；可改为自有域名 / 反代，留空恢复默认。
+            <span v-if="config.defaultCallbackUrl">默认地址：<code>{{ config.defaultCallbackUrl }}</code></span>
+          </div>
+        </div>
+          </div>
+        </details>
+
+        <details class="cfg-group" open>
+          <summary>AI 与转人工<span class="cfg-hint">自动回复开关、拟人化延迟、接待要求与转人工分配策略</span></summary>
+          <div class="cfg-body">
         <div class="field">
           <label>转人工自动分配策略（线索负责人优先）</label>
           <div class="mode-switch">
@@ -399,13 +572,10 @@
             </button>
           </div>
           <div class="field-hint" v-if="form.mode === 'STANDALONE'">
-            在没有线索负责人、且客服账号未指定默认坐席时生效。最少接待中在多人会话数相同时会按轮询顺序打破平局；
-            都没有可用招生顾问时回落到在职校长（同样按该策略），仍没有则进入待认领队列。
+            在线索负责人、客服账号默认坐席之后生效；同会话数按轮询打破平局，无可用顾问时回落到在职校长，仍没有则进入待认领队列。
           </div>
           <div class="field-hint" v-else>
-            联合版只从该客服账号的企微接待人员里「接待中（status=0）」且已填写企业微信成员账号（对应本机构在职员工）的成员中分配；
-            线索负责人优先，没有负责人或负责人不在候选内才按策略选择；有接待人员但无人可派时转企微待接入池，完全没有配置接待人员时自动走平台内转人工。
-            接待人员在企业微信客户端接入 / 转接 / 结束会话会通过 session_status_change 事件实时回写状态并计入「人工接待中」会话数。
+            仅从该客服账号「接待中」且已填写企业微信成员账号的在职员工中分配；线索负责人优先，无人可派时转企微待接入池或平台内转人工。
           </div>
         </div>
         <div class="field" v-if="form.mode !== 'STANDALONE'">
@@ -413,135 +583,11 @@
           <div class="row" style="gap: 8px; flex-wrap: wrap">
             <button type="button" class="switch" :class="{ on: form.handoffPrompt }"
                     @click="form.handoffPrompt = !form.handoffPrompt"><i></i></button>
-            <span class="small muted">调用企微 trans 返回 msg_code 时给家长发一条「已为您转接老师，请稍候」提示；重复设置状态可能不返回 msg_code，此时自动跳过，发送失败不影响转接。</span>
-          </div>
-        </div>
-        <div class="field">
-          <label>企业微信名片（员工加粉，联合版 / 独立版通用）</label>
-          <div class="row" style="flex-wrap: wrap; gap: 14px">
-            <div class="row" style="gap: 6px">
-              <span class="small">转人工后自动发名片</span>
-              <button type="button" class="switch" :class="{ on: form.cardOnHandoff }"
-                      @click="form.cardOnHandoff = !form.cardOnHandoff"><i></i></button>
-            </div>
-            <div class="row" style="gap: 6px">
-              <span class="small">名片不可用 / 失败时自动用二维码兜底</span>
-              <button type="button" class="switch" :class="{ on: form.cardQrFallback }"
-                      @click="form.cardQrFallback = !form.cardQrFallback"><i></i></button>
-            </div>
-          </div>
-          <div class="field-hint">
-            独立版优先发送企业微信名片（48 小时内只能发 1 条），名片不可用或失败时按兜底发员工二维码；
-            联合版微信客服不支持企业名片消息，会直接发送员工二维码，并在企微 trans 转人工之前发送（避免转人工后 send_msg 被限制）。
-            员工需要在「角色与员工」填写「企业微信成员账号」并上传名片二维码；也可以在聊天窗口随时手动「发名片」。
-          </div>
-          <textarea v-model="form.cardGuideText" class="textarea" rows="2" style="margin-top: 8px"
-                    placeholder="引导语模板，可留空使用默认：这边安排 {staffName} 老师的企业微信跟您对接，点下面名片或扫码添加就行～"></textarea>
-        </div>
-        <details class="wecom-guide" open v-if="form.mode !== 'STANDALONE'">
-          <summary>配置指引：这些 ID / Secret / Token 分别在企业微信后台哪里找？</summary>
-          <ol>
-            <li>打开 <a href="https://work.weixin.qq.com/" target="_blank" rel="noopener">企业微信管理后台</a>（用企业管理员微信扫码登录）。</li>
-            <li><b>CorpID（企业 ID）</b>：左侧「我的企业」→「企业信息」→ 页面底部「企业ID」，复制 <code>ww</code> 开头的字符串。</li>
-            <li><b>微信客服 Secret（应用 Secret）</b>：左侧「应用管理」→「微信客服」→「开发配置」→ 复制「微信客服 Secret」。若还没有微信客服，先在应用管理里开通；如果提示无权限，点「开启 API」按页面指引先配回调。<b>注意：本系统按企业微信「联合版」微信客服对接，不要填自建应用 Secret，也不要用 kf.weixin.qq.com 独立版的 Secret；否则测试连接会报 95011 already use in wecom（两个 Secret 填反也会报这个错）。</b></li>
-            <li><b>微信客服 ID（open_kfid）</b>：同一页面进入「客服账号」，点开一个客服账号，查看「客服 ID / 账号 ID」（<code>wk</code> 开头）；手机端：企业微信 → 微信客服 → 客服账号 → 详情 →「接入链接」中 <code>kfid/</code> 后面的字符串（只有独立版才去 <a href="https://kf.weixin.qq.com/" target="_blank" rel="noopener">kf.weixin.qq.com</a> 查看，不要混用独立版 Secret）。保存 CorpID + Secret 后，也可以在本页点「测试连接」，在返回结果里直接点客服 ID 自动填入。</li>
-            <li><b>企业应用 Secret / AgentID（可选）</b>：左侧「应用管理」→「自建」→ 点开你的自建应用，详情页可看到 <code>AgentId</code> 与 <code>Secret</code>（Secret 需管理员在手机企业微信确认后查看）。它只用于读取通讯录成员（客服账号里选择接待人员）；只做微信客服聊天可以先留空，不填时会尝试用微信客服 Secret。需要时请给自建应用开通通讯录权限，并把服务器出口 IP 加入「企业可信 IP」。</li>
-            <li><b>回调 Token / EncodingAESKey</b>：左侧「应用管理」→「微信客服」→「开发配置」→「回调配置」/「接收消息」，分别点「随机获取」生成 Token（英文数字 ≤32 位）与 EncodingAESKey（43 位字母数字）。两边保持完全一致，EncodingAESKey 要完整复制 43 位、不要带空格。</li>
-            <li><b>回调 URL</b>：把本页「回调 URL」填到企微同一回调配置页的「URL」。<b>先在企微后台读到 Token / EncodingAESKey 并填到本页，保存本页配置后，再去企微后台点保存</b>（企微保存时会立刻访问这个 URL 验证签名，本页没保存就会验证失败）。自定义 URL 必须公网可访问、建议 HTTPS，并确保网关/反向代理最终转发到后端 <code>/api/wecom/callback</code>（或 <code>/api/wecom/callback/企业ID</code>）。</li>
-            <li><b>IP 白名单</b>：测试连接如果提示 60020 / 95012 或被拒绝服务器 IP，请把提示里的服务器出口 IP 同时加入「企业可信 IP」和「微信客服 → 开发配置」的可信 IP 名单。</li>
-          </ol>
-          <div class="faq">
-            常见报错：40001 / 40014 = Secret 错误或已重置；40013 = CorpID 错误；48002 / 60011 / 48007 = Secret 不是微信客服 Secret 或未开通微信客服 API 权限；<b>95011 already use in wecom</b> = 当前账号在企业微信联合版中使用，但「应用 Secret」填成了独立版 / 自建应用 Secret（或两个 Secret 填反了），请换成「企业微信管理后台 → 应用管理 → 微信客服 → 开发配置」里的「微信客服 Secret」；<b>95012 not use in wecom</b> = 该机构当前未在企业微信中使用微信客服（联合版被关闭，或已切换到微信客服独立版），请到企业微信管理后台「应用管理 → 微信客服」重新开启「在企业微信中使用微信客服」，独立版与联合版不要同时启用；回调验证失败 = 回调 URL / Token / EncodingAESKey 有一项与企微后台不一致，或本页配置还没保存。
-          </div>
-        </details>
-        <details class="wecom-guide" open v-if="form.mode === 'STANDALONE'">
-          <summary>独立版配置指引：这些 ID / Secret / Token 在微信客服独立版后台哪里找？</summary>
-          <ol>
-            <li>登录 <a href="https://kf.weixin.qq.com/" target="_blank" rel="noopener">微信客服独立版后台</a>（kf.weixin.qq.com）。</li>
-            <li><b>企业ID</b>：独立版后台 → 开发配置 / 企业信息，复制 <code>ww</code> 开头的企业 ID（独立版也是 ww 开头，但和联合版不是同一套凭据）。</li>
-            <li><b>Secret</b>：独立版后台 → 开发配置 → API Secret / 密钥，复制独立版 Secret；不要填企业微信联合版的「微信客服 Secret」。</li>
-            <li><b>open_kfid</b>：独立版后台 → 客服账号 → 点开账号查看客服 ID（<code>wk</code> 开头），或保存企业ID + Secret 后点「测试连接」自动拉取。</li>
-            <li><b>回调 Token / EncodingAESKey / URL</b>：独立版后台 → 开发配置 → 回调配置；Token 与 EncodingAESKey 点「随机获取」生成，URL 填本页回调地址（需公网可访问并转发到后端 <code>/api/wecom/callback</code>）。<b>先保存本页配置，再回独立版后台点保存。</b></li>
-            <li><b>IP 白名单</b>：测试连接如提示 60020 / 拒绝服务器 IP，请把提示里的服务器出口 IP 加入独立版后台的可信 IP 白名单。</li>
-          </ol>
-          <div class="faq">
-            独立版没有企微「接待人员 / 会话状态 / 转接」接口，本系统会自动使用平台内转人工：AI 识别到「转人工」等意图后暂停，按客服账号默认坐席 → 线索负责人 → 在职顾问（按上方选择的「最少接待中」或「轮询」策略分配）→ 在职校长自动分配（都没有则进入待认领队列），坐席在「企微会话」里认领并通过微信客服 API 直接回复；支持转交、结束人工、交回 AI。开启 API 后消息都会回调到本平台，请勿再在 kf.weixin.qq.com 官网后台人工回复，避免和平台坐席同时回复。同一机构不要同时启用联合版和独立版。
-          </div>
-        </details>
-
-        <div class="field-row">
-          <div class="field">
-            <label>{{ form.mode === 'STANDALONE' ? '企业ID（独立版，ww 开头）' : 'CorpID（企业 ID）' }}</label>
-            <input v-model.trim="form.corpId" class="input" placeholder="wwxxxxxxxxxxxxxxxx" />
-            <div class="field-hint" v-if="form.mode === 'STANDALONE'">
-              <b>是什么：</b>独立版企业唯一 ID，同样是 ww 开头。<b>在哪找：</b>微信客服独立版后台（kf.weixin.qq.com）→ 开发配置 / 企业信息。
-            </div>
-            <div class="field-hint" v-else><b>是什么：</b>企业唯一 ID，ww 开头。<b>在哪找：</b>企微管理后台 → 我的企业 → 企业信息 → 底部「企业ID」。</div>
-          </div>
-          <div class="field">
-            <label>{{ form.mode === 'STANDALONE' ? '独立版 Secret' : '应用 Secret（微信客服 Secret）' }}</label>
-            <input v-model.trim="form.secret" class="input"
-                   :placeholder="(form.mode === 'STANDALONE' ? config.standaloneSecret : config.secret) || (form.mode === 'STANDALONE' ? '独立版 Secret（kf.weixin.qq.com）' : '微信客服 Secret（AE 权限）')" />
-            <div class="field-hint" v-if="form.mode === 'STANDALONE'">
-              <b>是什么：</b>调用独立版微信客服接口的密钥。<b>在哪找：</b>微信客服独立版后台 → 开发配置 → API Secret。
-              独立版 Secret 与联合版应用 Secret 分开保存，切换到联合版保存配置不会覆盖这里。
-            </div>
-            <div class="field-hint" v-else><b>是什么：</b>调用微信客服接口的密钥。<b>在哪找：</b>应用管理 → 微信客服 → 开发配置 →「微信客服 Secret」；不是自建应用或独立版的 Secret。<b>若测试报 95011：</b>说明这里填的 Secret 不对（常见是把两个 Secret 填反了，可试试与下方「企业应用 Secret」互换）。联合版 Secret 与独立版 Secret 分开保存，保存联合版不会覆盖独立版。</div>
-          </div>
-        </div>
-        <div class="field-row" v-if="form.mode !== 'STANDALONE'">
-          <div class="field">
-            <label>企业应用 Secret（可选，用于读通讯录）</label>
-            <input v-model.trim="form.appSecret" class="input" :placeholder="config.appSecret || '自建应用 Secret'" />
-            <div class="field-hint"><b>是什么：</b>自建应用 Secret，用于读取员工通讯录（选择接待人员）。<b>在哪找：</b>应用管理 → 自建 → 点开应用详情 → Secret（管理员手机确认）。只聊天可先不填。</div>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label>微信客服 ID（open_kfid）</label>
-            <input v-model.trim="form.openKfId" class="input" placeholder="wkxxxxxxxxxxxxxxxx" />
-            <div class="field-hint" v-if="form.mode === 'STANDALONE'">
-              <b>是什么：</b>客服账号唯一 ID，wk 开头。<b>在哪找：</b>微信客服独立版后台 → 客服账号 → 点开账号看「客服 ID」；或保存企业ID + Secret 后点「测试连接」自动拉取。
-            </div>
-            <div class="field-hint" v-else><b>是什么：</b>客服账号唯一 ID，wk 开头。<b>在哪找：</b>应用管理 → 微信客服 → 客服账号 → 点开账号看「客服 ID」；或保存 CorpID + Secret 后点「测试连接」自动拉取。</div>
-          </div>
-          <div class="field" v-if="form.mode !== 'STANDALONE'">
-            <label>AgentID（可选）</label>
-            <input v-model.trim="form.agentId" class="input" placeholder="1000002" />
-            <div class="field-hint"><b>是什么：</b>自建应用 AgentId（纯数字）。<b>在哪找：</b>应用管理 → 自建 → 应用详情顶部；只使用微信客服可不填。</div>
-          </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label>回调 Token</label>
-            <input v-model.trim="form.token" class="input" placeholder="自定义 Token（英文/数字，≤32 位）" />
-            <div class="field-hint" v-if="form.mode === 'STANDALONE'"><b>在哪找：</b>微信客服独立版后台 → 开发配置 → 回调配置，点「随机获取」生成后复制到两边。</div>
-            <div class="field-hint" v-else><b>在哪找：</b>应用管理 → 微信客服 → 开发配置 → 回调配置，点「随机获取」生成后复制到两边。</div>
-          </div>
-          <div class="field">
-            <label>EncodingAESKey</label>
-            <input v-model.trim="form.encodingAesKey" class="input" :placeholder="config.encodingAesKey || '43 位随机串'" />
-            <div class="field-hint" v-if="form.mode === 'STANDALONE'"><b>在哪找：</b>与 Token 同一独立版回调配置页点「随机获取」生成，完整复制 43 位；两边必须一致。</div>
-            <div class="field-hint" v-else><b>在哪找：</b>与 Token 同一回调配置页点「随机获取」生成，完整复制 43 位；两边必须一致。</div>
+            <span class="small muted">转接成功后给家长发一条「已为您转接老师，请稍候」提示；发送失败不影响转接。</span>
           </div>
         </div>
 
-        <div class="field">
-          <label>回调 URL（填到企业微信后台的回调配置）</label>
-          <div class="row callback-edit-row">
-            <input v-model.trim="form.callbackUrl" class="input mono" style="flex: 1; min-width: 220px"
-                   :placeholder="config.defaultCallbackUrl || 'https://你的域名/api/wecom/callback'" />
-            <button class="btn btn-sm" type="button" @click="copyUrl">复制</button>
-            <button class="btn btn-sm" type="button" @click="useDefaultCallback">使用默认地址</button>
-          </div>
-          <div class="field-hint">
-            <b>是什么：</b>企业微信把家长消息推送到本系统的地址，需公网可访问并最终转发到后端 <code>/api/wecom/callback</code>。
-            <b>怎么改：</b>可直接修改为你的独立域名 / 反向代理 / 内网穿透地址；留空保存则恢复自动地址。
-            <span v-if="config.defaultCallbackUrl">默认地址：<code>{{ config.defaultCallbackUrl }}</code></span>
-          </div>
-        </div>
-
-        <div class="divider"></div>
+        <div class="divider" style="margin-top: 0"></div>
         <div class="row">
           <b class="small">AI 自动回复</b>
           <span class="spacer"></span>
@@ -574,11 +620,44 @@
           <label>每个家长每天最多自动回复条数</label>
           <input v-model.number="form.autoReplyMax" type="number" min="1" max="50" class="input" style="width: 120px" />
         </div>
+          </div>
+        </details>
+
+        <details class="cfg-group">
+          <summary>欢迎语与名片<span class="cfg-hint">家长首次进入会话的欢迎语、转人工后的名片与二维码兜底</span></summary>
+          <div class="cfg-body">
         <div class="field">
-          <label>欢迎语（家长首次进入会话时自动发送，可留空）</label>
+          <label>企业微信名片（员工加粉，联合版 / 独立版通用）</label>
+          <div class="row" style="flex-wrap: wrap; gap: 14px">
+            <div class="row" style="gap: 6px">
+              <span class="small">转人工后自动发名片</span>
+              <button type="button" class="switch" :class="{ on: form.cardOnHandoff }"
+                      @click="form.cardOnHandoff = !form.cardOnHandoff"><i></i></button>
+            </div>
+            <div class="row" style="gap: 6px">
+              <span class="small">名片不可用 / 失败时自动用二维码兜底</span>
+              <button type="button" class="switch" :class="{ on: form.cardQrFallback }"
+                      @click="form.cardQrFallback = !form.cardQrFallback"><i></i></button>
+            </div>
+          </div>
+          <div class="field-hint">
+            独立版优先发送企业微信名片（48 小时内只能发 1 条），名片不可用或失败时按兜底发员工二维码；
+            联合版微信客服不支持企业名片消息，会直接发送员工二维码，并在企微 trans 转人工之前发送（避免转人工后 send_msg 被限制）。
+            员工需要在「角色与员工」填写「企业微信成员账号」并上传名片二维码；也可以在聊天窗口随时手动「发名片」。
+          </div>
+          <textarea v-model="form.cardGuideText" class="textarea" rows="2" style="margin-top: 8px"
+                    placeholder="引导语模板，可留空使用默认：这边安排 {staffName} 老师的企业微信跟您对接，点下面名片或扫码添加就行～"></textarea>
+        </div>
+        <div class="field">
+          <label>全局默认欢迎语（家长首次进入会话时自动发送，可留空）</label>
           <textarea v-model="form.welcomeMessage" class="textarea" rows="3"
                     placeholder="例如：您好，我是豆豆藤少儿英语的老师～孩子几岁啦？我帮您安排一次免费试听。"></textarea>
+          <div class="field-hint">
+            适用于所有客服账号的默认欢迎语；单个客服账号可在「客服账号 → AI 回复配置」里设置专属欢迎语覆盖这里。都留空则不发送欢迎语。
+          </div>
         </div>
+          </div>
+        </details>
         <div class="info-line">
           开启后：家长每发一条新消息，AI 会用当前会话上下文自动生成回复并发出；遇到价格、退费、投诉会安抚并转人工。
           发送会受企微「48 小时内、每次最多 5 条」与额度限制，超出时平台会保留会话待人工处理。
@@ -610,9 +689,14 @@
           </div>
         </div>
 
-        <div class="row">
+        </template>
+
+        <WecomChannelAuth v-else :active="settingsOpen && channelTab === 'auth'"
+                          @notify="notify" @config-changed="onChannelAuthChanged" />
+
+        <div v-if="channelTab === 'config'" class="drawer-footer">
+          <span class="footer-hint">修改后请点「保存配置」生效；Secret / EncodingAESKey 留空表示不修改</span>
           <button class="btn btn-sm" :disabled="testing" @click="test">{{ testing ? '测试中…' : '测试连接' }}</button>
-          <span class="spacer"></span>
           <button class="btn btn-primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存配置' }}</button>
         </div>
       </div>
@@ -906,17 +990,20 @@ import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 import VoicePlayer from '../../components/VoicePlayer.vue'
 import ModuleTabs from '../../components/ModuleTabs.vue'
+import WecomChannelAuth from '../../components/WecomChannelAuth.vue'
 
 // 客服账号是企微会话的账号与接待配置，合并成一个模块，顾问只看到会话页签
 const moduleTabs = [
-  { label: '企微会话', to: '/pc/wecom' },
+  { label: '微信客服会话', to: '/pc/wecom' },
   { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] }
 ]
 
 const config = ref({})
+const pageReady = ref(false)
 const auth = useAuthStore()
 const router = useRouter()
 const isSales = computed(() => auth.user?.role === 'SALES')
+const isProviderManaged = computed(() => config.value.accessMode === 'PROVIDER')
 const kfList = ref([])
 const kfFilter = ref('')
 const conversations = ref([])
@@ -1018,11 +1105,17 @@ const minutesForm = reactive({ title: '', text: '' })
 const keyword = ref('')
 const draft = ref('')
 const settingsOpen = ref(false)
+// 渠道设置抽屉内页签：config=对接配置，auth=接入与授权
+const channelTab = ref('config')
 const form = reactive({ mode: 'WECOM', handoffStrategy: 'LEAST_ACTIVE', handoffPrompt: true, cardOnHandoff: false, cardQrFallback: true, cardGuideText: '', corpId: '', secret: '', appSecret: '', openKfId: '', token: '', encodingAesKey: '', agentId: '', callbackUrl: '', autoReply: true, humanDelay: true, aiSuggest: true, autoReplyPrompt: '', autoReplyMax: 15, welcomeMessage: '' })
 const suggestions = ref([])
 const suggestLoading = ref(false)
 const suggestError = ref('')
 const suggestEnabled = ref(true)
+// AI 建议默认只展示最佳 1 条，保留消息区高度；需要时再展开全部
+const suggestExpanded = ref(false)
+// 会话头部「更多」菜单（发名片 / 刷新消息 / 转接）
+const moreOpen = ref(false)
 let suggestKey = ''
 const linkUrl = ref('')
 const transferOpen = ref(false)
@@ -1072,6 +1165,18 @@ const platformHandoffUi = computed(() => standaloneMode.value
 
 const activeHandoff = computed(() => active.value?.handoffStatus || 'AI')
 
+// 顶部转人工按钮按当前状态给出明确动作，避免「转人工 / 接待」含糊
+const headerHandoffLabel = computed(() => {
+  if (activeHandoff.value === 'HUMAN') return '结束接待'
+  if (activeHandoff.value === 'QUEUED') return '认领会话'
+  if (activeHandoff.value === 'CLOSED') return '重新转人工'
+  return '转人工'
+})
+
+const visibleSuggestions = computed(() => (suggestExpanded.value
+  ? suggestions.value
+  : suggestions.value.slice(0, 1)))
+
 // 待认领 / 已结束 / AI 会话都可以认领接管；已分配给其他坐席时不能直接认领，只能转交
 const canClaimActive = computed(() => {
   if (!active.value || !platformHandoffUi.value) return false
@@ -1102,7 +1207,9 @@ const kfOptions = computed(() => {
   conversations.value.forEach((c) => {
     if (c.openKfId) counts[c.openKfId] = (counts[c.openKfId] || 0) + 1
   })
-  return kfList.value.map((kf) => ({ ...kf, count: counts[kf.openKfId] || 0 }))
+  // 只保留当前有效客服账号，停用/已清理账号不再出现在筛选里
+  return kfList.value.filter((kf) => !kf.disabled)
+    .map((kf) => ({ ...kf, count: counts[kf.openKfId] || 0 }))
 })
 
 const isActive = (conversation) => {
@@ -1136,7 +1243,7 @@ const notify = (text) => {
 const loadConfig = async () => {
   try {
     config.value = await api.wecomConfig()
-    kfList.value = config.value.kfList || []
+    kfList.value = (config.value.kfList || []).filter((k) => !k.disabled)
     suggestEnabled.value = config.value.aiSuggest !== 0
     syncActiveFromList()
   } catch (e) {
@@ -1148,7 +1255,7 @@ const toggleAutoReply = async () => {
   const next = config.value.autoReply === 0
   try {
     config.value = await api.saveWecomConfig({ autoReply: next })
-    kfList.value = config.value.kfList || []
+    kfList.value = (config.value.kfList || []).filter((k) => !k.disabled)
     notify(next ? 'AI 自动回复已开启' : 'AI 自动回复已关闭')
   } catch (e) {
     notify(e.message)
@@ -1339,10 +1446,12 @@ const openConversation = async (conversation) => {
   mobileChat.value = true
   analysis.value = null
   phoneMoreOpen.value = false
+  moreOpen.value = false
   memoryOpen.value = false
   messages.value = []
   messagesError.value = ''
   suggestions.value = []
+  suggestExpanded.value = false
   suggestError.value = ''
   suggestKey = ''
   // 手机端把会话层压入历史：安卓返回 / 浏览器返回先回列表
@@ -1375,9 +1484,11 @@ const loadSuggestions = async (force = false) => {
       return
     }
     suggestions.value = res?.suggestions || []
+    suggestExpanded.value = false
     suggestKey = key
   } catch (e) {
     suggestions.value = []
+    suggestExpanded.value = false
     suggestError.value = e.message || 'AI 建议生成失败'
   } finally {
     suggestLoading.value = false
@@ -1474,6 +1585,7 @@ const loadMessages = async (conversation, { loading = false, scroll = false } = 
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
     if (suggestKey && suggestionKey() !== suggestKey) {
       suggestions.value = []
+      suggestExpanded.value = false
       suggestKey = ''
     }
     await nextTick()
@@ -1503,7 +1615,7 @@ const sync = async () => {
     const result = await api.syncWecom()
     const extra = result.autoReplied ? `，AI 自动回复 ${result.autoReplied} 条` : ''
     const fail = result.autoFailed ? `，${result.autoFailed} 条发送失败` : ''
-    notify(`同步完成：${result.kfCount} 个客服，新增 ${result.saved} 条消息${extra}${fail}`)
+    notify(`同步完成：${result.kfCount} 个客服账号，新增 ${result.saved} 条消息${extra}${fail}`)
     await loadConfig()
     await loadConversations()
     if (active.value) {
@@ -1694,6 +1806,35 @@ const openHandoff = async () => {
   }
 }
 
+// 顶部主按钮：按状态直接触发对应动作（转人工 / 认领 / 结束接待）
+const onHeaderHandoff = () => {
+  if (handoffBusy.value) return
+  if (activeHandoff.value === 'HUMAN') {
+    closeHandoff()
+    return
+  }
+  if (activeHandoff.value === 'QUEUED') {
+    claimHandoff()
+    return
+  }
+  openHandoff()
+}
+
+const openCardFromMore = () => {
+  moreOpen.value = false
+  openCard()
+}
+
+const refreshFromMore = () => {
+  moreOpen.value = false
+  if (active.value) loadMessages(active.value)
+}
+
+const transferFromMore = () => {
+  moreOpen.value = false
+  openTransfer()
+}
+
 const claimHandoff = async () => {
   if (!active.value || handoffBusy.value) return
   handoffBusy.value = true
@@ -1816,6 +1957,7 @@ const send = async () => {
     messages.value.push(message)
     draft.value = ''
     suggestions.value = []
+    suggestExpanded.value = false
     suggestKey = ''
     resetComposer()
     await scrollBottom()
@@ -1886,7 +2028,21 @@ const insertEmoji = (emoji) => {
   emojiOpen.value = false
 }
 
-const openSettings = () => {
+const selectProviderMode = (target) => {
+  if (isProviderManaged.value) {
+    if (target === 'WECOM') {
+      notify('当前为服务商代管模式，微信客服版本固定为独立版；如需使用联合版，请先到「接入与授权」切回自营模式')
+    }
+    return
+  }
+  form.mode = target
+}
+
+const goAuthFromSettings = () => {
+  channelTab.value = 'auth'
+}
+
+const initChannelForm = () => {
   form.mode = config.value.mode || 'WECOM'
   form.handoffStrategy = config.value.handoffStrategy || 'LEAST_ACTIVE'
   form.handoffPrompt = config.value.handoffPrompt !== 0
@@ -1909,7 +2065,30 @@ const openSettings = () => {
   form.welcomeMessage = config.value.welcomeMessage || ''
   testResult.value = null
   testError.value = ''
+}
+
+const openSettings = () => {
+  initChannelForm()
+  channelTab.value = 'config'
   settingsOpen.value = true
+}
+
+const openChannel = (tab = 'config') => {
+  channelTab.value = tab === 'auth' ? 'auth' : 'config'
+  if (channelTab.value === 'config') initChannelForm()
+  settingsOpen.value = true
+}
+
+const switchChannelTab = (tab) => {
+  if (tab === 'config') initChannelForm()
+  channelTab.value = tab
+}
+
+const onChannelAuthChanged = async () => {
+  try {
+    await loadConfig()
+    if (config.value.configured) await loadConversations(true)
+  } catch (e) { /* 刷新状态失败不阻断授权面板 */ }
 }
 
 const validateCallbackForm = () => {
@@ -1996,16 +2175,20 @@ onMounted(async () => {
   window.addEventListener('resize', syncTopH)
   syncTopH()
 
-  if (isSales.value) {
-    try {
-      kfList.value = await api.wecomKfAccounts()
-    } catch (e) { /* 忽略客服列表失败 */ }
-    await loadConversations()
-  } else {
-    await loadConfig()
-    if (config.value.configured) {
+  try {
+    if (isSales.value) {
+      try {
+        kfList.value = (await api.wecomKfAccounts() || []).filter((k) => !k.disabled)
+      } catch (e) { /* 忽略客服列表失败 */ }
       await loadConversations()
+    } else {
+      await loadConfig()
+      if (config.value.configured) {
+        await loadConversations()
+      }
     }
+  } finally {
+    pageReady.value = true
   }
   timer = setInterval(async () => {
     if (!config.value.configured && !isSales.value) return
@@ -2075,15 +2258,20 @@ onBeforeUnmount(() => {
 .callback { margin-top: 16px; background: #F1EEE3; border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
 .callback code { font-size: 12px; color: var(--pine-deep); word-break: break-all; }
 .steps a { color: var(--pine); text-decoration: underline; }
+.cfg-group { border: 1px solid var(--line); border-radius: 10px; background: #FCFBF7; padding: 0 12px; }
+.cfg-group > summary { cursor: pointer; padding: 10px 0; font-size: 13px; font-weight: 600; color: var(--pine-deep); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; list-style-position: inside; }
+.cfg-group[open] > summary { border-bottom: 1px dashed var(--line-2); margin-bottom: 10px; }
+.cfg-hint { font-size: 12.5px; font-weight: 400; color: var(--ink-2); }
+.cfg-body { padding-bottom: 10px; display: flex; flex-direction: column; gap: 10px; }
 .wecom-guide { margin: 2px 0 4px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: #FBF8EF; }
-.wecom-guide summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--pine-deep); line-height: 1.6; }
+.wecom-guide summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--pine-deep); line-height: 1.6; }
 .wecom-guide ol { margin: 8px 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.wecom-guide li { font-size: 12px; line-height: 1.7; color: var(--ink-2); }
-.wecom-guide code, .field-hint code { font-size: 11px; padding: 1px 4px; border-radius: 4px; background: rgba(0, 0, 0, .05); word-break: break-all; }
+.wecom-guide li { font-size: 12.5px; line-height: 1.75; color: var(--ink-2); }
+.wecom-guide code, .field-hint code { font-size: 12px; padding: 1px 4px; border-radius: 4px; background: rgba(0, 0, 0, .05); word-break: break-all; }
 .wecom-guide a { color: var(--pine); text-decoration: underline; }
-.wecom-guide .faq { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--line); font-size: 11.5px; color: var(--ink-3); line-height: 1.7; }
-.field-hint { margin-top: 4px; font-size: 11.5px; line-height: 1.65; color: var(--ink-3); }
-.field-hint b { color: var(--ink-2); font-weight: 600; }
+.wecom-guide .faq { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--ink-2); line-height: 1.7; }
+.field-hint { margin-top: 4px; font-size: 12.5px; line-height: 1.7; color: var(--ink-2); }
+.field-hint b { color: var(--ink); font-weight: 600; }
 .callback-edit-row { flex-wrap: wrap; gap: 6px; align-items: center; }
 .test-error-block { border-color: var(--cinnabar); background: #FDF5F3; }
 .test-error-block .ai-label { color: var(--cinnabar); }
@@ -2091,6 +2279,7 @@ onBeforeUnmount(() => {
 .chat-shell { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 14px; height: calc(100vh - 190px); min-height: 520px; }
 .conv-panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; }
 .conv-head { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
+.scope-hint { margin: 6px 8px 0; padding: 6px 9px; border: 1px dashed var(--line-2); border-radius: 8px; background: #FAF9F4; font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
 .conv-list { flex: 1; overflow-y: auto; padding: 6px; }
 .conv-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 9px; border-radius: var(--r-sm); border: none; background: transparent; text-align: left; }
 .conv-item:hover { background: var(--table-hover); }
@@ -2121,7 +2310,7 @@ onBeforeUnmount(() => {
 .list-error-bar span { flex: 1; min-width: 0; }
 .list-error-bar .btn { min-height: 44px; }
 .msg-error-bar { margin: 8px 12px 0; border: 1px solid var(--c-danger); border-radius: var(--r-sm); flex: none; }
-.analysis-collapse { min-height: 44px; min-width: 44px; }
+.analysis-collapse { height: 32px; padding: 0 10px; }
 .conv-state, .msg-state { margin: 18px 12px; padding: 22px 14px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--ink-3); background: var(--card); }
 .conv-state b, .msg-state b { font-size: 13px; color: var(--ink); }
 .conv-state span, .msg-state span { font-size: 11.5px; line-height: 1.6; }
@@ -2133,6 +2322,8 @@ onBeforeUnmount(() => {
 .sk-line.w60 { width: 60%; }
 .sk-line.w70 { width: 70%; }
 .sk-line.w90 { width: 90%; }
+.page-skeleton { display: flex; flex-direction: column; gap: 6px; padding: 20px 22px; margin-top: 12px; }
+.page-skeleton .sk-line { margin-bottom: 4px; }
 .sk-bubble { align-self: flex-start; width: 62%; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; border-top-left-radius: 4px; }
 .sk-bubble.out { align-self: flex-end; border-top-left-radius: 12px; border-top-right-radius: 4px; }
 @keyframes skPulse { 0%, 100% { opacity: .45; } 50% { opacity: .9; } }
@@ -2148,30 +2339,50 @@ onBeforeUnmount(() => {
 .lead-picker-list { margin-top: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .lead-picker-option { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 9px 12px; background: #fff; cursor: pointer; }
 .lead-picker-option:hover { border-color: var(--pine); }
-.auto-reply { display: inline-flex; align-items: center; gap: 6px; }
+.auto-reply { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: #fff; }
+.auto-reply .auto-label { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.auto-reply .auto-desc { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.auto-reply .switch { flex: none; }
 .auto-mark { font-style: normal; font-size: 9.5px; background: rgba(255,255,255,.22); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
 .divider { height: 1px; background: var(--line); margin: 4px 0; }
 .unread { background: var(--cinnabar); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 16px; }
 .chat-panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; }
-.chat-head { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #FBF8EF; }
-.analysis { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }
-.memory-card { border-bottom: 1px solid var(--line); background: linear-gradient(135deg, #EDF5F0, #FBF8ED); padding: 9px 14px; display: flex; flex-direction: column; gap: 4px; }
-.memory-head { flex-wrap: nowrap; }
-/* 折叠态固定 45px（一行按钮高度）：全局 .empty 的 48px 上下留白带 !important，这里覆盖掉，
-   否则无记忆的会话折叠后仍会被撑到 97px */
-.memory-card.collapsed { height: 45px; max-height: 45px; min-height: 0; padding: 0 14px !important; overflow: hidden; align-items: center; }
-.memory-card.collapsed .tag-plain { display: none; }
-.memory-card.empty { opacity: .9; }
-.memory-card p { margin: 0; color: var(--ink-2); line-height: 1.65; }
-.reply-chip { text-align: left; border: 1px dashed var(--line-2); background: #fff; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; color: var(--ink-2); max-width: 100%; }
+.chat-head { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex: none; }
+.more-wrap { position: relative; flex: none; }
+.more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 132px; padding: 4px; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 26px -12px rgba(0, 0, 0, .3); display: flex; flex-direction: column; gap: 2px; }
+.more-menu button { display: flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 7px 9px; border-radius: 6px; font-size: 12px; color: var(--ink-2); text-align: left; white-space: nowrap; cursor: pointer; }
+.more-menu button:hover { background: var(--table-hover); color: var(--pine); }
+.messages { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; background: #FBF8EF; }
+/* AI 辅助面板（客户记忆 / 会话分析共用一套头部与正文结构，避免与全局 .empty 样式冲突） */
+.ai-panel { border-bottom: 1px solid var(--line); background: var(--card); padding: 9px 14px; display: flex; flex-direction: column; gap: 7px; }
+.ai-panel.memory-card { background: linear-gradient(135deg, #F1F7F3, #FBF8ED); }
+.ai-panel.analysis { background: linear-gradient(180deg, var(--card), var(--table-hover)); padding: 11px 14px; }
+.ai-panel.is-collapsed { padding-top: 5px; padding-bottom: 5px; gap: 0; }
+.ai-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.ai-panel-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; }
+.ai-panel-title .ai-label { flex: none; }
+.ai-panel-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.ai-panel-actions .btn { white-space: nowrap; }
+.ai-panel.is-collapsed .tag-plain { display: none; }
+.ai-preview { flex: 1; min-width: 0; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-panel-body { display: flex; flex-direction: column; gap: 7px; padding-left: 1px; }
+.ai-panel-text { margin: 0; font-size: 12.5px; line-height: 1.68; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+.ai-panel-placeholder { margin: 0; font-size: 12px; line-height: 1.6; color: var(--ink-3); }
+.ai-sublabel { font-size: 11px; color: var(--ink-3); line-height: 1.5; }
+.ai-next-action { display: flex; align-items: baseline; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, .68); font-size: 12px; line-height: 1.55; color: var(--ink-2); }
+.ai-next-action .ai-sublabel { flex: none; }
+.ai-suggest-replies { display: flex; flex-direction: column; gap: 5px; }
+.reply-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.reply-chip { text-align: left; border: 1px dashed var(--line-2); background: #fff; border-radius: 8px; padding: 6px 10px; font-size: 11.5px; line-height: 1.5; color: var(--ink-2); max-width: 100%; }
 .reply-chip:hover { border-color: var(--pine); color: var(--pine); background: var(--pine-soft); }
-.ai-suggest { flex: none; padding: 8px 12px 2px; border-top: 1px dashed var(--line-2); background: #FAFCF8; }
-.ai-suggest-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-suggest { flex: none; padding: 7px 12px 2px; border-top: 1px dashed var(--line-2); background: #FAFCF8; }
+.ai-suggest-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ai-suggest-head .ai-label { display: inline-flex; align-items: center; gap: 4px; }
-.suggest-tip { flex: 1; min-width: 180px; }
+.suggest-tip { flex: 1; min-width: 120px; }
 .suggest-err { padding: 5px 0 3px; color: var(--cinnabar); }
-.ai-suggest-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 7px 0 5px; }
+.ai-suggest-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 5px; }
+.ai-suggest-list:not(.expanded) .suggest-chip { width: 100%; }
+.ai-panel, .handoff-bar { flex: none; }
 .suggest-chip { text-align: left; border: 1px solid #CFE0D3; background: #fff; border-radius: 10px; padding: 6px 10px; font-size: 12px; color: var(--ink-2); max-width: 100%; line-height: 1.45; }
 .suggest-chip:hover { border-color: var(--pine); color: var(--pine); background: var(--pine-soft); }
 .msg-row { display: flex; }
@@ -2191,7 +2402,7 @@ onBeforeUnmount(() => {
 .bubble-in { background: #fff; border: 1px solid var(--line); border-top-left-radius: 4px; }
 .bubble-out { background: var(--pine); color: var(--on-dark); border-top-right-radius: 4px; }
 .msg-time { display: block; font-size: 10px; opacity: .6; margin-top: 3px; }
-.composer { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); align-items: flex-end; position: relative; }
+.composer { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); align-items: flex-end; position: relative; flex: none; }
 /* 三处消息输入框统一：默认 44，多行最高 96；用更高权重覆盖全局 textarea 的 88px !important */
 .composer .chat-input {
   height: var(--chat-input-h, 44px) !important;
@@ -2209,10 +2420,11 @@ onBeforeUnmount(() => {
 .minutes-summary { margin: 0; line-height: 1.75; }
 .minute-list { margin: 6px 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--ink-2); line-height: 1.65; }
 @media (max-width: 960px) {
-  /* 移动端：会话列表与对话单栏切换 */
-  .page-actions { width: 100%; gap: 8px; }
-  .page-actions > .btn { flex: 1; }
-  .auto-reply { width: 100%; justify-content: space-between; min-height: 48px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+  /* 平板：右侧仍保持「自动回复开关 + 渠道设置」同排，只隐藏长说明避免挤压换行 */
+  .page-actions { width: auto; gap: 6px; flex-wrap: nowrap; }
+  .page-actions > .btn { flex: none; }
+  .auto-reply { width: auto; min-height: 32px; padding: 0 10px; border-radius: 999px; }
+  .auto-reply .auto-desc { display: none; }
   .chat-shell { grid-template-columns: 1fr; height: auto; min-height: 0; }
   .chat-shell:not(.mv-chat) .chat-panel { display: none; }
   .chat-shell.mv-chat .conv-panel { display: none; }
@@ -2226,7 +2438,8 @@ onBeforeUnmount(() => {
   .conv-item { padding: 12px 10px; }
   .kf-chip { padding: 6px 12px; font-size: 12.5px; }
   .messages { padding: 12px; }
-  .analysis { padding: 10px 12px; }
+  .ai-panel.analysis { padding: 10px 12px; }
+  .ai-panel-head { flex-wrap: wrap; }
   .reply-chip { padding: 8px 11px; font-size: 12.5px; }
   .bubble { max-width: 82%; }
   .composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
@@ -2299,7 +2512,7 @@ onBeforeUnmount(() => {
   /* 会话头在手机上整体收起：返回与操作已移到唯一的手机顶栏 / 更多菜单 */
   .chat-head { display: none; }
   .memory-card { display: none; }
-  .analysis { max-height: 30vh; overflow-y: auto; }
+  .ai-panel.analysis { max-height: 30vh; overflow-y: auto; }
   .messages { padding: 12px 10px; }
   .composer { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); }
 }
@@ -2329,8 +2542,6 @@ onBeforeUnmount(() => {
   .wecom-page .conv-panel, .wecom-page .chat-panel { height: auto; min-height: 0; }
   .wecom-page .messages { flex: 1 1 auto; min-height: 0; }
   .wecom-page .chat-head { padding: 6px 14px; }
-  .wecom-page .memory-card { max-height: 96px; overflow-y: auto; }
-  .wecom-page .memory-card.collapsed { max-height: 45px; }
   .wecom-page .composer { padding: 4px 12px; }
   .wecom-page .setup { flex: 1; min-height: 0; overflow-y: auto; }
 }
@@ -2345,9 +2556,13 @@ onBeforeUnmount(() => {
 /* 微信客服版本选择 + 独立版平台内转人工状态条 */
 .mode-switch { display: flex; gap: 8px; flex-wrap: wrap; }
 .mode-option { flex: 1; min-width: 172px; text-align: left; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 8px 11px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
-.mode-option b { font-size: 13px; color: var(--ink); }
+.mode-option b { font-size: 13px; color: var(--ink); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mode-option span { font-size: 11.5px; color: var(--ink-3); line-height: 1.5; }
 .mode-option.on { border-color: var(--pine); background: var(--pine-soft); }
+.mode-option.locked { cursor: not-allowed; }
+.mode-option.locked:not(.on) { opacity: .62; }
+.mode-option.locked:hover { border-color: var(--line); }
+.locked-hint { font-size: 10.5px; font-weight: 400; color: var(--ink-3); }
 .handoff-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; border-radius: 10px; background: #FFF7E8; border: 1px solid #F3D9A4; color: #7A4B00; margin-bottom: 8px; }
 .handoff-bar.hs-human { background: #EEF7F1; border-color: #BFE3CC; color: #1E5E3A; }
 .handoff-bar.hs-closed { background: #F4F4F2; border-color: var(--line); color: var(--ink-2); }

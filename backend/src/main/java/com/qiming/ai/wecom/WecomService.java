@@ -69,6 +69,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -115,6 +116,9 @@ public class WecomService {
     /** 平台转人工自动分配策略：按当前人工接待中会话数最少（默认） / 轮询 */
     public static final String STRATEGY_LEAST_ACTIVE = "LEAST_ACTIVE";
     public static final String STRATEGY_ROUND_ROBIN = "ROUND_ROBIN";
+    /** 机构接入方式：SELF 自营凭证 / PROVIDER 服务商代管（微信客服独立版服务商） */
+    public static final String ACCESS_SELF = "SELF";
+    public static final String ACCESS_PROVIDER = "PROVIDER";
     /** 名片引导语默认模板：{staffName} 会替换为员工姓名 */
     private static final String DEFAULT_CARD_GUIDE_TEXT = "这边安排 {staffName} 老师的企业微信跟您对接，点下面名片或扫码添加就行～";
     /** 多坐席自动分配的串行锁：保证轮询游标与最少接待中统计在并发回调下不重复分配 */
@@ -144,9 +148,11 @@ public class WecomService {
     private final com.qiming.ai.service.PromotionService promotionService;
     private final ScopeService scopeService;
     private final WecomReadService readService;
+    private final WecomProviderTokenService providerTokenService;
     private final ShopService shopService;
     private final TrialInviteService trialInviteService;
     private final WecomAiLinkMapper aiLinkMapper;
+    private final com.qiming.ai.mapper.WecomConversationReadMapper conversationReadMapper;
     private final SysUserMapper userMapper;
     private final MaterialMapper materialMapper;
     private final SettingService settingService;
@@ -283,6 +289,7 @@ public class WecomService {
             config.setToken(defaultToken);
             config.setEncodingAesKey(defaultAesKey);
             config.setMode(MODE_WECOM);
+            config.setAccessMode(ACCESS_SELF);
             config.setHandoffStrategy(STRATEGY_LEAST_ACTIVE);
             config.setHandoffPrompt(1);
             config.setCardOnHandoff(0);
@@ -314,14 +321,29 @@ public class WecomService {
         return config;
     }
 
-    /** 微信客服版本：库表为空时按联合版兜底，兼容升级前的老配置 */
+    /** 微信客服版本：库表为空时按联合版兜底，兼容升级前的老配置；服务商代管强制独立版，绝不落进联合版分支 */
     public String mode(WecomConfig config) {
-        return config != null && MODE_STANDALONE.equalsIgnoreCase(safe(config.getMode()))
-                ? MODE_STANDALONE : MODE_WECOM;
+        boolean standalone = config != null && MODE_STANDALONE.equalsIgnoreCase(safe(config.getMode()));
+        if (providerManaged(config) && !standalone) {
+            log.error("invalid wecom config combination: accessMode=PROVIDER mode={} org={}, force STANDALONE",
+                    config == null ? null : config.getMode(), config == null ? null : config.getOrgId());
+            return MODE_STANDALONE;
+        }
+        return standalone ? MODE_STANDALONE : MODE_WECOM;
     }
 
     private boolean standalone(WecomConfig config) {
         return MODE_STANDALONE.equals(mode(config));
+    }
+
+    /** 接入方式：默认自营，PROVIDER 表示通过微信客服独立版服务商代管 */
+    public String accessMode(WecomConfig config) {
+        return config != null && ACCESS_PROVIDER.equalsIgnoreCase(safe(config.getAccessMode()))
+                ? ACCESS_PROVIDER : ACCESS_SELF;
+    }
+
+    private boolean providerManaged(WecomConfig config) {
+        return ACCESS_PROVIDER.equals(accessMode(config));
     }
 
     /** 当前版本实际使用的 Secret：联合版用应用 Secret，独立版用独立版 Secret，两边互不覆盖 */
@@ -335,9 +357,18 @@ public class WecomService {
     public Map<String, Object> configView(Long orgId, String callbackUrl) {
         WecomConfig config = config(orgId);
         Map<String, Object> view = new LinkedHashMap<>();
-        boolean configured = config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config));
+        boolean providerManaged = providerManaged(config);
+        com.qiming.ai.entity.WecomProviderAuth providerAuth = providerManaged && orgId != null
+                ? providerTokenService.activeAuthByOrg(orgId) : null;
+        boolean configured = providerManaged
+                ? providerAuth != null
+                : (config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config)));
         view.put("configured", configured);
         view.put("mode", mode(config));
+        view.put("accessMode", accessMode(config));
+        view.put("providerAuthorized", providerAuth != null);
+        view.put("providerCorpId", providerAuth == null ? "" : safe(providerAuth.getAuthorizedCorpId()));
+        view.put("providerCorpName", providerAuth == null ? "" : safe(providerAuth.getCorpName()));
         view.put("platformHandoff", MODE_STANDALONE.equals(mode(config)));
         view.put("handoffStrategy", config == null || !notBlank(config.getHandoffStrategy())
                 ? STRATEGY_LEAST_ACTIVE : config.getHandoffStrategy());
@@ -345,7 +376,11 @@ public class WecomService {
         view.put("cardOnHandoff", config == null || config.getCardOnHandoff() == null ? 0 : config.getCardOnHandoff());
         view.put("cardGuideText", config == null ? "" : safe(config.getCardGuideText()));
         view.put("cardQrFallback", config == null || config.getCardQrFallback() == null ? 1 : config.getCardQrFallback());
-        view.put("corpId", config == null ? "" : safe(config.getCorpId()));
+        // 服务商代管下统一展示授权企业的 corpId，不混用 wecom_config 里残留的自营 CorpID
+        String effectiveCorpId = providerManaged
+                ? (providerAuth == null ? "" : safe(providerAuth.getAuthorizedCorpId()))
+                : (config == null ? "" : safe(config.getCorpId()));
+        view.put("corpId", effectiveCorpId);
         view.put("secret", config == null || config.getSecret() == null ? "" : mask(config.getSecret()));
         view.put("standaloneSecret", config == null || config.getStandaloneSecret() == null
                 ? "" : mask(config.getStandaloneSecret()));
@@ -356,7 +391,15 @@ public class WecomService {
                 ? "" : mask(config.getEncodingAesKey()));
         view.put("agentId", config == null ? "" : safe(config.getAgentId()));
         String customCallback = config == null || config.getCallbackUrl() == null ? "" : config.getCallbackUrl().trim();
-        view.put("callbackUrl", notBlank(customCallback) ? customCallback : callbackUrl);
+        String effectiveCallback = notBlank(customCallback) ? customCallback : callbackUrl;
+        // 兼容历史保存的「缺 /qiming 前缀」回调地址，统一按公网前缀展示
+        if (notBlank(customCallback) && notBlank(callbackUrl)
+                && callbackUrl.endsWith("/qiming/api/wecom/callback")
+                && customCallback.equalsIgnoreCase(
+                callbackUrl.replace("/qiming/api/wecom/callback", "/api/wecom/callback"))) {
+            effectiveCallback = callbackUrl;
+        }
+        view.put("callbackUrl", effectiveCallback);
         view.put("defaultCallbackUrl", callbackUrl);
         view.put("customCallbackUrl", customCallback);
         view.put("callbackReady", config != null && notBlank(config.getToken())
@@ -366,9 +409,11 @@ public class WecomService {
         view.put("autoReply", config == null ? 1 : (config.getAutoReply() == null ? 1 : config.getAutoReply()));
         view.put("autoReplyPrompt", config == null ? "" : safe(config.getAutoReplyPrompt()));
         view.put("autoReplyMax", config == null || config.getAutoReplyMax() == null ? 15 : config.getAutoReplyMax());
+        view.put("autoReplyFreshMinutes", config == null || config.getAutoReplyFreshMinutes() == null
+                || config.getAutoReplyFreshMinutes() <= 0 ? 10 : config.getAutoReplyFreshMinutes());
         view.put("humanDelay", config == null || config.getHumanDelay() == null ? 1 : config.getHumanDelay());
         view.put("aiSuggest", config == null || config.getAiSuggest() == null ? 1 : config.getAiSuggest());
-        view.put("welcomeMessage", config == null ? "" : safe(config.getWelcomeMessage()));
+        view.put("welcomeMessage", sanitizeWelcomeMessage(config == null ? null : config.getWelcomeMessage()));
         view.put("kfList", kfViews(orgId));
         return view;
     }
@@ -378,13 +423,19 @@ public class WecomService {
      */
     public boolean chatReady(Long orgId) {
         WecomConfig config = config(orgId);
+        if (providerManaged(config)) {
+            return providerTokenService.hasActiveAuth(orgId) && notBlank(config.getOpenKfId());
+        }
         return config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config))
                 && notBlank(config.getOpenKfId());
     }
 
     public List<Map<String, Object>> kfViews(Long orgId) {
+        // 只返回当前有效的客服账号：停用的历史账号、已取消授权的旧账号不参与页面计数与筛选
         List<WecomKf> list = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
-                .eq(WecomKf::getOrgId, orgId).orderByAsc(WecomKf::getId));
+                .eq(WecomKf::getOrgId, orgId)
+                .and(w -> w.isNull(WecomKf::getDisabled).or().eq(WecomKf::getDisabled, 0))
+                .orderByAsc(WecomKf::getId));
         return list.stream().map(kf -> {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("openKfId", kf.getOpenKfId());
@@ -397,6 +448,7 @@ public class WecomService {
             view.put("aiScope", kf.getAiScope() == null ? defaultScope() : kf.getAiScope());
             view.put("aiConfig", aiPolicy(kf));
             view.put("handoffAgentId", kf.getHandoffAgentId());
+            view.put("disabled", kf.getDisabled() == null ? 0 : kf.getDisabled());
             return view;
         }).toList();
     }
@@ -2288,6 +2340,7 @@ public class WecomService {
             config.setOrgId(orgId);
             config.setEnabled(1);
         }
+        boolean wasProviderManaged = providerManaged(config);
         // 微信客服版本：默认联合版；切换版本时下面会清空 token 缓存，避免串用旧凭据换到的 token
         String mode = Objects.toString(body.get("mode"), "").trim().toUpperCase();
         if (!mode.isEmpty()) {
@@ -2348,7 +2401,14 @@ public class WecomService {
         }
         String openKfId = Objects.toString(body.get("openKfId"), "").trim();
         if (!openKfId.isEmpty()) {
-            config.setOpenKfId(openKfId);
+            if (wasProviderManaged) {
+                if (!Objects.equals(openKfId, safe(config.getOpenKfId()))) {
+                    log.info("wecom provider managed org={} ignores manual openKfId change, synced value={}",
+                            orgId, config.getOpenKfId());
+                }
+            } else {
+                config.setOpenKfId(openKfId);
+            }
         }
         String appSecret = Objects.toString(body.get("appSecret"), "").trim();
         if (!appSecret.isEmpty() && !appSecret.contains("****")) {
@@ -2395,6 +2455,25 @@ public class WecomService {
         } else if (config.getAutoReplyMax() == null) {
             config.setAutoReplyMax(15);
         }
+        if (body.get("autoReplyFreshMinutes") != null) {
+            int fresh = 10;
+            try {
+                fresh = Integer.parseInt(String.valueOf(body.get("autoReplyFreshMinutes")).trim());
+            } catch (NumberFormatException ignored) {
+                // 非法值回落默认 10 分钟
+            }
+            config.setAutoReplyFreshMinutes(Math.max(1, Math.min(1440, fresh)));
+        } else if (config.getAutoReplyFreshMinutes() == null) {
+            config.setAutoReplyFreshMinutes(10);
+        }
+        // 服务商代管强制独立版 + 默认客服账号以服务商同步结果为准，不允许在对接配置里手工修改
+        if (wasProviderManaged) {
+            String requestedMode = Objects.toString(body.get("mode"), "").trim().toUpperCase();
+            if (!requestedMode.isEmpty() && !MODE_STANDALONE.equals(requestedMode)) {
+                throw new BizException("服务商代管模式只能使用独立版，不能切换为联合版");
+            }
+            config.setMode(MODE_STANDALONE);
+        }
         if (body.get("humanDelay") != null) {
             config.setHumanDelay(Boolean.parseBoolean(String.valueOf(body.get("humanDelay"))) ? 1 : 0);
         } else if (config.getHumanDelay() == null) {
@@ -2406,7 +2485,7 @@ public class WecomService {
             config.setAiSuggest(1);
         }
         if (body.get("welcomeMessage") != null) {
-            config.setWelcomeMessage(Objects.toString(body.get("welcomeMessage")));
+            config.setWelcomeMessage(sanitizeWelcomeMessage(Objects.toString(body.get("welcomeMessage"))));
         }
         if (isNew) {
             configMapper.insert(config);
@@ -2439,7 +2518,10 @@ public class WecomService {
 
     public List<Map<String, Object>> conversations(Long orgId) {
         WecomConfig config = config(orgId);
-        if (config != null && notBlank(config.getCorpId()) && notBlank(effectiveSecret(config))) {
+        boolean canRefreshNickname = config != null
+                && (providerManaged(config) ? providerTokenService.hasActiveAuth(orgId)
+                : (notBlank(config.getCorpId()) && notBlank(effectiveSecret(config))));
+        if (canRefreshNickname) {
             try {
                 fillNicknames(config, accessToken(config), orgId);
             } catch (Exception e) {
@@ -2495,7 +2577,7 @@ public class WecomService {
             view.put("id", c.getId());
             view.put("externalUserId", c.getExternalUserId());
             view.put("openKfId", c.getOpenKfId());
-            view.put("kfName", notBlank(c.getOpenKfId()) ? kfName(c.getOpenKfId()) : "未知客服");
+            view.put("kfName", notBlank(c.getOpenKfId()) ? kfName(orgId, c.getOpenKfId()) : "未知客服");
             view.put("nickname", notBlank(c.getNickname()) ? c.getNickname() : "微信客户 " + tail(c.getExternalUserId()));
             view.put("lastMessage", c.getLastMessage());
             view.put("lastMessageTime", c.getLastMessageTime());
@@ -2556,8 +2638,23 @@ public class WecomService {
         WecomConfig config = requireChatConfig(orgId);
         String token = accessToken(config);
         refreshKfAccounts(config, token, orgId);
-        List<WecomKf> kfs = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
-                .eq(WecomKf::getOrgId, orgId));
+        List<WecomKf> kfs;
+        if (providerManaged(config)) {
+            // 服务商模式下只同步当前被授权企业的客服账号，避免拿服务商 token 扫旧自营账号报 95000
+            Set<String> allowedKfIds = providerKfAccountIds(token);
+            kfs = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
+                            .eq(WecomKf::getOrgId, orgId)
+                            .and(w -> w.isNull(WecomKf::getDisabled).or().eq(WecomKf::getDisabled, 0))).stream()
+                    .filter(kf -> allowedKfIds.contains(kf.getOpenKfId()))
+                    .toList();
+            if (kfs.isEmpty()) {
+                log.warn("wecom provider sync skipped: no matching kf accounts org={} allowed={}", orgId, allowedKfIds);
+            }
+        } else {
+            kfs = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
+                    .eq(WecomKf::getOrgId, orgId)
+                    .and(w -> w.isNull(WecomKf::getDisabled).or().eq(WecomKf::getDisabled, 0)));
+        }
 
         int saved = 0;
         int replied = 0;
@@ -2571,7 +2668,7 @@ public class WecomService {
                 failed += outcome.failed();
                 hasMore = hasMore || outcome.hasMore();
                 if (outcome.error() != null) {
-                    errors.add(kfName(kf.getOpenKfId()) + "：" + outcome.error());
+                    errors.add(kfName(orgId, kf.getOpenKfId()) + "：" + outcome.error());
                 }
                 // 消息多于一页时继续拉，否则历史里的「进入会话」事件会漏掉，扫码线索统计不上
                 int extraPages = 0;
@@ -2581,12 +2678,12 @@ public class WecomService {
                     replied += outcome.replied();
                     failed += outcome.failed();
                     if (outcome.error() != null) {
-                        errors.add(kfName(kf.getOpenKfId()) + "：" + outcome.error());
+                        errors.add(kfName(orgId, kf.getOpenKfId()) + "：" + outcome.error());
                     }
                     extraPages++;
                 }
             } catch (BizException e) {
-                errors.add(kfName(kf.getOpenKfId()) + "：" + e.getMessage());
+                errors.add(kfName(orgId, kf.getOpenKfId()) + "：" + e.getMessage());
             }
         }
         backfillConversationKf(orgId, config.getOpenKfId());
@@ -2608,16 +2705,48 @@ public class WecomService {
         return result;
     }
 
+    private Set<String> providerKfAccountIds(String token) {
+        Set<String> ids = new LinkedHashSet<>();
+        try {
+            int offset = 0;
+            for (int page = 0; page < 10; page++) {
+                ObjectNode body = objectMapper.createObjectNode();
+                body.put("offset", offset);
+                body.put("limit", 100);
+                JsonNode data = callPost(token, "/kf/account/list", body);
+                JsonNode list = data.path("account_list");
+                if (!list.isArray() || list.isEmpty()) {
+                    break;
+                }
+                for (JsonNode node : list) {
+                    String id = node.path("open_kfid").asText("");
+                    if (notBlank(id)) {
+                        ids.add(id);
+                    }
+                }
+                if (list.size() < 100) {
+                    break;
+                }
+                offset += list.size();
+            }
+        } catch (Exception e) {
+            log.warn("wecom provider kf account list failed: {}", e.getMessage());
+        }
+        return ids;
+    }
+
     private void sendWelcome(WecomConfig config, String token, Long orgId, String openKfId,
                              String externalUserId, String welcomeCode) {
-        if (config.getWelcomeMessage() == null || config.getWelcomeMessage().isBlank()) {
+        // 优先使用客服账号单独配置的欢迎语；未配置时回落到机构全局欢迎语
+        String content = resolveWelcomeMessage(orgId, openKfId, config);
+        if (content.isBlank()) {
             return;
         }
         try {
             ObjectNode body = objectMapper.createObjectNode();
             body.put("code", welcomeCode);
             body.put("msgtype", "text");
-            body.putObject("text").put("content", config.getWelcomeMessage());
+            body.putObject("text").put("content", content);
             JsonNode data = callPost(token, "/kf/send_msg_on_event", body);
             WecomMessage message = new WecomMessage();
             message.setOrgId(orgId);
@@ -2625,18 +2754,58 @@ public class WecomService {
             message.setOpenKfId(openKfId);
             message.setDirection("OUT");
             message.setMsgType("text");
-            message.setContent(config.getWelcomeMessage());
+            message.setContent(content);
             String msgId = data.path("msgid").asText("");
             message.setMsgId(msgId.isBlank() ? "welcome-" + UUID.randomUUID() : msgId);
             message.setAutoReply(1);
             message.setSendTime(LocalDateTime.now());
             message.setCreatedAt(LocalDateTime.now());
             messageMapper.insert(message);
-            touchConversation(orgId, externalUserId, openKfId, config.getWelcomeMessage(),
+            touchConversation(orgId, externalUserId, openKfId, content,
                     message.getSendTime(), false);
         } catch (Exception e) {
             log.warn("wecom welcome message failed: {}", e.getMessage());
         }
+    }
+
+    private String resolveWelcomeMessage(Long orgId, String openKfId, WecomConfig config) {
+        String fallback = sanitizeWelcomeMessage(config == null ? null : config.getWelcomeMessage());
+        if (orgId == null || !notBlank(openKfId)) {
+            return fallback;
+        }
+        WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId)
+                .eq(WecomKf::getOpenKfId, openKfId)
+                .last("limit 1"));
+        if (kf != null && notBlank(kf.getAiConfigJson())) {
+            try {
+                Map<String, Object> saved = objectMapper.readValue(kf.getAiConfigJson(), Map.class);
+                String perAccount = saved == null ? ""
+                        : sanitizeWelcomeMessage(Objects.toString(saved.get("welcomeMessage"), ""));
+                if (notBlank(perAccount)) {
+                    return perAccount;
+                }
+            } catch (Exception e) {
+                log.warn("parse wecom ai config welcome failed: {}", e.getMessage());
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * 历史版本曾把「家长首次进入客服会话时自动发送（48 小时内仅可发送一次）」说明文字误存为欢迎语，
+     * 这里统一兜底剔除，避免真的发给家长或回显到输入框。
+     */
+    private String sanitizeWelcomeMessage(String text) {
+        if (text == null) {
+            return "";
+        }
+        String trimmed = text.trim();
+        if (trimmed.contains("家长首次进入客服会话时自动发送")
+                && trimmed.contains("48 小时内仅可发送一次")) {
+            return "";
+        }
+        return trimmed;
     }
 
     private record SyncOutcome(int saved, int replied, int failed, boolean hasMore, String error) {
@@ -2718,7 +2887,7 @@ public class WecomService {
                     String failMsgId = event.path("fail_msgid").asText("");
                     int failType = event.path("fail_type").asInt(0);
                     if (notBlank(failMsgId)) {
-                        markMessageStatus(failMsgId, "FAILED", failType <= 0 ? null : failType);
+                        markMessageStatus(orgId, failMsgId, "FAILED", failType <= 0 ? null : failType);
                     }
                     log.warn("wecom msg_send_fail event external={} msgid={} failType={}",
                             eventExternalUserId, failMsgId, failType);
@@ -2732,7 +2901,7 @@ public class WecomService {
                         recallMsgId = msg.path("msgid").asText("");
                     }
                     if (notBlank(recallMsgId)) {
-                        markMessageStatus(recallMsgId, "RECALLED", null);
+                        markMessageStatus(orgId, recallMsgId, "RECALLED", null);
                     }
                     log.info("wecom user_recall_msg event external={} msgid={}", eventExternalUserId, recallMsgId);
                 } else if ("session_status_change".equals(eventType)) {
@@ -2752,7 +2921,7 @@ public class WecomService {
                 }
                 continue;
             }
-            if (msgId.isBlank() || exists(msgId)) {
+            if (msgId.isBlank() || exists(orgId, msgId)) {
                 continue;
             }
             if (!notBlank(externalUserId)) {
@@ -2858,22 +3027,55 @@ public class WecomService {
                 kf.setOrgId(orgId);
                 kf.setOpenKfId(openKfId);
                 kf.setName(name);
+                kf.setDisabled(0);
                 kfMapper.insert(kf);
-            } else if (notBlank(name) && !name.equals(kf.getName())) {
-                kf.setName(name);
-                kfMapper.updateById(kf);
+            } else {
+                boolean changed = false;
+                if (notBlank(name) && !name.equals(kf.getName())) {
+                    kf.setName(name);
+                    changed = true;
+                }
+                if (kf.getDisabled() != null && kf.getDisabled() == 1) {
+                    kf.setDisabled(0);
+                    changed = true;
+                }
+                if (changed) {
+                    kfMapper.updateById(kf);
+                }
             }
         }
-        if (notBlank(config.getOpenKfId()) && !seen.contains(config.getOpenKfId())) {
-            WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
-                    .eq(WecomKf::getOrgId, orgId).eq(WecomKf::getOpenKfId, config.getOpenKfId()).last("limit 1"));
-            if (kf == null) {
-                kf = new WecomKf();
-                kf.setOrgId(orgId);
-                kf.setOpenKfId(config.getOpenKfId());
-                kf.setName("默认客服");
-                kfMapper.insert(kf);
+        // 远端已不存在的本地账号：停用并清游标；历史上自动补出来的占位「默认客服」直接清理，不再制造假账号
+        List<WecomKf> localAll = kfMapper.selectList(new LambdaQueryWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId));
+        for (WecomKf kf : localAll) {
+            if (seen.contains(kf.getOpenKfId())) {
+                continue;
             }
+            boolean placeholder = "默认客服".equals(safe(kf.getName()))
+                    && (kf.getOpenKfId() == null || !kf.getOpenKfId().startsWith("wk"));
+            if (placeholder) {
+                kfMapper.deleteById(kf.getId());
+                log.info("wecom kf removed stale placeholder org={} kf={}", orgId, kf.getOpenKfId());
+            } else if (kf.getDisabled() == null || kf.getDisabled() != 1
+                    || notBlank(kf.getSyncCursor())) {
+                kfMapper.update(null, new LambdaUpdateWrapper<WecomKf>()
+                        .eq(WecomKf::getId, kf.getId())
+                        .set(WecomKf::getDisabled, 1)
+                        .set(WecomKf::getSyncCursor, null));
+                log.info("wecom kf disabled (not in remote account list) org={} kf={}", orgId, kf.getOpenKfId());
+            }
+        }
+        // 默认客服账号失效或为空时自动修复为远端第一个可用账号，避免筛选里出现不存在的「默认客服」
+        if (!seen.isEmpty() && (notBlank(config.getOpenKfId()) ? !seen.contains(config.getOpenKfId()) : true)) {
+            String previous = safe(config.getOpenKfId());
+            String repaired = seen.iterator().next();
+            config.setOpenKfId(repaired);
+            configMapper.updateById(config);
+            log.info("wecom default open_kf_id repaired org={} from={} to={}", orgId, previous, repaired);
+        } else if (seen.isEmpty() && notBlank(config.getOpenKfId())
+                && !config.getOpenKfId().startsWith("wk")) {
+            config.setOpenKfId("");
+            configMapper.updateById(config);
         }
     }
 
@@ -2919,6 +3121,24 @@ public class WecomService {
             return false;
         }
         if (!REPLY_PENDING.equals(conversation.getReplyStatus())) {
+            return false;
+        }
+        // 仅对最近 10 分钟内的家长消息自动回复：服务商首次授权/清游标后同步历史消息时，
+        // 不能拿 AI 去回复几天前的历史会话，避免骚扰客户和浪费额度
+        WecomMessage latestIn = messageMapper.selectOne(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "IN")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .orderByDesc(WecomMessage::getSendTime)
+                .orderByDesc(WecomMessage::getId)
+                .last("limit 1"));
+        int freshMinutes = config.getAutoReplyFreshMinutes() == null || config.getAutoReplyFreshMinutes() <= 0
+                ? 10 : config.getAutoReplyFreshMinutes();
+        if (latestIn == null || latestIn.getSendTime() == null
+                || latestIn.getSendTime().isBefore(LocalDateTime.now().minusMinutes(freshMinutes))) {
+            log.info("auto reply skipped, latest inbound too old external={} kf={} sendTime={} freshMinutes={} reason=STALE_INBOUND",
+                    externalUserId, openKfId, latestIn == null ? null : latestIn.getSendTime(), freshMinutes);
             return false;
         }
         WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
@@ -4237,6 +4457,7 @@ public class WecomService {
         policy.put("aiLinkTodo", true);
         policy.put("aiLinkPrefix", "我把试听预约链接发您，选个方便的时间就行～");
         policy.put("aiLinkAfterSendHandoff", false);
+        policy.put("welcomeMessage", "");
         if (kf != null && notBlank(kf.getAiConfigJson())) {
             try {
                 Map<String, Object> saved = objectMapper.readValue(kf.getAiConfigJson(), Map.class);
@@ -4247,6 +4468,8 @@ public class WecomService {
                 log.warn("parse wecom ai config failed: {}", e.getMessage());
             }
         }
+        policy.put("welcomeMessage",
+                sanitizeWelcomeMessage(Objects.toString(policy.get("welcomeMessage"), "")));
         return policy;
     }
 
@@ -4293,6 +4516,8 @@ public class WecomService {
         }
         String prefix = safeText(config.get("aiLinkPrefix"), "我把试听预约链接发您，选个方便的时间就行～");
         config.put("aiLinkPrefix", prefix.length() > 60 ? prefix.substring(0, 60) : prefix);
+        String welcome = sanitizeWelcomeMessage(Objects.toString(config.get("welcomeMessage"), ""));
+        config.put("welcomeMessage", welcome.length() > 500 ? welcome.substring(0, 500) : welcome);
         return config;
     }
 
@@ -4807,8 +5032,9 @@ public class WecomService {
         return message.contains("48002") || message.contains("没有调用微信客服接口的权限");
     }
 
-    private String kfName(String openKfId) {
+    private String kfName(Long orgId, String openKfId) {
         WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId)
                 .eq(WecomKf::getOpenKfId, openKfId).last("limit 1"));
         return kf == null || !notBlank(kf.getName()) ? openKfId : kf.getName();
     }
@@ -5273,10 +5499,13 @@ public class WecomService {
                                               String nonce, String encrypt) {
         if (orgId != null) {
             WecomConfig config = config(orgId);
-            return config == null ? null : config;
+            // 服务商代管的机构由服务商回调接口处理，不再消费自营回调，避免新旧两套同时拉游标
+            return config == null || providerManaged(config) ? null : config;
         }
         List<WecomConfig> all = configMapper.selectList(new LambdaQueryWrapper<WecomConfig>()
-                .eq(WecomConfig::getEnabled, 1).orderByAsc(WecomConfig::getId));
+                        .eq(WecomConfig::getEnabled, 1).orderByAsc(WecomConfig::getId)).stream()
+                .filter(candidate -> !providerManaged(candidate))
+                .toList();
         if (all.size() == 1) {
             return all.get(0);
         }
@@ -5628,12 +5857,13 @@ public class WecomService {
     }
 
     /** 根据企微回调事件更新消息状态：msg_send_fail 标 FAILED，user_recall_msg 标 RECALLED */
-    private void markMessageStatus(String msgId, String status, Integer failType) {
+    private void markMessageStatus(Long orgId, String msgId, String status, Integer failType) {
         if (!notBlank(msgId)) {
             return;
         }
         try {
             LambdaUpdateWrapper<WecomMessage> update = new LambdaUpdateWrapper<WecomMessage>()
+                    .eq(WecomMessage::getOrgId, orgId)
                     .eq(WecomMessage::getMsgId, msgId)
                     .set(WecomMessage::getSendStatus, status);
             if (failType != null) {
@@ -5797,14 +6027,29 @@ public class WecomService {
         return conversationMapper.selectOne(query.last("limit 1"));
     }
 
-    private boolean exists(String msgId) {
+    private boolean exists(Long orgId, String msgId) {
         return messageMapper.selectCount(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
                 .eq(WecomMessage::getMsgId, msgId)) > 0;
     }
 
     private WecomConfig requireConfig(Long orgId) {
         WecomConfig config = config(orgId);
-        if (config == null || !notBlank(config.getCorpId()) || !notBlank(effectiveSecret(config))) {
+        if (config == null) {
+            throw new BizException("尚未配置企业微信：请填写企业ID 与 Secret（联合版填微信客服 Secret，独立版填独立版 Secret）");
+        }
+        if (providerManaged(config)) {
+            // 防御：服务商代管只允许独立版，发现非法组合直接报错并告警，绝不落进联合版分支
+            if (notBlank(config.getMode()) && !MODE_STANDALONE.equalsIgnoreCase(config.getMode())) {
+                log.error("invalid wecom config combination on route: org={} accessMode=PROVIDER mode={}",
+                        orgId, config.getMode());
+                throw new BizException(500, "配置组合非法：服务商代管只能使用独立版，请到「服务商配置」重新授权或切换模式");
+            }
+            // 服务商代管：不要求机构自填 Secret，但必须存在有效授权绑定
+            providerTokenService.corpAccessTokenByOrg(orgId);
+            return config;
+        }
+        if (!notBlank(config.getCorpId()) || !notBlank(effectiveSecret(config))) {
             throw new BizException("尚未配置企业微信：请填写企业ID 与 Secret（联合版填微信客服 Secret，独立版填独立版 Secret）");
         }
         return config;
@@ -5818,16 +6063,141 @@ public class WecomService {
         return config;
     }
 
+    /**
+     * 服务商代管切换/取消授权时清空该机构的自营 token 缓存与客服账号同步游标，
+     * 避免新旧两套消费者同时拉 sync_msg 导致消息丢失。
+     */
+    public void clearOrgSyncState(Long orgId) {
+        if (orgId == null) {
+            return;
+        }
+        tokenCache.keySet().removeIf(key -> key.startsWith(orgId + ":"));
+        kfMapper.update(null, new LambdaUpdateWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId)
+                .set(WecomKf::getSyncCursor, null)
+                .set(WecomKf::getLastSyncAt, null));
+    }
+
+    /**
+     * 取消授权后的数据清理任务：
+     * 按微信客服官方要求，服务商收到取消授权通知后必须删除该企业所有相关数据，
+     * 因此授权信息 / token、消息、会话、已读、链接与客服账号路由统一彻底删除（不再默认脱敏保留）。
+     */
+    public Map<String, Object> cleanupOrgData(Long orgId, String policy) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("orgId", orgId);
+        result.put("policy", "DELETE");
+        if (orgId == null) {
+            result.put("message", "机构为空，无需清理");
+            return result;
+        }
+        // 停止同步：清空 token 缓存与游标
+        clearOrgSyncState(orgId);
+        int messages = messageMapper.delete(new LambdaQueryWrapper<WecomMessage>().eq(WecomMessage::getOrgId, orgId));
+        int conversations = conversationMapper.delete(new LambdaQueryWrapper<WecomConversation>()
+                .eq(WecomConversation::getOrgId, orgId));
+        conversationReadMapper.delete(new LambdaQueryWrapper<com.qiming.ai.entity.WecomConversationRead>()
+                .eq(com.qiming.ai.entity.WecomConversationRead::getOrgId, orgId));
+        aiLinkMapper.delete(new LambdaQueryWrapper<com.qiming.ai.entity.WecomAiLink>()
+                .eq(com.qiming.ai.entity.WecomAiLink::getOrgId, orgId));
+        int kfs = kfMapper.delete(new LambdaQueryWrapper<WecomKf>().eq(WecomKf::getOrgId, orgId));
+        // 清空默认客服与最近同步时间，避免残留指向已删除企业的账号
+        configMapper.update(null, new LambdaUpdateWrapper<WecomConfig>()
+                .eq(WecomConfig::getOrgId, orgId)
+                .set(WecomConfig::getOpenKfId, "")
+                .set(WecomConfig::getLastSyncAt, null));
+        result.put("messagesDeleted", messages);
+        result.put("conversationsDeleted", conversations);
+        result.put("kfDeleted", kfs);
+        log.info("audit wecom org data cleanup org={} policy=DELETE messages={} conversations={} kfs={}",
+                orgId, messages, conversations, kfs);
+        return result;
+    }
+
+    private String sha256Hex(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(safe(text).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(safe(text).hashCode());
+        }
+    }
+
+    /**
+     * 服务商模式数据回调：用被授权企业的 access_token 同步指定客服账号消息，复用现有 AI 自动回复等逻辑。
+     */
+    public void syncProviderKf(Long orgId, String openKfId, String callbackToken, String corpAccessToken) {
+        if (orgId == null || !notBlank(openKfId) || !notBlank(corpAccessToken)) {
+            return;
+        }
+        WecomConfig config = config(orgId);
+        if (config == null) {
+            config = new WecomConfig();
+            config.setOrgId(orgId);
+            config.setMode(MODE_STANDALONE);
+            config.setAccessMode(ACCESS_PROVIDER);
+            config.setEnabled(1);
+            config.setHandoffStrategy(STRATEGY_LEAST_ACTIVE);
+            config.setHandoffPrompt(1);
+            config.setCardOnHandoff(0);
+            config.setCardQrFallback(1);
+            config.setAutoReply(1);
+            config.setAutoReplyMax(15);
+            config.setHumanDelay(1);
+            config.setAiSuggest(1);
+            configMapper.insert(config);
+        }
+        WecomKf kf = kfMapper.selectOne(new LambdaQueryWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId)
+                .eq(WecomKf::getOpenKfId, openKfId)
+                .last("limit 1"));
+        if (kf != null && kf.getDisabled() != null && kf.getDisabled() == 1) {
+            log.warn("wecom provider data sync skipped: kf account disabled org={} kf={}", orgId, openKfId);
+            return;
+        }
+        if (kf == null) {
+            kf = new WecomKf();
+            kf.setOrgId(orgId);
+            kf.setOpenKfId(openKfId);
+            kf.setName(openKfId);
+            kf.setAiEnabled(1);
+            kf.setAiScope(defaultScope());
+            kf.setDisabled(0);
+            kfMapper.insert(kf);
+        }
+        syncKf(config, corpAccessToken, orgId, openKfId, callbackToken, kf);
+        configMapper.update(null, new LambdaUpdateWrapper<WecomConfig>()
+                .eq(WecomConfig::getId, config.getId())
+                .set(WecomConfig::getLastSyncAt, LocalDateTime.now()));
+        try {
+            fillNicknames(config, corpAccessToken, orgId);
+        } catch (Exception e) {
+            log.debug("provider nickname refresh skipped: {}", e.getMessage());
+        }
+    }
+
     private WecomConfig firstConfig() {
         return configMapper.selectOne(new LambdaQueryWrapper<WecomConfig>()
                 .eq(WecomConfig::getEnabled, 1).orderByAsc(WecomConfig::getId).last("limit 1"));
     }
 
     private String accessToken(WecomConfig config) {
+        if (providerManaged(config)) {
+            // 服务商代管：使用被授权企业独立的 access_token，不再用机构自营 Secret 换 token
+            return providerTokenService.corpAccessTokenByOrg(config.getOrgId());
+        }
         return token(config, effectiveSecret(config), "kf");
     }
 
     private String appToken(WecomConfig config) {
+        if (providerManaged(config)) {
+            return providerTokenService.corpAccessTokenByOrg(config.getOrgId());
+        }
         String secret = notBlank(config.getAppSecret()) ? config.getAppSecret() : effectiveSecret(config);
         return token(config, secret, "app");
     }
@@ -5965,11 +6335,12 @@ public class WecomService {
                     + "应用管理 → 微信客服，确认「在企业微信中使用微信客服」（联合版）处于开启状态；"
                     + "如果页面显示「开始使用」或此前关闭过微信客服，请重新开启（也可点关闭后再打开恢复联合版）；"
                     + "微信客服独立版（kf.weixin.qq.com）与联合版不要同时启用。";
-            case 95003 -> "微信客服本月发送消息额度已用完（95003）。请在企微后台「应用管理 → 微信客服」查看剩余额度，"
-                    + "免费额度按企业每月重置，或购买消息额度后即可继续发送";
+            case 95003 -> "微信客服发送客服消息可接待客户咨询数限制（95003）：不是月度消息额度，需授权企业完成企业验证并绑定视频号，"
+                    + "或换用已完成验证并绑定视频号的企业后再发送";
             case 95001 -> "微信客服回复条数达到限制（95001）：家长发来一条消息后，同一客服最多连续回复 5 条消息，等家长再回复一条消息后即可继续发送";
             case 95002 -> "已超过 48 小时可回复窗口（95002）：需家长再发一条消息后才能继续回复";
             case 95018 -> "当前会话状态不可由 AI 发送消息（可能已转人工或会话已结束）";
+            case 95024, 95025 -> "微信客服接口限制（" + errcode + "）：请检查客服账号是否有效、企业授权是否正常，必要时重新授权后再试";
             default -> "企微接口错误 " + errcode + "：" + errmsg;
         };
     }

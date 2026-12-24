@@ -56,7 +56,11 @@ public class CloneVideoService {
     private static final int OUT_HEIGHT = 1280;
     private static final double LEAD_SECONDS = 0.25;
     private static final double TAIL_SECONDS = 0.55;
+    /** 口播时长预估：免费 TTS 在 spd=4 下约 3.5 字/秒，再加 0.8 秒开场/收尾 */
+    private static final double SPEECH_CHARS_PER_SECOND = 3.5;
+    private static final double ESTIMATE_BASE_SECONDS = 0.8;
     private static final Pattern DURATION = Pattern.compile("Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
+    private static final Pattern SAMPLE_RATE = Pattern.compile("(\\d+)\\s*Hz");
 
     private final MktCloneVideoMapper taskMapper;
     private final TtsService ttsService;
@@ -72,6 +76,14 @@ public class CloneVideoService {
     private String fontPath;
     @Value("${qiming.clone-video.concurrency:2}")
     private int concurrency;
+    @Value("${qiming.clone-video.max-seconds:20}")
+    private int maxSeconds;
+    @Value("${qiming.clone-video.min-seconds:3}")
+    private int minSeconds;
+    @Value("${qiming.clone-video.max-concurrent-per-user:2}")
+    private int maxConcurrentPerUser;
+    @Value("${qiming.clone-video.omni-max-concurrent:1}")
+    private int omniMaxConcurrent;
     @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
 
@@ -82,6 +94,56 @@ public class CloneVideoService {
 
     public boolean omniAvailable() {
         return omniClient.available();
+    }
+
+    public int maxSeconds() {
+        return Math.max(5, Math.min(60, maxSeconds));
+    }
+
+    public int minSeconds() {
+        return Math.max(2, Math.min(10, minSeconds));
+    }
+
+    public int maxConcurrentPerUser() {
+        return Math.max(1, Math.min(5, maxConcurrentPerUser));
+    }
+
+    public int omniMaxConcurrent() {
+        return Math.max(1, Math.min(3, omniMaxConcurrent));
+    }
+
+    public List<CloneVideoVoice.Voice> voices() {
+        return CloneVideoVoice.all();
+    }
+
+    public CloneVideoVoice.Voice voice(String code) {
+        CloneVideoVoice.Voice voice = CloneVideoVoice.find(code);
+        if (voice == null) {
+            throw new BizException("音色不存在，请刷新页面后重新选择");
+        }
+        return voice;
+    }
+
+    /**
+     * 按文案预估成片秒数（向上取整）：与渲染时固定输出时长使用同一口径，保证预估时长 = 实际成片时长 = 计费秒数
+     */
+    public int estimateSeconds(String script) {
+        String clean = script == null ? "" : script.trim();
+        int chars = clean.codePointCount(0, clean.length());
+        int seconds = (int) Math.ceil(chars / SPEECH_CHARS_PER_SECOND + ESTIMATE_BASE_SECONDS);
+        return Math.max(minSeconds(), seconds);
+    }
+
+    public void validateDuration(String script) {
+        int estimated = estimateSeconds(script);
+        if (estimated > maxSeconds()) {
+            throw new BizException("按当前文案预计成片 " + estimated + " 秒，超过单条视频最长 "
+                    + maxSeconds() + " 秒，请缩短口播文案（约 " + maxCharsForLimit() + " 字以内）");
+        }
+    }
+
+    public int maxCharsForLimit() {
+        return (int) Math.floor((maxSeconds() - ESTIMATE_BASE_SECONDS) * SPEECH_CHARS_PER_SECOND);
     }
 
     public List<CloneVideoTemplate.Template> templates() {
@@ -181,22 +243,25 @@ public class CloneVideoService {
 
             RenderResult result = "omni".equalsIgnoreCase(task.getEngine()) ? renderOmni(task) : render(task);
 
+            int actualCredits = task.getEstimatedCredits() == null ? 0 : task.getEstimatedCredits();
+            try {
+                // 成片输出时长已按预估秒数对齐，这里按成片实际秒数结算，预估值与实扣一致
+                actualCredits = quotaService.settle(task.getHoldId(), result.durationSeconds(),
+                        "clone_video:" + task.getEngine(), 0, 0, "克隆人视频生成成功，按成片时长结算");
+            } catch (Exception billingError) {
+                log.warn("clone video settle failed id={}: {}", taskId, billingError.getMessage());
+            }
             task.setStatus("DONE");
             task.setAudioUrl(result.audioUrl());
             task.setVideoUrl(result.videoUrl());
             task.setCoverUrl(result.coverUrl());
             task.setDurationSeconds(result.durationSeconds());
+            task.setActualCredits(actualCredits);
             task.setErrorMsg(null);
             task.setFinishedAt(LocalDateTime.now());
             taskMapper.updateById(task);
-            log.info("clone video done id={} org={} duration={}s", taskId, task.getOrgId(), result.durationSeconds());
-            try {
-                // 成功后按成片实际秒数结算，生成前冻结的预估值多退少补
-                quotaService.settle(task.getHoldId(), result.durationSeconds(), "clone_video:" + task.getEngine(),
-                        0, 0, "克隆人视频生成成功，按成片时长结算");
-            } catch (Exception billingError) {
-                log.warn("clone video settle failed id={}: {}", taskId, billingError.getMessage());
-            }
+            log.info("clone video done id={} org={} duration={}s estimatedCredits={} actualCredits={}",
+                    taskId, task.getOrgId(), result.durationSeconds(), task.getEstimatedCredits(), actualCredits);
         } catch (Exception e) {
             String message = e instanceof BizException ? e.getMessage() : "视频生成失败，请稍后重试";
             log.error("clone video failed id={} org={}: {}", taskId, task.getOrgId(), e.getMessage(), e);
@@ -220,21 +285,17 @@ public class CloneVideoService {
             throw new BizException("照片文件不存在，请重新上传");
         }
         String script = resolveScript(template, task.getScript(), task.getPresenterName());
+        CloneVideoVoice.Voice voice = voice(task.getVoiceCode());
+        int targetSeconds = resolveTargetSeconds(task, script);
 
-        byte[] audioBytes = ttsService.synthesize(script, "zh");
         String date = LocalDate.now().toString();
         String baseName = UUID.randomUUID().toString().replace("-", "");
         Path orgDir = Paths.get(uploadDir, String.valueOf(task.getOrgId()), date).toAbsolutePath().normalize();
         Files.createDirectories(orgDir);
-        Path audioPath = orgDir.resolve(baseName + ".mp3");
-        Files.write(audioPath, audioBytes);
+        double total = targetSeconds;
+        double audioSeconds = Math.max(0.8, total - LEAD_SECONDS - TAIL_SECONDS);
+        Path audioPath = synthesizeVoiceAudio(script, voice, orgDir, baseName + ".mp3", audioSeconds, false);
         Path videoPath = orgDir.resolve(baseName + ".mp4");
-
-        double audioSeconds = Math.max(1.2, probeDuration(audioPath));
-        double total = round2(Math.min(60.0, audioSeconds + LEAD_SECONDS + TAIL_SECONDS));
-        if (audioSeconds + LEAD_SECONDS > total) {
-            audioSeconds = Math.max(1.0, total - LEAD_SECONDS - 0.05);
-        }
 
         Path work = Files.createTempDirectory("qm-clone-");
         try {
@@ -248,8 +309,8 @@ public class CloneVideoService {
                 CloneVideoArt.drawCaption(captions.get(i).lines(), captionPath, fontPath, template.accentColor());
                 captionFiles.add(captionPath);
             }
-            log.info("clone video render id={} style={} audio={}s captions={} total={}s",
-                    task.getId(), template.engineStyle(), round2(audioSeconds), captions.size(), total);
+            log.info("clone video render id={} style={} voice={} audioTarget={}s captions={} total={}s",
+                    task.getId(), template.engineStyle(), voice.code(), round2(audioSeconds), captions.size(), total);
             runFfmpeg(photo, overlay, captionFiles, captions, audioPath, videoPath, total, template.engineStyle(), work);
         } finally {
             deleteQuietly(work);
@@ -260,7 +321,86 @@ public class CloneVideoService {
         }
         String prefix = "/api/files/" + task.getOrgId() + "/" + date + "/";
         return new RenderResult(prefix + baseName + ".mp3", prefix + baseName + ".mp4",
-                task.getPhotoUrl(), (int) Math.ceil(total));
+                task.getPhotoUrl(), targetSeconds);
+    }
+
+    private int resolveTargetSeconds(MktCloneVideo task, String script) {
+        int target = task.getEstimatedSeconds() != null && task.getEstimatedSeconds() > 0
+                ? task.getEstimatedSeconds() : estimateSeconds(script);
+        if (target > maxSeconds()) {
+            throw new BizException("预计成片 " + target + " 秒，超过单条视频最长 " + maxSeconds() + " 秒，请缩短口播文案");
+        }
+        return target;
+    }
+
+    /**
+     * 合成并处理音色：先取免费 TTS 原始音频，再按音色音高倍率与目标时长做变调/变速，保证最终音频时长贴近 target 秒。
+     */
+    private Path synthesizeVoiceAudio(String script, CloneVideoVoice.Voice voice, Path orgDir,
+                                      String fileName, double audioTarget, boolean omni) throws Exception {
+        byte[] rawBytes = ttsService.synthesize(script, "zh");
+        String rawName = "raw-" + UUID.randomUUID().toString().replace("-", "") + ".mp3";
+        Path rawPath = orgDir.resolve(rawName);
+        Files.write(rawPath, rawBytes);
+        Path finalPath = orgDir.resolve(fileName);
+        AudioProbe probe = probeAudio(rawPath);
+        double rawSeconds = Math.max(0.6, probe.duration());
+        double pitch = Math.max(0.75, Math.min(1.25, voice.pitch()));
+        double target = Math.max(0.6, audioTarget);
+        double tempo = rawSeconds / (pitch * target);
+        tempo = Math.max(0.5, Math.min(2.0, tempo));
+        boolean samePitch = Math.abs(pitch - 1.0) < 0.01;
+        boolean nearLength = Math.abs(rawSeconds - target) <= 0.1;
+        if (samePitch && nearLength) {
+            try {
+                Files.move(rawPath, finalPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (Exception e) {
+                Files.copy(rawPath, finalPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Files.deleteIfExists(rawPath);
+            }
+            return finalPath;
+        }
+        int sampleRate = probe.sampleRate() > 0 ? probe.sampleRate() : 44100;
+        int shiftedRate = Math.max(8000, (int) Math.round(sampleRate * pitch));
+        String filter = "asetrate=" + shiftedRate + ",aresample=44100,atempo="
+                + String.format(Locale.ROOT, "%.3f", tempo);
+        Path work = Files.createTempDirectory("qm-clone-audio-");
+        try {
+            List<String> cmd = new ArrayList<>();
+            cmd.add(requireFfmpeg().getAbsolutePath());
+            cmd.add("-hide_banner");
+            cmd.add("-loglevel");
+            cmd.add("error");
+            cmd.add("-y");
+            cmd.add("-i");
+            cmd.add(rawPath.toString());
+            cmd.add("-af");
+            cmd.add(filter);
+            cmd.add("-codec:a");
+            cmd.add("libmp3lame");
+            cmd.add("-b:a");
+            cmd.add("128k");
+            cmd.add("-ar");
+            cmd.add("44100");
+            cmd.add("-ac");
+            cmd.add("2");
+            cmd.add(finalPath.toString());
+            executeFfmpeg(cmd, work, "音色处理失败，请稍后重试");
+        } finally {
+            deleteQuietly(work);
+            try {
+                Files.deleteIfExists(rawPath);
+            } catch (Exception ignored) {
+                // 原始 TTS 临时音频清理失败不影响主流程
+            }
+        }
+        if (!Files.isRegularFile(finalPath) || Files.size(finalPath) < 800) {
+            throw new BizException("配音合成失败，请稍后重试");
+        }
+        return finalPath;
+    }
+
+    private record AudioProbe(double duration, int sampleRate) {
     }
 
     /**
@@ -277,6 +417,10 @@ public class CloneVideoService {
             throw new BizException("照片文件不存在，请重新上传");
         }
         String script = resolveScript(template, task.getScript(), task.getPresenterName());
+        CloneVideoVoice.Voice voice = voice(task.getVoiceCode());
+        int targetSeconds = resolveTargetSeconds(task, script);
+        double total = targetSeconds;
+        double audioTarget = Math.max(0.8, total - 0.4);
         Path work = Files.createTempDirectory("qm-clone-omni-");
         boolean acquired = false;
         boolean success = false;
@@ -285,13 +429,11 @@ public class CloneVideoService {
             omniSemaphore.acquire();
             acquired = true;
 
-            byte[] audioBytes = ttsService.synthesize(script, "zh");
             String date = LocalDate.now().toString();
             String baseName = UUID.randomUUID().toString().replace("-", "");
             Path orgDir = Paths.get(uploadDir, String.valueOf(task.getOrgId()), date).toAbsolutePath().normalize();
             Files.createDirectories(orgDir);
-            audioPath = orgDir.resolve(baseName + ".mp3");
-            Files.write(audioPath, audioBytes);
+            audioPath = synthesizeVoiceAudio(script, voice, orgDir, baseName + ".mp3", audioTarget, true);
             String audioUrl = "/api/files/" + task.getOrgId() + "/" + date + "/" + baseName + ".mp3";
             String audioPublicUrl = publicAudioUrl(task.getOrgId(), date, baseName + ".mp3");
 
@@ -299,17 +441,16 @@ public class CloneVideoService {
             String providerTaskId = omniClient.submit(imageBase64, audioPublicUrl);
             task.setProviderTaskId(providerTaskId);
             taskMapper.updateById(task);
-            log.info("omni human submitted id={} org={} providerTaskId={}",
-                    task.getId(), task.getOrgId(), providerTaskId);
+            log.info("omni human submitted id={} org={} providerTaskId={} voice={} target={}s",
+                    task.getId(), task.getOrgId(), providerTaskId, voice.code(), total);
 
             String omniVideoUrl = waitOmniVideo(providerTaskId);
             Path rawVideo = work.resolve("omni-raw.mp4");
             omniClient.download(omniVideoUrl, rawVideo);
-            double total = round2(Math.max(1.5, probeDuration(rawVideo)));
 
             Path overlay = work.resolve("overlay.png");
             CloneVideoArt.drawOverlay(template, task.getPresenterName(), overlay, fontPath);
-            List<Caption> captions = buildCaptions(script, total, 0.0);
+            List<Caption> captions = buildCaptions(script, audioTarget, 0.0);
             List<Path> captionFiles = new ArrayList<>();
             for (int i = 0; i < captions.size(); i++) {
                 Path captionPath = work.resolve("caption-" + i + ".png");
@@ -325,7 +466,7 @@ public class CloneVideoService {
             }
             success = true;
             String videoUrl = "/api/files/" + task.getOrgId() + "/" + date + "/" + baseName + ".mp4";
-            return new RenderResult(audioUrl, videoUrl, task.getPhotoUrl(), (int) Math.ceil(total));
+            return new RenderResult(audioUrl, videoUrl, task.getPhotoUrl(), targetSeconds);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new BizException(500, "生成任务已中断，请重新生成");
@@ -538,7 +679,11 @@ public class CloneVideoService {
         StringBuilder filter = new StringBuilder();
         filter.append("[0:v]scale=").append(OUT_WIDTH).append(":").append(OUT_HEIGHT)
                 .append(":force_original_aspect_ratio=increase,crop=").append(OUT_WIDTH).append(":").append(OUT_HEIGHT)
-                .append(",fps=").append(FPS).append(",eq=contrast=1.02:saturation=1.03,format=yuv420p[v0];");
+                .append(",fps=").append(FPS)
+                // 口型视频比目标时长短时克隆最后一帧补齐，超出时由 -t 截断，保证成片秒数与预估一致
+                .append(",tpad=stop_mode=clone:stop_duration=2,trim=duration=").append(duration)
+                .append(",setpts=PTS-STARTPTS")
+                .append(",eq=contrast=1.02:saturation=1.03,format=yuv420p[v0];");
         String last = "v0";
         filter.append("[v0][1:v]overlay=0:0[v1];");
         last = "v1";
@@ -625,31 +770,43 @@ public class CloneVideoService {
     }
 
     /**
-     * 用 ffmpeg 读取音频时长（服务器没有独立 ffprobe，解析 ffmpeg -i 输出里的 Duration）
+     * 用 ffmpeg 读取音频时长与采样率（服务器没有独立 ffprobe，解析 ffmpeg -i 输出）
      */
-    private double probeDuration(Path audioPath) {
+    private AudioProbe probeAudio(Path audioPath) {
+        double duration = 6.0;
+        int sampleRate = 44100;
+        Path logFile = null;
         try {
-            Path log = Files.createTempFile("qm-clone-duration-", ".log");
-            try {
-                new ProcessBuilder(new File(ffmpegPath).getAbsolutePath(), "-hide_banner", "-i", audioPath.toString())
-                        .redirectErrorStream(true)
-                        .redirectOutput(log.toFile())
-                        .start()
-                        .waitFor(15, TimeUnit.SECONDS);
-                String text = Files.readString(log, StandardCharsets.UTF_8);
-                Matcher matcher = DURATION.matcher(text);
-                if (matcher.find()) {
-                    return Integer.parseInt(matcher.group(1)) * 3600.0
-                            + Integer.parseInt(matcher.group(2)) * 60.0
-                            + Double.parseDouble(matcher.group(3));
-                }
-            } finally {
-                Files.deleteIfExists(log);
+            logFile = Files.createTempFile("qm-clone-probe-", ".log");
+            Process process = new ProcessBuilder(new File(ffmpegPath).getAbsolutePath(),
+                    "-hide_banner", "-i", audioPath.toString())
+                    .redirectErrorStream(true)
+                    .redirectOutput(logFile.toFile())
+                    .start();
+            process.waitFor(15, TimeUnit.SECONDS);
+            String text = Files.readString(logFile, StandardCharsets.UTF_8);
+            Matcher matcher = DURATION.matcher(text);
+            if (matcher.find()) {
+                duration = Integer.parseInt(matcher.group(1)) * 3600.0
+                        + Integer.parseInt(matcher.group(2)) * 60.0
+                        + Double.parseDouble(matcher.group(3));
+            }
+            Matcher sr = SAMPLE_RATE.matcher(text);
+            if (sr.find()) {
+                sampleRate = Integer.parseInt(sr.group(1));
             }
         } catch (Exception e) {
-            log.warn("clone video probe duration failed: {}", e.getMessage());
+            log.warn("clone video probe audio failed: {}", e.getMessage());
+        } finally {
+            if (logFile != null) {
+                try {
+                    Files.deleteIfExists(logFile);
+                } catch (Exception ignored) {
+                    // 清理临时探测日志失败不影响主流程
+                }
+            }
         }
-        return 6.0;
+        return new AudioProbe(duration, sampleRate);
     }
 
     /**

@@ -4,7 +4,7 @@
       <div class="row">
         <div>
           <b style="font-size: 16px">上课提醒</b>
-          <div class="small muted">自动生成明日提醒，通过企微 / 微信触达家长</div>
+          <div class="small muted">自动生成明日提醒，通过企微 / 家校触达通知家长</div>
         </div>
         <span class="spacer"></span>
         <span class="tag tag-amber" v-if="counts.pending">{{ counts.pending }} 条待发送</span>

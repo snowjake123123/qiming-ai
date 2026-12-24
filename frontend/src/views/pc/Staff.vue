@@ -25,7 +25,7 @@
       <div class="metric">
         <div class="m-label">招生顾问</div>
         <div class="m-value">{{ summary.SALES || 0 }}<small>人</small></div>
-        <div class="m-hint">负责线索公海跟进与渠道转化</div>
+        <div class="m-hint">负责线索池跟进与渠道转化</div>
       </div>
       <div class="metric">
         <div class="m-label">老师</div>

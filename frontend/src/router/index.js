@@ -24,7 +24,7 @@ const routes = [
       { path: '', redirect: '/pc/dashboard' },
       { path: 'dashboard', component: () => import('../views/pc/Dashboard.vue'), meta: { title: '工作台', sub: '今日经营概览与待办' } },
       { path: 'todos', component: () => import('../views/pc/Todos.vue'), meta: { title: '待办', sub: '审批 / 教务 / 财务 / 合同，需要我处理的事都在这里', roles: ['BOSS', 'SALES', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] } },
-      { path: 'leads', component: () => import('../views/pc/Leads.vue'), meta: { title: '线索公海', sub: '公海认领、私海跟进与意向曲线', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
+      { path: 'leads', component: () => import('../views/pc/Leads.vue'), meta: { title: '线索池', sub: '公海认领、私海跟进与意向曲线', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       { path: 'dormant', component: () => import('../views/pc/Dormant.vue'), meta: { title: '沉睡客户', sub: '沉睡识别 · 待办话术 · 企微短信唤醒', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       { path: 'quality', component: () => import('../views/pc/Quality.vue'), meta: { title: '企微 AI 质检', sub: '会话评分 · 风险词 · 问题跟进', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       { path: 'scripts', component: () => import('../views/pc/Scripts.vue'), meta: { title: '销售话术库', sub: '场景话术沉淀 · AI 生成 · 使用统计', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
@@ -41,7 +41,7 @@ const routes = [
       { path: 'classes', component: () => import('../views/pc/Classes.vue'), meta: { title: '班级与排课', sub: '班级、课表、点名与课时扣减', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'schedule-board', component: () => import('../views/pc/ScheduleBoard.vue'), meta: { title: '智能排课', sub: '固定时段批量排课 · 拖拽调课', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'one-on-one', component: () => import('../views/pc/OneOnOne.vue'), meta: { title: '1 对 1 排课', sub: '教师可用时间 · 空档排课 · 跨校区调度', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
-      { path: 'inventory', component: () => import('../views/pc/Inventory.vue'), meta: { title: '教具库存', sub: '教具出入库、低库存预警与多校区调拨', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
+      { path: 'inventory', component: () => import('../views/pc/Inventory.vue'), meta: { title: '物资与采购', sub: '教具库存、低库存预警、多校区调拨与采购单', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'purchase', component: () => import('../views/pc/Purchase.vue'), meta: { title: '采购单', sub: '采购单提交与入库，入库后自动增加库存', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       // 审批中心已并入待办（Tab=审批）：旧书签 / 外链 302 到待办，保留至少 2 个版本，不返回 404
       { path: 'approvals', redirect: (to) => ({ path: '/pc/todos', query: { ...to.query, tab: 'approval' } }), meta: { roles: ['BOSS', 'PLATFORM_ADMIN', 'TEACHER'] } },
@@ -70,7 +70,7 @@ const routes = [
       { path: 'album', component: () => import('../views/pc/Album.vue'), meta: { title: '课堂相册', sub: '课堂照片与视频、家长分享', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'survey', component: () => import('../views/pc/Survey.vue'), meta: { title: '满意度调查', sub: '家长打分与留言汇总', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'parent-meetings', component: () => import('../views/pc/ParentMeetings.vue'), meta: { title: '家长会记录', sub: '面谈内容与后续待办', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
-      { path: 'wechat-mp', component: () => import('../views/pc/WechatMp.vue'), meta: { title: '微信触达', sub: '服务号模板消息配置与推送', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'wechat-mp', component: () => import('../views/pc/WechatMp.vue'), meta: { title: '家校触达', sub: '服务号模板消息配置与家校通知推送', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'growth', component: () => import('../views/pc/Growth.vue'), meta: { title: '成长档案', sub: '学期能力变化可视化', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'lessons', component: () => import('../views/pc/Lessons.vue'), meta: { title: 'AI 助教备课', sub: '教学目标、流程与分层任务', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'assessment', component: () => import('../views/pc/Assessment.vue'), meta: { title: '新生潜能测评', sub: '六维雷达与 AI 解读', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
@@ -78,11 +78,12 @@ const routes = [
       // alias：历史上外部入口/收藏用 /pc/data-import 访问该页，需与 /pc/import 共用同一组件与 roles，
       // 否则会被最后的 catch-all 吞掉并静默跳登录页；写成别名后同样命中下面的 roles 守卫
       { path: 'import', alias: 'data-import', component: () => import('../views/pc/Import.vue'), meta: { title: '数据导入', sub: '学员 / 班级 / 员工账号批量建档', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
-      { path: 'wecom', component: () => import('../views/pc/Wecom.vue'), meta: { title: '企微会话', sub: '与家长微信直接沟通', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
+      { path: 'wecom', component: () => import('../views/pc/Wecom.vue'), meta: { title: '微信客服会话', sub: '与家长微信直接沟通', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
+      { path: 'risk-alerts', component: () => import('../views/pc/RiskAlerts.vue'), meta: { title: '学员风险预警', sub: '打卡、评分、课时与到期风险名单', roles: ['BOSS', 'TEACHER', 'FINANCE', 'PLATFORM_ADMIN'] } },
       { path: 'wecom-accounts', component: () => import('../views/pc/WecomAccounts.vue'), meta: { title: '客服账号', sub: '客服账号、接待人员与会话分配', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'knowledge', component: () => import('../views/pc/Knowledge.vue'), meta: { title: '机构知识库', sub: '家长常见问题与标准答复', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'settings', component: () => import('../views/pc/Settings.vue'), meta: { title: '系统设置', sub: '业务规则、收款支付、权限与维护', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
-      { path: 'credits', component: () => import('../views/pc/Credits.vue'), meta: { title: '积分与套餐', sub: 'AI 积分扣减规则 · 充值赠送 · 套餐功能开关', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'credits', component: () => import('../views/pc/Credits.vue'), meta: { title: 'AI 积分与套餐', sub: 'AI 积分扣减规则 · 充值赠送 · 套餐功能开关', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'staff', component: () => import('../views/pc/Staff.vue'), meta: { title: '角色与员工', sub: '按校区维护员工账号并分配角色', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'platform', component: () => import('../views/pc/Platform.vue'), meta: { title: '平台管理', sub: '企业（租户）与账号管理', platform: true } }
     ]
@@ -105,7 +106,7 @@ const routes = [
       { path: 'feedback', component: () => import('../views/mobile/Feedback.vue'), meta: { title: '反馈', roles: TEACHING_ROLES } },
       { path: 'renewal', component: () => import('../views/mobile/Renewal.vue'), meta: { title: '续费', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'] } },
       // fill：整屏应用页，布局层用 flex 分配顶栏 / 内容 / 底栏高度，页面内部各自滚动
-      { path: 'wecom', component: () => import('../views/mobile/Wecom.vue'), meta: { title: '企微消息', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], fill: true } },
+      { path: 'wecom', component: () => import('../views/mobile/Wecom.vue'), meta: { title: '微信客服会话', roles: ['BOSS', 'SALES', 'PLATFORM_ADMIN'], fill: true } },
       { path: 'teacher/courses', component: () => import('../views/mobile/teacher/TeacherCourses.vue'), meta: { title: '课程与测验', roles: TEACHING_ROLES } },
       { path: 'coursewares', component: () => import('../views/mobile/Coursewares.vue'), meta: { title: '课件库', roles: TEACHING_ROLES } },
       { path: 'more', component: () => import('../views/mobile/More.vue'), meta: { title: '我的', roles: STAFF_ROLES } },
@@ -294,8 +295,10 @@ router.beforeEach((to) => {
   if (customRole && to.path.startsWith('/m')) {
     return { path: '/pc/dashboard' }
   }
+  // 风险预警从工作台「查看全部」进入，教师/财务可直接访问，不强制要求菜单勾选
+  const riskAllowed = to.path === '/pc/risk-alerts' && ['BOSS', 'PLATFORM_ADMIN', 'TEACHER', 'FINANCE'].includes(role)
   // PC 菜单可见性只认角色勾选的菜单：有 menus 时不再用路由 meta.roles 做第二层过滤
-  if (!fullAccess && to.path.startsWith('/pc') && Array.isArray(user?.menus)) {
+  if (!fullAccess && to.path.startsWith('/pc') && Array.isArray(user?.menus) && !riskAllowed) {
     if (to.path !== '/pc/dashboard' && !user.menus.includes(to.path)) {
       flashDenied('当前角色未开通该菜单权限，已返回工作台')
       return { path: '/pc/dashboard' }

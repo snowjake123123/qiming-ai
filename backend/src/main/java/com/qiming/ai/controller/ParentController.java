@@ -1122,13 +1122,13 @@ public class ParentController {
             view.put("quizTitle", c.getQuizTitle());
             view.put("durationSec", c.getDurationSec());
             view.put("speakCount", c.getSpeakCount());
-            view.put("score", c.getScore());
+            // AI 评分与点评在老师确认前只是草稿：待确认阶段不向家长下发分数与正文，避免家长误把草稿分当真
+            boolean confirmed = "CONFIRMED".equals(c.getCommentStatus());
+            view.put("score", confirmed ? c.getScore() : null);
             view.put("errorWords", c.getErrorWords());
             view.put("audioKey", c.getAudioKey());
-            // AI 点评在老师确认前只是草稿：待点评阶段不下发正文，与打卡页「老师确认后可见」的说明保持一致
-            boolean confirmed = "CONFIRMED".equals(c.getCommentStatus());
             view.put("aiComment", confirmed ? c.getAiComment() : null);
-            view.put("teacherComment", c.getTeacherComment());
+            view.put("teacherComment", confirmed ? c.getTeacherComment() : null);
             view.put("commentStatus", c.getCommentStatus());
             view.put("transcript", c.getTranscript());
             view.put("asrStatus", c.getAsrStatus());

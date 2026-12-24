@@ -32,6 +32,7 @@ public class LeadFollowupService {
     public static final int PUBLIC_STALE_DAYS = 3;
 
     private final LeadMapper leadMapper;
+    private final LeadTestDataFilter leadTestDataFilter;
 
     public static boolean terminal(String stage) {
         return stage != null && TERMINAL_STAGES.contains(stage);
@@ -157,11 +158,13 @@ public class LeadFollowupService {
     }
 
     private LambdaQueryWrapper<Lead> base(Long orgId, Long campus) {
-        return new LambdaQueryWrapper<Lead>()
+        LambdaQueryWrapper<Lead> query = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId)
                 .eq(Lead::getDeleted, 0)
                 .eq(campus != null, Lead::getCampusId, campus)
                 .notIn(Lead::getStage, TERMINAL_STAGES);
+        leadTestDataFilter.exclude(query);
+        return query;
     }
 
     private LambdaQueryWrapper<Lead> firstResponse(LambdaQueryWrapper<Lead> query) {

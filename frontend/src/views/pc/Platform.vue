@@ -2,8 +2,11 @@
   <div class="page">
     <div class="page-head">
       <div>
-        <div class="page-title">平台管理</div>
-        <div class="page-sub">企业（租户）与账号管理，数据按企业完全隔离</div>
+        <div class="row" style="gap: 8px; align-items: center; flex-wrap: wrap">
+          <div class="page-title">平台管理</div>
+          <span class="tag platform-head-tag">平台控制台</span>
+        </div>
+        <div class="page-sub">跨企业平台控制台：企业（租户）、审计与微信客服服务商管理，数据按企业完全隔离</div>
       </div>
       <div class="page-actions">
         <button v-if="currentOrgId !== auth.user?.orgId" class="btn btn-sm" @click="resetOrgView">回到我的企业</button>
@@ -20,28 +23,32 @@
       <button :class="{ on: tab === 'orgs' }" @click="switchTab('orgs')">企业与账号</button>
       <button :class="{ on: tab === 'audit' }" @click="switchTab('audit')">操作审计日志</button>
       <button :class="{ on: tab === 'access' }" @click="switchTab('access')">代登录记录</button>
+      <button :class="{ on: tab === 'provider' }" @click="switchTab('provider')">微信客服服务商</button>
     </div>
 
     <template v-if="tab === 'orgs'">
     <div class="grid grid-3 plat-metrics" style="margin-bottom: 16px">
       <div class="metric">
         <div class="m-label">企业数</div>
-        <div class="m-value">{{ orgs.length }}<small>家</small></div>
+        <div class="m-value"><template v-if="orgsLoaded">{{ orgs.length }}<small>家</small></template><small v-else class="m-loading">检测中…</small></div>
         <div class="m-hint">每个企业独立数据</div>
       </div>
       <div class="metric">
         <div class="m-label">账号数</div>
-        <div class="m-value">{{ totalUsers }}<small>个</small></div>
+        <div class="m-value"><template v-if="orgsLoaded">{{ totalUsers }}<small>个</small></template><small v-else class="m-loading">检测中…</small></div>
         <div class="m-hint">含各企业校长/顾问/老师</div>
       </div>
       <div class="metric">
-        <div class="m-label">已接入企微</div>
-        <div class="m-value">{{ wecomCount }}<small>家</small></div>
-        <div class="m-hint">可独立配置客服</div>
+        <div class="m-label">已接入微信客服</div>
+        <div class="m-value"><template v-if="orgsLoaded">{{ wecomCount }}<small>家</small></template><small v-else class="m-loading">检测中…</small></div>
+        <div class="m-hint">含自营与服务商代管</div>
       </div>
     </div>
 
-    <div class="stack">
+    <div v-if="!orgsLoaded" class="card" aria-busy="true">
+      <div class="empty">正在检测各企业的企微接入状态…</div>
+    </div>
+    <div v-else class="stack">
       <div v-for="org in orgs" :key="org.id" class="card org-card" :class="{ current: org.id === currentOrgId }">
         <div class="row org-head">
           <div class="avatar lg" style="background: var(--pine)">{{ (org.name || '企').slice(0, 1) }}</div>
@@ -52,15 +59,25 @@
               <span class="tag" :class="org.status === 'ACTIVE' ? 'tag-jade' : 'tag-plain'">
                 {{ org.status === 'ACTIVE' ? '正常' : '已停用' }}
               </span>
-              <span v-if="org.wecomConfigured" class="tag tag-cinnabar">企微已接入</span>
+              <span v-if="org.wecomConfigured" class="tag tag-cinnabar">微信客服已接入</span>
+              <span class="tag" :class="org.accessMode === 'PROVIDER' ? 'tag-jade' : 'tag-plain'">
+                接入方式：{{ org.accessLabel || (org.accessMode === 'PROVIDER' ? '服务商代管' : '自营') }}
+              </span>
+              <span class="tag" :class="authStatusClass(org.providerAuthStatus)">
+                授权状态：{{ org.providerAuthStatusLabel || '未授权' }}
+              </span>
             </div>
             <div class="small muted" style="margin-top: 2px">
               {{ org.categoryName || '少儿英语' }} · 联系人：{{ org.contactName || '联系人待补充' }} {{ org.contactPhone || '' }} · 创建于 {{ (org.createdAt || '').slice(0, 10) }}
+              <template v-if="org.providerAuthStatus && org.providerAuthStatus !== 'NONE'">
+                · 授权企业：{{ org.authorizedCorpName || org.authorizedCorpId || '—' }}
+              </template>
             </div>
           </div>
           <div class="row org-actions">
             <button class="btn btn-sm" @click="openAi(org)">AI 配置</button>
             <button class="btn btn-sm" @click="openUsers(org)">成员管理（{{ org.userCount }}）</button>
+            <button class="btn btn-sm" @click="openProviderAuth(org)">查看授权</button>
             <button class="btn btn-sm" :disabled="org.id === currentOrgId" @click="openSwitch(org)">
               {{ org.id === currentOrgId ? '当前企业' : '切换到该企业' }}
             </button>
@@ -71,7 +88,7 @@
         <div class="org-stats">
           <div><b class="mono">{{ org.studentCount }}</b><span>学员</span></div>
           <div><b class="mono">{{ org.leadCount }}</b><span>线索</span></div>
-          <div><b class="mono">{{ org.conversationCount }}</b><span>企微会话</span></div>
+          <div><b class="mono">{{ org.conversationCount }}</b><span>微信客服会话</span></div>
           <div><b class="mono">{{ org.aiUsed }}<small>/{{ org.aiTotal }}</small></b><span>AI 额度</span></div>
         </div>
       </div>
@@ -84,7 +101,7 @@
         <div class="metric">
           <div class="m-label">筛选结果</div>
           <div class="m-value">{{ auditSummary.total || 0 }}<small>条</small></div>
-          <div class="m-hint muted">当前筛选条件下全部写操作</div>
+          <div class="m-hint muted">默认隐藏标记已读、AI 建议等高频调用</div>
         </div>
         <div class="metric">
           <div class="m-label">失败操作</div>
@@ -110,6 +127,11 @@
             <option value="POST">POST</option>
             <option value="PUT">PUT</option>
             <option value="DELETE">DELETE</option>
+          </select>
+          <select v-model="auditFilter.scope" class="select" style="width: 170px" aria-label="日志范围" @change="queryAudit">
+            <option value="KEY">关键操作（默认）</option>
+            <option value="ALL">全部日志（含高频）</option>
+            <option value="NOISE">仅高频自动调用</option>
           </select>
           <select v-model="auditFilter.status" class="select" style="width: 120px">
             <option value="ALL">全部结果</option>
@@ -194,6 +216,10 @@
         </div>
         <div v-else class="empty">还没有代登录记录，切换企业时需要填写事由</div>
       </div>
+    </template>
+
+    <template v-if="tab === 'provider'">
+      <WecomProviderAdmin :focus-org-id="providerFocusOrgId" />
     </template>
 
     <!-- 代企业登录：二次确认 + 事由 -->
@@ -470,6 +496,7 @@ import { useAuthStore } from '../../stores/auth'
 import Icon from '../../components/Icon.vue'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
+import WecomProviderAdmin from '../../components/WecomProviderAdmin.vue'
 
 const auth = useAuthStore()
 const orgs = ref([])
@@ -477,6 +504,7 @@ const users = ref([])
 const orgCampuses = ref([])
 const orgRoles = ref([])
 const loading = ref(false)
+const orgsLoaded = ref(false)
 const toast = ref('')
 
 const currentOrgId = computed(() => Number(localStorage.getItem('qm_active_org') || auth.user?.orgId || 0))
@@ -492,6 +520,19 @@ const editForm = reactive({ id: null, name: '', contactName: '', contactPhone: '
 const subjects = ref([])
 
 const tab = ref('orgs')
+// 从企业卡片「查看授权」跳到服务商授权列表时定位到对应机构
+const providerFocusOrgId = ref(null)
+const authStatusClass = (status) => {
+  if (status === 'ACTIVE') return 'tag-jade'
+  if (status === 'CANCELED' || status === 'REAUTH_REQUIRED') return 'tag-cinnabar'
+  if (status === 'PENDING') return 'tag-amber'
+  return 'tag-plain'
+}
+const openProviderAuth = (org) => {
+  switchTab('provider')
+  providerFocusOrgId.value = org.id
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
 const accessRows = ref([])
 const accessLoading = ref(false)
 // 代企业登录：先选目标企业，再填事由，确认后才真正切换
@@ -501,7 +542,7 @@ const switchReason = ref('')
 const switching = ref(false)
 const auditRows = ref([])
 const auditSummary = ref({})
-const auditFilter = reactive({ keyword: '', method: 'ALL', status: 'ALL', from: '', to: '' })
+const auditFilter = reactive({ keyword: '', method: 'ALL', status: 'ALL', scope: 'KEY', from: '', to: '' })
 // 分页状态：默认每页 20，总数以后端筛选结果为准
 const auditPage = ref(1)
 const auditSize = ref(20)
@@ -514,6 +555,7 @@ const auditParams = (extra = {}) => ({
   keyword: auditFilter.keyword || undefined,
   method: auditFilter.method,
   status: auditFilter.status,
+  scope: auditFilter.scope || 'KEY',
   from: auditFilter.from || undefined,
   to: auditFilter.to || undefined,
   page: auditPage.value,
@@ -620,6 +662,8 @@ const exportAuditCsv = async () => {
 
 const switchTab = (next) => {
   tab.value = next
+  if (next !== 'provider') providerFocusOrgId.value = null
+  else providerFocusOrgId.value = null
   if (next === 'audit') loadAudit()
   if (next === 'access') loadAccessLogs()
 }
@@ -667,6 +711,7 @@ const load = async () => {
     notify(e.message)
   } finally {
     loading.value = false
+    orgsLoaded.value = true
   }
 }
 
@@ -742,6 +787,7 @@ const confirmSwitch = async () => {
   try {
     const data = await api.switchOrgAccess(org.id, { reason })
     localStorage.setItem('qm_active_org', String(org.id))
+    localStorage.setItem('qm_active_org_name', org.name || '')
     notify(`已进入 ${org.name}${data?.notified ? '，已通知企业校长' : ''}，即将刷新`)
     setTimeout(() => location.reload(), 700)
   } catch (e) {
@@ -753,6 +799,7 @@ const confirmSwitch = async () => {
 
 const resetOrgView = () => {
   localStorage.removeItem('qm_active_org')
+  localStorage.removeItem('qm_active_org_name')
   notify('已回到我的企业，即将刷新')
   setTimeout(() => location.reload(), 600)
 }
@@ -929,6 +976,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.platform-head-tag { background: #3b2a12; color: #F5D79B; border: 1px solid #8a6a2f; }
+.m-loading { font-size: 14px; color: var(--ink-3); font-weight: 400; }
 .org-card.current { border-color: var(--pine); box-shadow: 0 0 0 2px var(--pine-soft); }
 .audit-path { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .org-head { flex-wrap: nowrap; }

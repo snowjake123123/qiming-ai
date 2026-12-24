@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">
-          积分与套餐
+          AI 积分与套餐
           <span v-if="currentOrgName" class="org-current">
             {{ isPlatformAdmin ? '当前企业：' : '本机构：' }}{{ currentOrgName }}
           </span>

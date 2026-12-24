@@ -31,6 +31,7 @@ import com.qiming.ai.service.CampusService;
 import com.qiming.ai.service.DormantLeadService;
 import com.qiming.ai.service.EnrollmentService;
 import com.qiming.ai.service.LeadFollowupService;
+import com.qiming.ai.service.LeadTestDataFilter;
 import com.qiming.ai.service.ParentAccountService;
 import com.qiming.ai.service.ReferralService;
 import com.qiming.ai.service.SettingService;
@@ -73,6 +74,7 @@ public class LeadController {
     private final ReferralService referralService;
     private final DormantLeadService dormantLeadService;
     private final LeadFollowupService followupService;
+    private final LeadTestDataFilter leadTestDataFilter;
     private final WecomReadService readService;
     private final ObjectMapper objectMapper;
 
@@ -106,6 +108,8 @@ public class LeadController {
         if (campus != null) {
             query.eq(Lead::getCampusId, campus);
         }
+        // 正式环境过滤自动化测试线索，避免污染公海与跟进数字
+        leadTestDataFilter.exclude(query);
         // 公海 / 我的 / 全部：公海是所有销售都能看到的公共池，认领后才进入私海
         String scope = pool == null ? "ALL" : pool.trim().toUpperCase();
         Long me = UserContext.userId();
@@ -243,6 +247,7 @@ public class LeadController {
         if (campus != null) {
             query.eq(Lead::getCampusId, campus);
         }
+        leadTestDataFilter.exclude(query);
         String scope = pool == null ? "ALL" : pool.trim().toUpperCase();
         Long me = UserContext.userId();
         if ("PUBLIC".equals(scope)) {
@@ -442,31 +447,39 @@ public class LeadController {
         // 标签数字必须跟列表用同一套校区口径，否则会出现「有数字没数据」
         Long campus = scopeService.campusFilter();
         LocalDateTime todayStart = LocalDate.now().atStartOfDay();
-        long publicCount = leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
+        LambdaQueryWrapper<Lead> publicQuery = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, UserContext.orgId())
                 .eq(Lead::getDeleted, 0)
                 .eq(campus != null, Lead::getCampusId, campus)
-                .isNull(Lead::getOwnerId));
-        long mineCount = leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
+                .isNull(Lead::getOwnerId);
+        leadTestDataFilter.exclude(publicQuery);
+        long publicCount = leadMapper.selectCount(publicQuery);
+        LambdaQueryWrapper<Lead> mineQuery = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, UserContext.orgId())
                 .eq(Lead::getDeleted, 0)
                 .eq(campus != null, Lead::getCampusId, campus)
-                .eq(Lead::getOwnerId, me));
+                .eq(Lead::getOwnerId, me);
+        leadTestDataFilter.exclude(mineQuery);
+        long mineCount = leadMapper.selectCount(mineQuery);
         long total;
         if (scopeService.isSales()) {
             total = publicCount + mineCount;
         } else {
-            total = leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
+            LambdaQueryWrapper<Lead> totalQuery = new LambdaQueryWrapper<Lead>()
                     .eq(Lead::getOrgId, UserContext.orgId())
                     .eq(Lead::getDeleted, 0)
-                    .eq(campus != null, Lead::getCampusId, campus));
+                    .eq(campus != null, Lead::getCampusId, campus);
+            leadTestDataFilter.exclude(totalQuery);
+            total = leadMapper.selectCount(totalQuery);
         }
-        long todayClaimed = leadMapper.selectCount(new LambdaQueryWrapper<Lead>()
+        LambdaQueryWrapper<Lead> claimedQuery = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, UserContext.orgId())
                 .eq(Lead::getDeleted, 0)
                 .eq(campus != null, Lead::getCampusId, campus)
                 .eq(Lead::getOwnerId, me)
-                .ge(Lead::getClaimedAt, todayStart));
+                .ge(Lead::getClaimedAt, todayStart);
+        leadTestDataFilter.exclude(claimedQuery);
+        long todayClaimed = leadMapper.selectCount(claimedQuery);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("publicCount", publicCount);
         result.put("mineCount", mineCount);

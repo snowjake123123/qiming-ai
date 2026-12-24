@@ -185,7 +185,7 @@ const menus = {
       items: [
         { path: '/m/leads', label: '线索跟进', sub: '公海与我的线索', icon: 'leads' },
         { path: '/m/trials', label: '试听跟进', sub: '到店与转化', icon: 'target' },
-        { path: '/m/wecom', label: '企微消息', sub: '直接回复家长', icon: 'chat' },
+        { path: '/m/wecom', label: '微信客服会话', sub: '直接回复家长', icon: 'chat' },
         { path: '/m/renewal', label: '续费方案', sub: '风险与话术', icon: 'renew' }
       ]
     },
@@ -244,7 +244,7 @@ const menus = {
       items: [
         { path: '/m/leads', label: '线索跟进', sub: '我的线索与公海', icon: 'leads' },
         { path: '/m/trials', label: '试听跟进', sub: '邀约与到店', icon: 'target' },
-        { path: '/m/wecom', label: '企微消息', sub: '直接回复家长', icon: 'chat' },
+        { path: '/m/wecom', label: '微信客服会话', sub: '直接回复家长', icon: 'chat' },
         { path: '/m/renewal', label: '续费方案', sub: '课时不足与到期跟进', icon: 'renew' }
       ]
     }

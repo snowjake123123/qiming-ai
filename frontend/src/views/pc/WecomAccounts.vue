@@ -19,13 +19,27 @@
 
     <div v-if="ready && isStandalone" class="info-line" style="margin-bottom: 12px">
       当前为微信客服独立版：企微没有「接待人员 / 通讯录」接口，页面已自动隐藏接待人员管理；
-      转人工由本平台在职员工在「企微会话」中认领 / 分配后直接回复。
+      转人工由本平台在职员工在「微信客服会话」中认领 / 分配后直接回复。
     </div>
 
-    <div v-if="!ready" class="card">
+    <div v-if="!loaded" class="grid grid-2 kf-skeleton-grid" aria-busy="true">
+      <div v-for="n in 2" :key="'kf-sk' + n" class="card kf-card kf-skeleton">
+        <div class="row" style="flex-wrap: nowrap; align-items: flex-start">
+          <span class="kf-sk-avatar"></span>
+          <div style="flex: 1; min-width: 0">
+            <span class="kf-sk-line" style="width: 45%"></span>
+            <span class="kf-sk-line" style="width: 80%"></span>
+          </div>
+        </div>
+        <span class="kf-sk-line" style="width: 92%"></span>
+        <span class="kf-sk-line" style="width: 65%"></span>
+      </div>
+    </div>
+
+    <div v-else-if="!ready" class="card">
       <div class="empty">
         <b>还没有配置企业微信</b>
-        请先到「企微会话 → 对接配置」填写 CorpID 与 Secret，或用 <router-link to="/pc/wecom" class="btn-link">去配置</router-link>
+        请先到「微信客服会话 → 渠道设置 → 对接配置」填写 CorpID 与 Secret，或用 <router-link to="/pc/wecom" class="btn-link">去配置</router-link>
       </div>
     </div>
 
@@ -37,9 +51,14 @@
             <b style="font-size: 15.5px">{{ kf.name || '未命名客服' }}</b>
             <div class="small muted mono ellipsis">{{ kf.openKfId }}</div>
           </div>
+          <span class="kf-help" tabindex="0" :title="kfHelpText" :aria-label="kfHelpText">?</span>
+        </div>
+        <div class="kf-status-row">
           <span class="tag" :class="kfAi(kf).aiEnabled ? 'tag-jade' : 'tag-plain'">
-            {{ kfAi(kf).aiEnabled ? 'AI 自动回复 · ' + kfAi(kf).aiScope.split(',').filter(Boolean).length + ' 知识源' : '人工接待' }}
+            {{ kfAi(kf).aiEnabled ? 'AI 回复 · 开' : 'AI 回复 · 关' }}
           </span>
+          <span class="tag tag-plain">{{ aiScopeCount(kf) }} 个知识源</span>
+          <span class="tag tag-plain">最近同步 {{ syncLabel(kf) }}</span>
         </div>
 
         <div class="kf-actions">
@@ -74,28 +93,27 @@
         <div v-if="isStandalone" class="servicer-box">
           <div class="row" style="margin-bottom: 5px">
             <b class="small">默认接待坐席（按客服账号分流）</b>
+            <span class="kf-help" tabindex="0" :title="agentHelpText" :aria-label="agentHelpText">?</span>
           </div>
           <select class="select" :value="kfAi(kf).handoffAgentId || ''"
                   @change="saveKfHandoffAgent(kf, $event.target.value)">
-            <option value="">不指定（线索负责人 → 招生顾问 → 校长）</option>
-            <option v-for="a in agents" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.roleLabel }}）</option>
+            <option value="">不指定（按负责人 → 招生顾问 → 校长自动分配）</option>
+            <optgroup v-if="agentGroups.sales.length" label="招生顾问（优先）">
+              <option v-for="a in agentGroups.sales" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.roleLabel }}）</option>
+            </optgroup>
+            <optgroup v-if="agentGroups.boss.length" label="校长">
+              <option v-for="a in agentGroups.boss" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.roleLabel }}）</option>
+            </optgroup>
+            <optgroup v-if="agentGroups.others.length" label="其他（老师等）">
+              <option v-for="a in agentGroups.others" :key="a.id" :value="String(a.id)">{{ a.name }}（{{ a.roleLabel }}）</option>
+            </optgroup>
+            <option v-if="orphanAgentId(kf)" :value="orphanAgentId(kf)">
+              已保存坐席 #{{ orphanAgentId(kf) }}（当前不可用，可重新选择）
+            </option>
           </select>
           <div class="small muted" style="margin-top: 4px">
-            独立版转人工时优先分配给该坐席；留空按线索负责人 → 在职招生顾问（按对接配置里选择的「最少接待中 / 轮询」策略）→ 校长自动分配，都没有则进入待认领队列。
+            留空按「线索负责人 → 在职招生顾问 → 校长」自动分配，都没有则进入待认领队列。
           </div>
-        </div>
-      </div>
-
-      <div class="card" style="border-style: dashed">
-        <div class="card-title">欢迎语</div>
-        <p class="small muted" style="margin-top: 4px">家长首次进入客服会话时自动发送（48 小时内仅可发送一次）。</p>
-        <textarea v-model="welcome" class="textarea" rows="3" style="margin-top: 10px"
-                  placeholder="例如：您好，我是豆豆藤少儿英语的老师～孩子几岁啦？我帮您安排一次免费试听。"></textarea>
-        <div class="row" style="margin-top: 10px">
-          <span class="spacer"></span>
-          <button class="btn btn-sm btn-primary" :disabled="savingWelcome" @click="saveWelcome">
-            {{ savingWelcome ? '保存中…' : '保存欢迎语' }}
-          </button>
         </div>
       </div>
     </div>
@@ -185,7 +203,7 @@
 
     <Drawer :open="linkOpen" title="客服链接" @close="linkOpen = false">
       <div class="stack">
-        <div class="info-line">把链接发给家长，或用微信扫码；家长进入后即可与客服对话，进入平台「企微会话」就能看到。</div>
+        <div class="info-line">把链接发给家长，或用微信扫码；家长进入后即可与客服对话，进入平台「微信客服会话」就能看到。</div>
         <div class="field">
           <label>链接</label>
           <input class="input mono" :value="linkUrl" readonly />
@@ -246,6 +264,18 @@
           <div class="field">
             <label>署名（可选）</label>
             <input v-model="aiForm.aiConfig.signature" class="input" placeholder="例如：城东校区 · 小启老师" />
+          </div>
+        </div>
+
+        <div class="ai-section">
+          <div class="ai-title">欢迎语（{{ aiKf?.name || '当前客服' }}）</div>
+          <div class="small muted" style="margin-bottom: 8px">
+            家长首次进入该客服会话时自动发送（48 小时内仅可发送一次）；留空则使用「渠道设置 → 对接配置」里的全局欢迎语，都为空则不发送。
+          </div>
+          <div class="field">
+            <label>该客服的欢迎语</label>
+            <textarea v-model="aiForm.aiConfig.welcomeMessage" class="textarea" rows="3"
+                      placeholder="例如：您好，我是豆豆藤少儿英语的老师～孩子几岁啦？我帮您安排一次免费试听。"></textarea>
           </div>
         </div>
 
@@ -664,11 +694,12 @@ import Toast from '../../components/Toast.vue'
 import ModuleTabs from '../../components/ModuleTabs.vue'
 
 const moduleTabs = [
-  { label: '企微会话', to: '/pc/wecom' },
+  { label: '微信客服会话', to: '/pc/wecom' },
   { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] }
 ]
 
 const ready = ref(false)
+const loaded = ref(false)
 const loading = ref(false)
 // 微信客服版本：STANDALONE 独立版下隐藏企微接待人员 / 通讯录管理等联合版能力
 const mode = ref('WECOM')
@@ -681,8 +712,6 @@ const members = ref([])
 const membersLoading = ref(false)
 const membersRequested = ref(false)
 const membersMessage = ref('')
-const welcome = ref('')
-const savingWelcome = ref(false)
 const toast = ref('')
 
 const createOpen = ref(false)
@@ -703,8 +732,23 @@ const linkOpen = ref(false)
 const linkUrl = ref('')
 
 const kfConfigs = ref({})
+// 最近一次拉取客服账号 / 消息的时间（账号记录没有单独时间时兜底展示）
+const configLastSync = ref('')
 // 独立版默认接待坐席候选
 const agents = ref([])
+const kfHelpText = 'AI 回复开关决定该客服是否自动回复家长；知识源数量为当前 AI 可参考的资料类别数；最近同步为最近一次从企业微信拉取该客服账号/消息的时间。详细的人设、知识源与转人工关键词请点「AI 回复配置」查看。'
+const agentHelpText = '独立版转人工时优先分配给该坐席；留空按线索负责人 → 在职招生顾问（按对接配置里的「最少接待中 / 轮询」策略）→ 校长自动分配，都没有则进入待认领队列。'
+// 下拉按策略排序并分组：招生顾问 → 校长 → 其他（老师等），避免误选老师
+const agentGroups = computed(() => {
+  const rank = { SALES: 0, BOSS: 1 }
+  const sorted = [...agents.value].sort((a, b) =>
+    (rank[a.role] ?? 2) - (rank[b.role] ?? 2) || Number(a.id) - Number(b.id))
+  return {
+    sales: sorted.filter((a) => a.role === 'SALES'),
+    boss: sorted.filter((a) => a.role === 'BOSS'),
+    others: sorted.filter((a) => a.role !== 'SALES' && a.role !== 'BOSS')
+  }
+})
 const aiOpen = ref(false)
 const aiKf = ref(null)
 const aiSaving = ref(false)
@@ -765,6 +809,7 @@ const defaultAiConfig = () => ({
   tone: 'WARM',
   persona: '课程顾问老师',
   signature: '',
+  welcomeMessage: '',
   maxChars: 90,
   segments: 1,
   useEmoji: true,
@@ -955,6 +1000,21 @@ const kfAi = (kf) => {
     aiConfig: conf.aiConfig || {},
     handoffAgentId: conf.handoffAgentId || ''
   }
+}
+
+const aiScopeCount = (kf) => kfAi(kf).aiScope.split(',').filter(Boolean).length
+
+const syncLabel = (kf) => {
+  const value = (kfConfigs.value[kf.openKfId] || {}).lastSyncAt || configLastSync.value
+  if (!value) return '尚未同步'
+  const text = String(value).replace('T', ' ')
+  return text.length >= 16 ? text.slice(5, 16) : text
+}
+
+const orphanAgentId = (kf) => {
+  const id = String(kfAi(kf).handoffAgentId || '')
+  if (!id) return ''
+  return agents.value.some((a) => String(a.id) === id) ? '' : id
 }
 
 const applyAvailability = () => {
@@ -1235,7 +1295,7 @@ const loadAll = async () => {
     const config = await api.wecomConfig()
     ready.value = config.configured
     mode.value = config.mode || 'WECOM'
-    welcome.value = config.welcomeMessage || ''
+    configLastSync.value = config.lastSyncAt || ''
     const map = {}
     ;(config.kfList || []).forEach((item) => {
       map[item.openKfId] = item
@@ -1261,6 +1321,7 @@ const loadAll = async () => {
     notify(e.message)
   } finally {
     loading.value = false
+    loaded.value = true
   }
 }
 
@@ -1408,18 +1469,6 @@ const removeServicer = async (servicer) => {
   }
 }
 
-const saveWelcome = async () => {
-  savingWelcome.value = true
-  try {
-    await api.saveWecomConfig({ welcomeMessage: welcome.value })
-    notify('欢迎语已保存')
-  } catch (e) {
-    notify(e.message)
-  } finally {
-    savingWelcome.value = false
-  }
-}
-
 const copyText = async (text) => {
   try {
     await navigator.clipboard.writeText(text)
@@ -1465,7 +1514,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 
 <style scoped>
 .kf-card { display: flex; flex-direction: column; gap: 12px; }
+.kf-skeleton { pointer-events: none; }
+.kf-sk-avatar { width: 44px; height: 44px; flex: none; border-radius: var(--r-md, 10px); background: var(--c-surface-3); animation: kfSkPulse 1.2s ease-in-out infinite; }
+.kf-sk-line { display: block; height: 11px; border-radius: 6px; background: var(--c-surface-3); margin: 7px 0; animation: kfSkPulse 1.2s ease-in-out infinite; }
+@keyframes kfSkPulse { 0%, 100% { opacity: .45; } 50% { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) { .kf-sk-avatar, .kf-sk-line { animation: none; } }
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kf-status-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kf-help { width: 17px; height: 17px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line-2); border-radius: 50%; background: #fff; color: var(--ink-3); font-size: 10.5px; cursor: help; user-select: none; }
+.kf-help:hover, .kf-help:focus { border-color: var(--pine); color: var(--pine); outline: none; }
 .kf-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .kf-actions .btn { font-size: 11.5px; height: 26px; padding: 0 9px; }
 .danger { color: var(--cinnabar); }

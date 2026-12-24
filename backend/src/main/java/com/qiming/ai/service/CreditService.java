@@ -72,9 +72,12 @@ public class CreditService {
             new RuleDef("renewal_plan", "续费方案", 4, "生成续费沟通方案"),
             new RuleDef("marketing_script", "营销文案", 3, "生成口播脚本与营销内容"),
             // 高消耗功能：按秒 / 按分钟计费，默认按岗位授权而非全角色开放
-            new RuleDef("clone_video", "克隆人视频", 100,
-                    "按成片秒数计费，默认 100 积分/秒（成本参考 1 元/秒）；默认仅校长、招生顾问与平台管理员可用",
+            new RuleDef("clone_video", "克隆人视频·口型同步", 100,
+                    "OmniHuman 口型同步按成片秒数计费，默认 100 积分/秒（成本参考 1 元/秒）；默认仅校长、招生顾问与平台管理员可用",
                     BILLING_PER_SECOND, true, "BOSS,SALES,PLATFORM_ADMIN"),
+            new RuleDef("clone_video_local", "克隆人视频·极速模板", 10,
+                    "本地极速模板按成片秒数计费，默认 10 积分/秒，作为口型同步的低价替代",
+                    BILLING_PER_SECOND, false, "BOSS,SALES,PLATFORM_ADMIN"),
             new RuleDef("asr_transcribe", "录音识别", 10,
                     "按录音分钟数计费，默认 10 积分/分钟；默认仅校长、老师、家长与平台管理员可用",
                     BILLING_PER_MINUTE, true, "BOSS,TEACHER,PARENT,PLATFORM_ADMIN")
@@ -163,6 +166,10 @@ public class CreditService {
         } else {
             rule.setBillingMode(rule.getBillingMode().trim().toUpperCase(Locale.ROOT));
         }
+        // 克隆人视频（口型同步 / 极速模板）必须按成片秒数计费
+        if (isCloneVideoAction(rule.getAction())) {
+            rule.setBillingMode(BILLING_PER_SECOND);
+        }
         if (rule.getHighCost() == null) {
             rule.setHighCost(0);
         }
@@ -229,6 +236,9 @@ public class CreditService {
         if (authorizedRoles != null) {
             rule.setAuthorizedRoles(joinRoles(authorizedRoles));
         }
+        if (isCloneVideoAction(action)) {
+            rule.setBillingMode(BILLING_PER_SECOND);
+        }
         rule.setUpdatedAt(LocalDateTime.now());
         if (rule.getId() == null) {
             ruleMapper.insert(rule);
@@ -241,6 +251,11 @@ public class CreditService {
     /**
      * 角色授权列表清洗：只保留大写角色标识，逗号分隔；空串表示全部角色
      */
+    public static boolean isCloneVideoAction(String action) {
+        return action != null && ("clone_video".equalsIgnoreCase(action.trim())
+                || "clone_video_local".equalsIgnoreCase(action.trim()));
+    }
+
     public static String joinRoles(List<String> roles) {
         if (roles == null) {
             return "";

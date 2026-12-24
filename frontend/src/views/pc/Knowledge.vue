@@ -35,7 +35,7 @@
 
     <div class="info-line" style="margin-bottom: 14px">
       企微 AI 自动回复会把「启用中」的问答拼进知识，家长问到就按标准答复回答；命中次数按家长实际提问自动统计。
-      <router-link to="/pc/wecom" class="btn-link">去看企微会话 →</router-link>
+      <router-link to="/pc/wecom" class="btn-link">去看微信客服会话 →</router-link>
     </div>
 
     <div class="kb-grid">

@@ -6,13 +6,16 @@
       <div class="list-head">
         <div class="search-row">
           <input v-model="keyword" class="input" placeholder="搜索家长昵称" />
-          <button class="icon-btn" :disabled="!totalUnread" aria-label="全部标记为已读" title="全部已读"
+          <button class="mark-read-btn" :disabled="!totalUnread" aria-label="全部标记为已读" title="全部标记为已读"
                   @click="markAllRead">
-            <Icon name="check" :size="18" />
+            <Icon name="check" :size="15" /> 全部已读
           </button>
-          <button class="icon-btn" :disabled="listLoading" aria-label="刷新会话" @click="loadConversations()">
+          <button class="icon-btn" :disabled="listLoading" aria-label="刷新会话" title="刷新会话" @click="loadConversations()">
             <Icon name="renew" :size="18" />
           </button>
+        </div>
+        <div v-if="isSales" class="scope-hint">
+          我的会话（{{ conversations.length }}）· 仅显示我负责的线索/学员及未分配、待认领会话
         </div>
         <div v-if="listError && conversations.length" class="inline-error" role="alert">
           <span>会话刷新失败：{{ listError }}</span>
@@ -89,9 +92,9 @@
           <b>{{ active.nickname }}</b>
           <span>{{ kfLabel(active) }}</span>
         </div>
-        <button class="icon-btn" :disabled="analyzing" :aria-label="analyzing ? 'AI 分析中' : 'AI 分析'"
+        <button class="bar-action" :disabled="analyzing" :aria-label="analyzing ? 'AI 分析中' : 'AI 分析'"
                 :title="analyzing ? '分析中…' : 'AI 分析'" @click="analyze">
-          <Icon name="spark" :size="18" />
+          <Icon name="spark" :size="15" /> {{ analyzing ? '分析中' : 'AI 分析' }}
         </button>
         <button class="icon-btn" aria-label="刷新消息" title="刷新消息" @click="loadMessages(active, true, true)">
           <Icon name="renew" :size="18" />
@@ -195,15 +198,18 @@
       <div v-if="active && suggestEnabled" class="ai-suggest">
         <div class="ai-suggest-head">
           <span class="ai-label"><Icon name="spark" :size="12" /> AI 建议回复</span>
-          <span class="small muted suggest-tip">仅本平台聊天界面可见，企微/个人微信无此入口</span>
+          <span class="small muted suggest-tip">点击填入可修改</span>
           <span class="spacer"></span>
-          <button class="link-btn" :disabled="suggestLoading" @click="loadSuggestions(true)">
+          <button class="suggest-btn" :disabled="suggestLoading" @click="loadSuggestions(true)">
             {{ suggestLoading ? '生成中…' : (suggestions.length ? '换一换' : '生成建议') }}
+          </button>
+          <button v-if="suggestions.length > 1" class="suggest-btn" @click="suggestExpanded = !suggestExpanded">
+            {{ suggestExpanded ? '收起' : `展开更多（${suggestions.length}）` }}
           </button>
         </div>
         <div v-if="suggestError" class="small muted suggest-err">{{ suggestError }}</div>
-        <div v-else-if="suggestions.length" class="ai-suggest-list">
-          <button v-for="(s, i) in suggestions" :key="i" class="suggest-chip" @click="useSuggestion(s)">{{ s }}</button>
+        <div v-else-if="suggestions.length" class="ai-suggest-list" :class="{ expanded: suggestExpanded }">
+          <button v-for="(s, i) in visibleSuggestions" :key="i" class="suggest-chip" @click="useSuggestion(s)">{{ s }}</button>
         </div>
       </div>
 
@@ -305,6 +311,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 // AI 建议回复：仅本平台聊天界面底部展示，点击只填入输入框，不自动发送
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
 import { chatHtml, QUICK_EMOJIS } from '../../utils/chat'
 import Icon from '../../components/Icon.vue'
 import Toast from '../../components/Toast.vue'
@@ -319,7 +326,12 @@ const suggestions = ref([])
 const suggestLoading = ref(false)
 const suggestError = ref('')
 const suggestEnabled = ref(true)
+// 移动端默认也只展示 1 条最佳建议，避免长建议卡挤占聊天高度
+const suggestExpanded = ref(false)
+const visibleSuggestions = computed(() => (suggestExpanded.value ? suggestions.value : suggestions.value.slice(0, 1)))
 let suggestKey = ''
+const auth = useAuthStore()
+const isSales = computed(() => auth.user?.role === 'SALES')
 const analysis = ref(null)
 const analyzing = ref(false)
 const listLoading = ref(false)
@@ -596,6 +608,7 @@ const openConversation = async (conversation) => {
   messages.value = []
   analysis.value = null
   suggestions.value = []
+  suggestExpanded.value = false
   suggestError.value = ''
   suggestKey = ''
   emojiOpen.value = false
@@ -629,9 +642,11 @@ const loadSuggestions = async (force = false) => {
       return
     }
     suggestions.value = res?.suggestions || []
+    suggestExpanded.value = false
     suggestKey = key
   } catch (e) {
     suggestions.value = []
+    suggestExpanded.value = false
     suggestError.value = e.message || 'AI 建议生成失败'
   } finally {
     suggestLoading.value = false
@@ -727,6 +742,7 @@ const loadMessages = async (conversation, scroll = false, showLoading = false) =
     messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
     if (suggestKey && suggestionKey() !== suggestKey) {
       suggestions.value = []
+      suggestExpanded.value = false
       suggestKey = ''
     }
     if (stick) await scrollBottom()
@@ -816,6 +832,7 @@ const send = async () => {
     messages.value.push(message)
     draft.value = ''
     suggestions.value = []
+    suggestExpanded.value = false
     suggestKey = ''
     resetComposer()
     await scrollBottom()
@@ -950,6 +967,9 @@ onBeforeUnmount(() => {
 .list-head { flex: none; }
 .search-row { display: flex; gap: 6px; align-items: center; }
 .search-row .input { flex: 1; min-width: 0; height: 42px; }
+.mark-read-btn { flex: none; height: 42px; padding: 0 10px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink-2); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.mark-read-btn:disabled { opacity: .45; cursor: not-allowed; }
+.scope-hint { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--card); border: 1px dashed var(--line-2); font-size: 11px; line-height: 1.5; color: var(--ink-3); }
 .list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 0 12px; }
 .list-scroll .m-list { padding-bottom: 4px; }
 .conv-item { position: relative; width: 100%; text-align: left; align-items: flex-start; min-height: 68px; }
@@ -974,6 +994,8 @@ onBeforeUnmount(() => {
 .link-btn { border: 0; background: none; color: var(--c-danger); font-size: 11.5px; font-weight: 600; padding: 0 6px; min-height: 44px; min-width: 44px; }
 
 .chat-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; }
+.bar-action { flex: none; height: 40px; padding: 0 10px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--pine-deep); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.bar-action:disabled { opacity: .6; cursor: not-allowed; }
 .chat-avatar { width: 36px; height: 36px; }
 .chat-user { flex: 1; min-width: 0; }
 .chat-user b { display: block; font-size: 14px; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -999,9 +1021,11 @@ onBeforeUnmount(() => {
 .reply-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .reply-chip { text-align: left; border: 1px dashed var(--line-2); background: var(--card); border-radius: 8px; padding: 6px 9px; font-size: 11.5px; color: var(--ink-2); }
 .ai-suggest { flex: none; padding: 6px 2px 0; border-top: 1px dashed var(--line-2); background: var(--paper); }
-.ai-suggest-head { display: flex; align-items: center; gap: 6px; }
+.ai-suggest-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .ai-suggest-head .ai-label { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
 .suggest-tip { flex: 1; min-width: 0; font-size: 10px; line-height: 1.35; }
+.suggest-btn { border: 0; background: none; color: var(--pine); font-size: 11px; padding: 4px 2px; white-space: nowrap; min-height: 28px; cursor: pointer; }
+.suggest-btn:disabled { opacity: .55; }
 .suggest-err { padding: 4px 0 2px; font-size: 10.5px; color: var(--cinnabar); }
 .ai-suggest-list { display: flex; flex-direction: column; gap: 5px; padding: 5px 0 3px; }
 .suggest-chip { text-align: left; border: 1px solid #CFE0D3; background: var(--card); border-radius: 9px; padding: 7px 9px; font-size: 11.5px; line-height: 1.45; color: var(--ink-2); }

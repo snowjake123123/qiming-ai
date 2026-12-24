@@ -161,7 +161,7 @@ public class StudentWecomService {
                 .eq(WecomConversation::getExternalUserId, externalUserId.trim())
                 .last("limit 1"));
         if (conversation == null) {
-            throw new BizException("该微信客户不存在，请先在企微会话里同步消息");
+            throw new BizException("该微信客户不存在，请先在微信客服会话里同步消息");
         }
         Student occupied = studentMapper.selectOne(new LambdaQueryWrapper<Student>()
                 .eq(Student::getOrgId, UserContext.orgId())

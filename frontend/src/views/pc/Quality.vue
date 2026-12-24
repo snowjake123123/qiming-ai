@@ -322,7 +322,7 @@ const unchecked = computed(() => merged.value.filter((row) => !row.check))
 // 招生顾问只看到自己负责的客户，空列表并不代表没接入企微，提示要区分开
 const emptyText = computed(() => (auth.user?.role === 'SALES'
   ? '暂无可质检会话（仅显示你负责的客户）'
-  : '还没有企微会话，先在「企微会话」页接入企业微信'))
+  : '还没有微信客服会话，先在「微信客服会话」页接入企业微信'))
 
 const filteredConversations = computed(() => {
   const key = keyword.value.trim().toLowerCase()

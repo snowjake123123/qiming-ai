@@ -135,6 +135,32 @@
             <div v-if="!data.todayLessons?.length" class="empty"><b>今天没有排课</b>{{ isTeacher ? '可以看看学员打卡和待确认点评' : '可以去线索池跟进新线索' }}</div>
           </div>
         </div>
+
+        <div v-if="!isSales" class="card">
+          <h2 class="card-title">今日打卡</h2>
+          <div class="checkin-stats">
+            <div><span class="mono">{{ data.checkin?.total ?? 0 }}</span><small>人已打卡</small></div>
+            <div><span class="mono">{{ data.checkin?.avgScore ?? 0 }}</span><small>平均分</small></div>
+            <div><span class="mono" style="color: var(--cinnabar)">{{ data.checkin?.pending ?? 0 }}</span><small>待确认点评</small></div>
+          </div>
+          <router-link to="/pc/checkin" class="btn btn-block btn-sm" style="margin-top: 12px">去确认点评</router-link>
+        </div>
+
+        <div v-if="!isSales" class="card ai-block">
+          <div class="ai-head"><span class="ai-label">今日建议</span></div>
+          <p class="ai-text small">
+            <template v-if="isTeacher">
+              1. 先确认 {{ pending }} 条待点评，家长当天看到反馈，续费意愿明显更高。<br>
+              2. 今天 {{ data.todayLessons?.length || 0 }} 节课，课前过一遍备课要点和上次作业。<br>
+              3. 连续几天没打卡的学员，单独发一条鼓励比群发更有效。
+            </template>
+            <template v-else>
+              1. 优先处理 {{ pending }} 条待确认点评，家长当天看到反馈，续费率明显更高。<br>
+              2. 高风险续费学员建议先由老师发学习回顾，再由顾问电话跟进。<br>
+              3. 新线索尽量 10 分钟内首响，夜间线索第二天早上第一件事处理。
+            </template>
+          </p>
+        </div>
       </div>
 
       <div class="stack">
@@ -142,6 +168,7 @@
           <h2 class="card-title">AI 风险预警 <span class="spacer"></span>
             <span v-if="risk.p0" class="tag tag-cinnabar">P0 {{ risk.p0 }}</span>
             <span v-if="risk.p1" class="tag tag-amber">P1 {{ risk.p1 }}</span>
+            <router-link v-if="riskTotal > 0" to="/pc/risk-alerts" class="btn-link">查看全部（{{ riskTotal }}）→</router-link>
             <button class="btn btn-sm" :disabled="riskLoading" :aria-busy="riskLoading" @click="loadRisk">
               <span v-if="riskLoading" class="spin" aria-hidden="true"></span>
               {{ riskLoading ? '分析中…' : '刷新' }}
@@ -153,7 +180,7 @@
             <template v-if="riskLoading && !(risk.items || []).length">
               <div v-for="n in 3" :key="n" class="risk-skeleton"></div>
             </template>
-            <button v-for="r in risk.items || []" :key="r.studentId" class="risk-item" @click="goStudents">
+            <button v-for="r in riskPreview" :key="r.studentId" class="risk-item" @click="goRiskItem(r)">
               <div class="row" style="flex-wrap: nowrap">
                 <span class="tag" :class="r.priority === 'P0' ? 'tag-cinnabar' : 'tag-amber'">{{ r.priority }}</span>
                 <b style="font-size: 13.5px">{{ r.studentName }}</b>
@@ -167,6 +194,11 @@
             <div v-if="riskLoading && (risk.items || []).length" class="loading-inline"><span class="dot-pulse"></span>正在分析…</div>
             <div v-else-if="riskError" class="empty" style="padding: 14px">{{ riskError }}</div>
             <div v-else-if="!(risk.items || []).length" class="empty" style="padding: 14px">暂无风险学员</div>
+            <div v-else-if="riskTotal > riskPreview.length" class="row" style="margin-top: 2px">
+              <span class="small muted">首页仅显示风险最高的前 {{ riskPreview.length }} 名</span>
+              <span class="spacer"></span>
+              <router-link to="/pc/risk-alerts" class="btn btn-sm">查看全部 {{ riskTotal }} 名 →</router-link>
+            </div>
           </div>
         </div>
 
@@ -217,34 +249,12 @@
           </div>
         </div>
 
-        <div v-if="!isSales" class="card">
-          <h2 class="card-title">今日打卡</h2>
-          <div class="checkin-stats">
-            <div><span class="mono">{{ data.checkin?.total ?? 0 }}</span><small>人已打卡</small></div>
-            <div><span class="mono">{{ data.checkin?.avgScore ?? 0 }}</span><small>平均分</small></div>
-            <div><span class="mono" style="color: var(--cinnabar)">{{ data.checkin?.pending ?? 0 }}</span><small>待确认点评</small></div>
-          </div>
-          <router-link to="/pc/checkin" class="btn btn-block btn-sm" style="margin-top: 12px">去确认点评</router-link>
-        </div>
-
-        <div class="card ai-block">
+        <div v-if="isSales" class="card ai-block">
           <div class="ai-head"><span class="ai-label">今日建议</span></div>
           <p class="ai-text small">
-            <template v-if="isSales">
-              1. 先处理 {{ data.todayFollows?.length || 0 }} 条待处理线索，逾期越久越难约到店。<br>
-              2. 公海优先挑意向 A/B 级线索认领，当天完成首响。<br>
-              3. 试听一定要约到具体时段，别只问「什么时候方便」。
-            </template>
-            <template v-else-if="isTeacher">
-              1. 先确认 {{ pending }} 条待点评，家长当天看到反馈，续费意愿明显更高。<br>
-              2. 今天 {{ data.todayLessons?.length || 0 }} 节课，课前过一遍备课要点和上次作业。<br>
-              3. 连续几天没打卡的学员，单独发一条鼓励比群发更有效。
-            </template>
-            <template v-else>
-              1. 优先处理 {{ pending }} 条待确认点评，家长当天看到反馈，续费率明显更高。<br>
-              2. 高风险续费学员建议先由老师发学习回顾，再由顾问电话跟进。<br>
-              3. 新线索尽量 10 分钟内首响，夜间线索第二天早上第一件事处理。
-            </template>
+            1. 先处理 {{ data.todayFollows?.length || 0 }} 条待处理线索，逾期越久越难约到店。<br>
+            2. 公海优先挑意向 A/B 级线索认领，当天完成首响。<br>
+            3. 试听一定要约到具体时段，别只问「什么时候方便」。
           </p>
         </div>
       </div>
@@ -426,6 +436,10 @@ const loadRisk = async () => {
   }
 }
 
+// 首页只展示风险最高的前 3 名，避免右列被风险卡拉得过长
+const riskPreview = computed(() => (risk.value.items || []).slice(0, 3))
+const riskTotal = computed(() => Number(risk.value.total || (risk.value.items || []).length || 0))
+const goRiskItem = (item) => router.push({ path: '/pc/risk-alerts', query: { studentId: item?.studentId } })
 const goStudents = () => router.push('/pc/students')
 const goLeads = () => router.push('/pc/leads')
 

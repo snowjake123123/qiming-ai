@@ -34,6 +34,9 @@ public class WecomController {
     private final com.qiming.ai.service.StudentWecomService studentWecomService;
     private final com.qiming.ai.service.QrCodeService qrCodeService;
 
+    @org.springframework.beans.factory.annotation.Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
+    private String publicBaseUrl;
+
     @GetMapping("/config")
     public Result<Map<String, Object>> config(HttpServletRequest request) {
         return Result.ok(service.configView(UserContext.orgId(), callbackUrl(request)));
@@ -503,22 +506,13 @@ public class WecomController {
     }
 
     private String callbackUrl(HttpServletRequest request) {
-        // 线上 nginx 直接把 /api 反代到后端，回调地址保持 https://域名/api/wecom/callback
-        String scheme = header(request, "X-Forwarded-Proto", request.getScheme());
-        String host = header(request, "X-Forwarded-Host", request.getHeader("Host"));
-        if (host == null || host.isBlank()) {
-            host = request.getServerName();
+        // 与公网入口 / 服务商回调保持同一前缀（qiming.public-base-url，默认 https://域名/qiming），
+        // 避免自营回调显示为 https://域名/api/... 而实际入口在 /qiming/api/... 导致填错。
+        String base = publicBaseUrl == null ? "" : publicBaseUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
         }
-        host = stripPort(host);
-        if (host.contains(":") || host.startsWith("127.0.0.1") || host.startsWith("localhost")) {
-            // 直接访问后端端口时，补上端口便于本地调试
-            String port = request.getHeader("X-Forwarded-Port");
-            String suffix = port != null && !port.isBlank() ? ":" + port
-                    : (request.getServerPort() == 80 || request.getServerPort() == 443
-                    ? "" : ":" + request.getServerPort());
-            host = host + suffix;
-        }
-        return scheme + "://" + host + "/api/wecom/callback";
+        return base + "/api/wecom/callback";
     }
 
     private String stripPort(String host) {

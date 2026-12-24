@@ -189,7 +189,7 @@ public class ScopeService {
 
     public void requireWecom() {
         if (!canSeeWecom()) {
-            throw new BizException(403, "仅校长、招生顾问或平台管理员可查看企微会话");
+            throw new BizException(403, "仅校长、招生顾问或平台管理员可查看微信客服会话");
         }
     }
 

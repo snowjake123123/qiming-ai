@@ -166,14 +166,14 @@ public class AiQuotaService {
     /**
      * 成功后按实际用量结算：释放冻结并按最终积分计入已用，同时写积分明细与明细预警
      */
-    public synchronized void settle(Long holdId, double rawQuantity, String model,
-                                    int promptTokens, int completionTokens, String note) {
+    public synchronized int settle(Long holdId, double rawQuantity, String model,
+                                   int promptTokens, int completionTokens, String note) {
         if (holdId == null) {
-            return;
+            return 0;
         }
         AiQuotaLedger row = ledgerMapper.selectById(holdId);
         if (row == null || !"FROZEN".equals(row.getStatus())) {
-            return;
+            return 0;
         }
         String mode = CreditService.normalizeMode(row.getBillingMode());
         double units = unitsFor(mode, rawQuantity);
@@ -221,6 +221,7 @@ public class AiQuotaService {
             log.warn("ai credit log insert failed: {}", e.getMessage());
         }
         checkScopeAlerts(row, estimated, finalCredits);
+        return finalCredits;
     }
 
     /**

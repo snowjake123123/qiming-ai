@@ -8,6 +8,7 @@ import com.qiming.ai.common.ScopeService;
 import com.qiming.ai.common.UserContext;
 import com.qiming.ai.entity.*;
 import com.qiming.ai.mapper.*;
+import com.qiming.ai.service.LeadTestDataFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -33,6 +34,7 @@ public class DashboardController {
     private final SysUserMapper userMapper;
     private final AiService aiService;
     private final ScopeService scopeService;
+    private final LeadTestDataFilter leadTestDataFilter;
 
     @GetMapping("/overview")
     public Result<Map<String, Object>> overview() {
@@ -43,9 +45,12 @@ public class DashboardController {
         boolean teacher = scopeService.isTeacher();
         String role = boss ? "FULL" : sales ? "SALES" : teacher ? "TEACHER" : "BASIC";
 
-        List<Lead> allLeads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
+        LambdaQueryWrapper<Lead> leadQuery = new LambdaQueryWrapper<Lead>()
                 .eq(Lead::getOrgId, orgId).eq(Lead::getDeleted, 0)
-                .eq(campus != null, Lead::getCampusId, campus));
+                .eq(campus != null, Lead::getCampusId, campus);
+        // 工作台首页待处理与线索页复用同一测试数据过滤，避免 QA / 回归线索只在首页出现
+        leadTestDataFilter.exclude(leadQuery);
+        List<Lead> allLeads = leadMapper.selectList(leadQuery);
         // 老师不看线索；顾问只看自己负责的线索
         List<Lead> scopedLeads = boss ? allLeads
                 : sales ? allLeads.stream()

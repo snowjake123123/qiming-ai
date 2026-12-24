@@ -37,6 +37,13 @@ public class CloneVideoSchemaMigration implements ApplicationRunner {
                 + "template_name VARCHAR(64),"
                 + "script TEXT,"
                 + "presenter_name VARCHAR(64),"
+                + "voice_code VARCHAR(32),"
+                + "voice_name VARCHAR(32),"
+                + "photo_score INT,"
+                + "photo_level VARCHAR(8),"
+                + "estimated_seconds INT DEFAULT 0,"
+                + "estimated_credits INT DEFAULT 0,"
+                + "actual_credits INT DEFAULT 0,"
                 + "photo_url VARCHAR(300) NOT NULL,"
                 + "audio_url VARCHAR(300),"
                 + "video_url VARCHAR(300),"
@@ -50,6 +57,13 @@ public class CloneVideoSchemaMigration implements ApplicationRunner {
                 + "finished_at DATETIME)");
         addColumnIfMissing("mkt_clone_video", "engine", "ALTER TABLE mkt_clone_video ADD COLUMN engine VARCHAR(16) DEFAULT 'local'");
         addColumnIfMissing("mkt_clone_video", "provider_task_id", "ALTER TABLE mkt_clone_video ADD COLUMN provider_task_id VARCHAR(128)");
+        addColumnIfMissing("mkt_clone_video", "voice_code", "ALTER TABLE mkt_clone_video ADD COLUMN voice_code VARCHAR(32)");
+        addColumnIfMissing("mkt_clone_video", "voice_name", "ALTER TABLE mkt_clone_video ADD COLUMN voice_name VARCHAR(32)");
+        addColumnIfMissing("mkt_clone_video", "photo_score", "ALTER TABLE mkt_clone_video ADD COLUMN photo_score INT");
+        addColumnIfMissing("mkt_clone_video", "photo_level", "ALTER TABLE mkt_clone_video ADD COLUMN photo_level VARCHAR(8)");
+        addColumnIfMissing("mkt_clone_video", "estimated_seconds", "ALTER TABLE mkt_clone_video ADD COLUMN estimated_seconds INT DEFAULT 0");
+        addColumnIfMissing("mkt_clone_video", "estimated_credits", "ALTER TABLE mkt_clone_video ADD COLUMN estimated_credits INT DEFAULT 0");
+        addColumnIfMissing("mkt_clone_video", "actual_credits", "ALTER TABLE mkt_clone_video ADD COLUMN actual_credits INT DEFAULT 0");
         addColumnIfMissing("mkt_content", "video_url", "ALTER TABLE mkt_content ADD COLUMN video_url VARCHAR(300)");
         addColumnIfMissing("mkt_content", "cover_url", "ALTER TABLE mkt_content ADD COLUMN cover_url VARCHAR(300)");
         log.info("clone video schema ready");

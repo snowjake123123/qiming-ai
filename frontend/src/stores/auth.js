@@ -35,6 +35,7 @@ export const useAuthStore = defineStore('auth', {
       localStorage.removeItem('qm_token')
       localStorage.removeItem('qm_user')
       localStorage.removeItem('qm_active_org')
+      localStorage.removeItem('qm_active_org_name')
     }
   }
 })

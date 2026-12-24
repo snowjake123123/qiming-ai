@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * 微信触达：服务号模板消息配置、测试发送、发送日志，以及把提醒中心的上课提醒推到家长微信
+ * 家校触达：服务号模板消息配置、测试发送、发送日志，以及把提醒中心的上课提醒推到家长微信
  */
 @RestController
 @RequestMapping("/api")
@@ -42,19 +42,19 @@ public class WechatMpController {
 
     @GetMapping("/wechat-mp/config")
     public Result<Map<String, Object>> config() {
-        requireManager("查看微信触达配置");
+        requireManager("查看家校触达配置");
         return Result.ok(wechatMpService.view(UserContext.orgId()));
     }
 
     @PutMapping("/wechat-mp/config")
     public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body) {
-        requireManager("修改微信触达配置");
+        requireManager("修改家校触达配置");
         return Result.ok(wechatMpService.save(UserContext.orgId(), body));
     }
 
     @PostMapping("/wechat-mp/test")
     public Result<Map<String, Object>> test() {
-        requireManager("测试微信触达");
+        requireManager("测试家校触达");
         return Result.ok(wechatMpService.test(UserContext.orgId()));
     }
 
@@ -110,11 +110,11 @@ public class WechatMpController {
     @PostMapping("/wechat-mp/send-notices")
     public Result<Map<String, Object>> sendNotices(@RequestBody(required = false) SendNoticeRequest request) {
         if (scopeService.isParent() || (!scopeService.hasMenu("/pc/wechat-mp") && !scopeService.isTeacher())) {
-            throw new BizException(403, "当前角色未开通微信触达菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
+            throw new BizException(403, "当前角色未开通家校触达菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
         }
         SysWechatMpConfig config = wechatMpService.requireUsable(UserContext.orgId());
         if (config.getEnabled() == null || config.getEnabled() != 1) {
-            throw new BizException("微信模板消息未启用，请先在「微信触达」里打开启用开关");
+            throw new BizException("微信模板消息未启用，请先在「家校触达」里打开启用开关");
         }
         if (config.getLessonTemplateId() == null || config.getLessonTemplateId().isBlank()) {
             throw new BizException("请先填写上课提醒的模板 ID");
@@ -210,7 +210,7 @@ public class WechatMpController {
 
     private void requireManager(String action) {
         if (!scopeService.isBoss() && !scopeService.isPlatformAdmin() && !scopeService.hasMenu("/pc/wechat-mp")) {
-            throw new BizException(403, "仅校长、平台管理员或已开通微信触达菜单的角色可" + action);
+            throw new BizException(403, "仅校长、平台管理员或已开通家校触达菜单的角色可" + action);
         }
     }
 

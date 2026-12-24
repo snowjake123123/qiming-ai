@@ -23,7 +23,18 @@ public class MktCloneVideo {
     private String templateName;
     private String script;
     private String presenterName;
+    /** 预置音色编码与名称（如 female_warm 女声·亲切） */
+    private String voiceCode;
+    private String voiceName;
     private String photoUrl;
+    /** 照片质量检测：评分与等级 PASS / WARN / FAIL */
+    private Integer photoScore;
+    private String photoLevel;
+    /** 生成前按文案预估的成片秒数与预计扣费 */
+    private Integer estimatedSeconds;
+    private Integer estimatedCredits;
+    /** 成片完成后按实际时长结算的实际扣费 */
+    private Integer actualCredits;
     private String audioUrl;
     private String videoUrl;
     private String coverUrl;

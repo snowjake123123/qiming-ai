@@ -72,8 +72,8 @@ public class WecomAccessInterceptor implements HandlerInterceptor {
             if (read || reply || qualityRead || qualityRun) {
                 return true;
             }
-            throw new BizException(403, "当前角色仅可查看并回复企微会话、对负责的客户做 AI 质检；对接配置请开通「客服账号」菜单或联系校长");
+            throw new BizException(403, "当前角色仅可查看并回复微信客服会话、对负责的客户做 AI 质检；对接配置请开通「客服账号」菜单或联系校长");
         }
-        throw new BizException(403, "当前角色未开通企微会话菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
+        throw new BizException(403, "当前角色未开通微信客服会话菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
     }
 }

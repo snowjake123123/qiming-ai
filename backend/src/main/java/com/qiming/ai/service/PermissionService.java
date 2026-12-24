@@ -66,7 +66,7 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/channels", "渠道活码");
         MENU_CATALOG.put("/pc/intake", "线索接入");
         MENU_CATALOG.put("/pc/dormant", "沉睡客户");
-        MENU_CATALOG.put("/pc/wecom", "企微会话");
+        MENU_CATALOG.put("/pc/wecom", "微信客服会话");
         MENU_CATALOG.put("/pc/wecom-accounts", "客服账号");
         MENU_CATALOG.put("/pc/quality", "企微质检");
         MENU_CATALOG.put("/pc/scripts", "销售话术库");
@@ -106,7 +106,7 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/purchase", "采购单");
         MENU_CATALOG.put("/pc/campuses", "校区管理");
         MENU_CATALOG.put("/pc/staff", "角色与员工");
-        MENU_CATALOG.put("/pc/wechat-mp", "微信触达");
+        MENU_CATALOG.put("/pc/wechat-mp", "家校触达");
         MENU_CATALOG.put("/pc/knowledge", "机构知识库");
         MENU_CATALOG.put("/pc/import", "数据导入");
         MENU_CATALOG.put("/pc/credits", "AI 积分与套餐");

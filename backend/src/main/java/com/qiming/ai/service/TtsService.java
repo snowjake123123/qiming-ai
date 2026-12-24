@@ -134,9 +134,11 @@ public class TtsService {
             try {
                 HttpRequest request = HttpRequest.newBuilder()
                         .uri(URI.create(url))
-                        .timeout(Duration.ofSeconds(10))
+                        .timeout(Duration.ofSeconds(12))
                         .header("User-Agent", UA)
                         .header("Accept", "audio/mpeg,*/*")
+                        .header("Accept-Language", "zh-CN,zh;q=0.9")
+                        .header("Referer", "https://" + host(url) + "/")
                         .GET()
                         .build();
                 HttpResponse<byte[]> response = client().send(request, HttpResponse.BodyHandlers.ofByteArray());
@@ -188,7 +190,9 @@ public class TtsService {
             synchronized (this) {
                 if (httpClient == null) {
                     httpClient = HttpClient.newBuilder()
-                            .connectTimeout(Duration.ofSeconds(5))
+                            .connectTimeout(Duration.ofSeconds(8))
+                            // 部分免费 TTS 源对 HTTP/2 升级不兼容（会返回 503 或错误页），固定 HTTP/1.1 更稳定
+                            .version(HttpClient.Version.HTTP_1_1)
                             .followRedirects(HttpClient.Redirect.NORMAL)
                             .build();
                 }

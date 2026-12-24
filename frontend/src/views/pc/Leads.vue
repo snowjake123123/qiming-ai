@@ -6,7 +6,7 @@
         <div class="page-sub">{{ headerSub }}</div>
       </div>
       <div class="page-actions">
-        <input v-model="keyword" class="input lead-search" placeholder="搜索孩子 / 家长 / 手机号" @keyup.enter="load" />
+        <input v-model="keyword" class="input lead-search" placeholder="搜索孩子 / 家长 / 手机号" @keyup.enter="search" />
         <button class="btn btn-sm" :disabled="loading || refreshing" :aria-busy="loading || refreshing" @click="refresh">
           <span v-if="loading || refreshing" class="spin" aria-hidden="true"></span>
           <Icon name="refresh" :size="14" /> {{ loading || refreshing ? '刷新中…' : '刷新' }}
@@ -35,7 +35,7 @@
     </div>
 
     <div class="card pad-sm">
-      <div class="table-wrap only-pc">
+      <div class="table-wrap only-pc lead-table-scroll table-scroll">
         <table class="table">
           <thead>
             <tr>
@@ -52,7 +52,12 @@
           </thead>
           <tbody>
             <tr v-for="lead in items" :key="lead.id" @click="openLead(lead)">
-              <td><span class="name">{{ lead.childName }}</span><span v-if="lead.urgent" class="tag tag-cinnabar" style="margin-left: 6px">今日</span></td>
+              <td>
+                <span class="name">{{ lead.childName }}</span>
+                <span v-if="lead.overdue" class="tag tag-cinnabar" style="margin-left: 6px">逾期 {{ lead.overdueDays }} 天</span>
+                <span v-else-if="lead.dueToday" class="tag tag-amber" style="margin-left: 6px">今日跟进</span>
+                <span v-else-if="lead.firstResponse" class="tag tag-plain" style="margin-left: 6px">待首响</span>
+              </td>
               <td>{{ lead.parentName }}<br><span class="small muted mono">{{ lead.phone }}</span></td>
               <td><span class="tag tag-plain">{{ sourceName(lead.source) }}</span></td>
               <td><span class="tag" :class="stageClass(lead.stage)">{{ stageName(lead.stage) }}</span></td>
@@ -95,7 +100,9 @@
         <button v-for="lead in items" :key="lead.id" class="lead-card" @click="openLead(lead)">
           <div class="lc-top">
             <b>{{ lead.childName }}</b>
-            <span v-if="lead.urgent" class="tag tag-cinnabar">今日跟进</span>
+            <span v-if="lead.overdue" class="tag tag-cinnabar">逾期 {{ lead.overdueDays }} 天</span>
+            <span v-else-if="lead.dueToday" class="tag tag-amber">今日跟进</span>
+            <span v-else-if="lead.firstResponse" class="tag tag-plain">待首响</span>
             <span class="spacer"></span>
             <span class="tag" :class="stageClass(lead.stage)">{{ stageName(lead.stage) }}</span>
           </div>
@@ -129,57 +136,116 @@
           <template v-else><b>没有符合条件的线索</b>换个筛选条件，或到公海认领一条</template>
         </div>
       </div>
+
+      <!-- 服务端分页：默认 20 条/页，避免一次平铺全部线索 -->
+      <div v-if="total > 0" class="lead-pager">
+        <span class="small muted">共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
+        <span class="spacer"></span>
+        <select v-model.number="pageSize" class="select pager-size" aria-label="每页条数" @change="changePageSize">
+          <option :value="20">20 条/页</option>
+          <option :value="50">50 条/页</option>
+          <option :value="100">100 条/页</option>
+        </select>
+        <button class="btn btn-sm" :disabled="page <= 1 || loading" @click="changePage(page - 1)">上一页</button>
+        <button class="btn btn-sm" :disabled="page >= totalPages || loading" @click="changePage(page + 1)">下一页</button>
+      </div>
     </div>
 
     <!-- 线索详情 -->
-    <Drawer :open="detailOpen" :title="current?.childName ? current.childName + ' · 线索详情' : '线索详情'" @close="detailOpen = false">
-      <div v-if="current" class="stack">
-        <div class="card flat pad-sm">
-          <div class="row">
+    <Drawer :open="detailOpen" title="线索详情" width="640px" @close="detailOpen = false">
+      <div v-if="current" class="stack lead-detail">
+        <span ref="detailTop" class="lead-detail-anchor"></span>
+        <div class="lead-sticky">
+          <div class="row lead-summary-main">
             <div class="avatar lg" :style="{ background: 'var(--pine)' }">{{ current.childName?.slice(0, 1) }}</div>
-            <div>
-              <b style="font-size: 16px">{{ current.childName }}</b>
-              <div class="small muted">{{ current.parentName }} · <span class="mono">{{ current.phone }}</span></div>
+            <div class="lead-identity">
+              <div class="row lead-name-row">
+                <b class="lead-name">{{ current.childName }}</b>
+                <span class="tag" :class="stageClass(current.stage)">{{ stageName(current.stage) }}</span>
+                <span class="tag" :class="current.intentLevel === 'A' ? 'tag-cinnabar' : 'tag-plain'">
+                  {{ current.intentLevel }} 级 · {{ current.intentScore || 0 }} 分
+                </span>
+                <span class="tag" :class="current.inPool ? 'tag-amber' : 'tag-jade'">
+                  {{ current.inPool ? '公海 · 待认领' : '私海 · ' + (current.ownerName || '我') }}
+                </span>
+                <span v-if="current.dormantFlag === 1" class="tag tag-cinnabar">
+                  沉睡中 · {{ current.dormantType === 'TRIAL' ? '试听未转化' : '长期未跟进' }}
+                </span>
+                <span v-else-if="current.wakeCount" class="tag tag-amber">已唤醒 {{ current.wakeCount }} 次</span>
+              </div>
+              <div class="small muted lead-contact">
+                {{ current.parentName || '未填家长' }} · <span class="mono">{{ current.phone || '未填电话' }}</span>
+                <template v-if="!current.inPool && current.claimedAt">
+                  · 认领于 {{ (current.claimedAt || '').slice(0, 10) }}
+                </template>
+              </div>
+              <div v-if="current.remark" class="small muted lead-remark">备注：{{ current.remark }}</div>
             </div>
-            <span class="spacer"></span>
-            <a :href="'tel:' + current.phone" class="btn btn-sm btn-pine"><Icon name="phone" :size="14" /> 拨号</a>
+            <div class="lead-quick-actions">
+              <a v-if="current.phone" :href="'tel:' + current.phone" class="btn btn-sm btn-pine">
+                <Icon name="phone" :size="14" /> 拨号
+              </a>
+              <button type="button" class="btn btn-sm" @click="commOpen = true">沟通记录</button>
+              <details class="lead-more">
+                <summary class="btn btn-sm">更多</summary>
+                <div class="lead-more-pop">
+                  <button type="button" @click="scrollToCurve">查看意向曲线</button>
+                  <button v-if="current.inPool" type="button" @click="claimCurrent">认领到我的私海</button>
+                  <button v-else-if="canReleaseCurrent" type="button" @click="releaseCurrent">释放到公海</button>
+                  <button v-if="!current.studentId" type="button" @click="openConvert">转为学员</button>
+                </div>
+              </details>
+            </div>
           </div>
-          <p class="small muted" style="margin-top: 8px">备注：{{ current.remark || '无' }}</p>
-          <div class="row" style="margin-top: 8px">
-            <span class="tag" :class="current.inPool ? 'tag-amber' : 'tag-jade'">
-              {{ current.inPool ? '公海 · 待认领' : '私海 · ' + (current.ownerName || '我') }}
-            </span>
-            <span v-if="current.dormantFlag === 1" class="tag tag-cinnabar">
-              沉睡中 · {{ current.dormantType === 'TRIAL' ? '试听未转化' : '长期未跟进' }}
-            </span>
-            <span v-else-if="current.wakeCount" class="tag tag-amber">已唤醒 {{ current.wakeCount }} 次</span>
-            <span v-if="!current.inPool && current.claimedAt" class="small muted">
-              认领于 {{ (current.claimedAt || '').slice(0, 10) }}
-            </span>
-            <span class="spacer"></span>
-            <button class="btn btn-sm" @click="commOpen = true">沟通记录</button>
-            <button class="btn btn-sm" @click="scrollToCurve">意向曲线</button>
-            <button v-if="current.inPool" class="btn btn-sm btn-pine" @click="claimCurrent">认领到我的私海</button>
-            <button v-else-if="canReleaseCurrent" class="btn btn-sm btn-ghost" @click="releaseCurrent">释放到公海</button>
-          </div>
-          <div class="row" style="margin-top: 10px">
-            <div class="field" style="flex: 1">
+          <div class="row lead-edit-row">
+            <div class="lead-inline-field">
               <label>阶段</label>
               <select v-model="editStage" class="select" @change="saveStage">
                 <option v-for="s in stages.filter(x => x.value !== 'ALL')" :key="s.value" :value="s.value">{{ s.label }}</option>
               </select>
             </div>
-            <div class="field" style="flex: 1">
+            <div class="lead-inline-field">
               <label>意向等级</label>
               <select v-model="editIntent" class="select" @change="saveStage">
                 <option value="A">A · 高</option><option value="B">B · 中</option>
                 <option value="C">C · 低</option><option value="D">D · 观望</option>
               </select>
             </div>
+            <span class="spacer"></span>
+            <span v-if="current.studentId" class="tag tag-jade">已转学员 #{{ current.studentId }}</span>
           </div>
         </div>
 
-        <div ref="curveCard" class="card flat pad-sm">
+        <div class="lead-focus">
+          <div class="lead-focus-grid">
+            <div class="lead-focus-item">
+              <span>下次跟进</span>
+              <b :class="{ overdue: nextFollowOverdue }">{{ current.nextFollowDate || '未设置' }}</b>
+            </div>
+            <div class="lead-focus-item">
+              <span>最近通话</span>
+              <b>{{ lastCall ? resultName(lastCall.result) + ' · ' + (lastCall.callAt || '').slice(5, 16) : '暂无记录' }}</b>
+            </div>
+            <div class="lead-focus-item lead-focus-ai">
+              <span>下一步动作</span>
+              <b>{{ focusNextAction }}</b>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm lead-focus-btn" @click="focusPrimaryAction">
+            {{ current.inPool ? '认领到我的私海' : '记录通话' }}
+          </button>
+        </div>
+
+        <div class="lead-tabs" role="tablist" aria-label="线索详情分区">
+          <button type="button" role="tab" :aria-selected="activeLeadTab === 'follow'"
+                  :class="{ on: activeLeadTab === 'follow' }" @click="switchLeadTab('follow')">跟进</button>
+          <button type="button" role="tab" :aria-selected="activeLeadTab === 'profile'"
+                  :class="{ on: activeLeadTab === 'profile' }" @click="switchLeadTab('profile')">画像</button>
+          <button type="button" role="tab" :aria-selected="activeLeadTab === 'ai'"
+                  :class="{ on: activeLeadTab === 'ai' }" @click="switchLeadTab('ai')">AI 助手</button>
+        </div>
+
+        <div v-if="activeLeadTab === 'profile'" ref="curveCard" class="card flat pad-sm lead-section">
           <div class="row">
             <b class="small">成交意向曲线</b>
             <span class="spacer"></span>
@@ -218,7 +284,7 @@
           </div>
         </div>
 
-        <div class="card flat pad-sm">
+        <div v-if="activeLeadTab === 'profile'" class="card flat pad-sm lead-section">
           <div class="row">
             <b class="small">AI 家长画像</b>
             <span class="tag tag-plain">六维雷达</span>
@@ -273,123 +339,78 @@
               </div>
             </div>
           </template>
-          <div v-else class="empty" style="padding: 18px">
-            <b>还没有 AI 画像</b>点「AI 生成画像」，六维雷达会结合跟进记录自动生成
+          <div v-else class="lead-inline-empty">
+            还没有 AI 画像，点右上角「AI 生成画像」，六维雷达会结合跟进记录自动生成
           </div>
 
-          <div class="divider" style="margin: 14px 0 4px"></div>
+          <div class="divider" style="margin: 14px 0 8px"></div>
           <div class="row">
             <b class="small">人工补充信息</b>
             <span class="spacer"></span>
-            <button class="btn btn-sm" :disabled="profileSaving" @click="saveProfile">
-              {{ profileSaving ? '保存中…' : '保存画像' }}
+            <button class="btn btn-sm btn-ghost" @click="profileEditOpen = !profileEditOpen">
+              {{ profileEditOpen ? '收起' : (profileSummary ? '编辑' : '补充信息') }}
             </button>
           </div>
-          <div class="small muted" style="margin-top: 4px">补充后 AI 画像会更准，也会影响推课方向、礼品推荐和话术</div>
-          <div class="field-row" style="margin-top: 10px">
-            <div class="field"><label>孩子兴趣</label><input v-model="profile.childInterest" class="input" placeholder="如 画画、跳舞、英语儿歌" /></div>
-            <div class="field"><label>孩子强项</label><input v-model="profile.childStrength" class="input" placeholder="如 色彩感好、节奏感强" /></div>
+          <div v-if="!profileEditOpen" class="lead-profile-summary small muted">
+            {{ profileSummary || '补充孩子兴趣、家长类型与消费能力，AI 画像会更准，也会影响推课方向与话术。' }}
           </div>
-          <div class="field-row" style="margin-top: 10px">
-            <div class="field">
-              <label>家长类型</label>
-              <select v-model="profile.parentType" class="select">
-                <option value="">未标注</option>
-                <option value="严格规划型">严格规划型</option>
-                <option value="自由放养型">自由放养型</option>
-                <option value="价格敏感型">价格敏感型</option>
-                <option value="效果导向型">效果导向型</option>
-              </select>
+          <template v-else>
+            <div class="small muted" style="margin-top: 4px">补充后 AI 画像会更准，也会影响推课方向、礼品推荐和话术</div>
+            <div class="field-row" style="margin-top: 10px">
+              <div class="field"><label>孩子兴趣</label><input v-model="profile.childInterest" class="input" placeholder="如 画画、跳舞、英语儿歌" /></div>
+              <div class="field"><label>孩子强项</label><input v-model="profile.childStrength" class="input" placeholder="如 色彩感好、节奏感强" /></div>
             </div>
-            <div class="field">
-              <label>消费能力</label>
-              <select v-model="profile.consumption" class="select">
-                <option value="">未标注</option>
-                <option value="高">高</option>
-                <option value="中">中</option>
-                <option value="低">低</option>
-              </select>
-            </div>
-          </div>
-          <div class="field" style="margin-top: 10px">
-            <label>补充说明</label>
-            <textarea v-model="profile.note" class="textarea" rows="2" placeholder="接送时间、关注点、竞品对比等"></textarea>
-          </div>
-        </div>
-
-        <div class="card flat pad-sm">
-          <div class="row">
-            <b class="small">认领与释放记录</b>
-            <span class="spacer"></span>
-            <span class="small muted">释放后同顾问冷却 {{ stats.releaseCooldownDays ?? 7 }} 天</span>
-          </div>
-          <div class="timeline" v-if="current.claims?.length">
-            <div v-for="log in current.claims" :key="log.id" class="tl-item">
-              <div class="row">
-                <span class="tag" :class="claimTone(log.action)">{{ claimLabel(log.action) }}</span>
-                <span class="small muted">{{ log.userName }} · {{ (log.createdAt || '').slice(5, 16) }}</span>
+            <div class="field-row" style="margin-top: 10px">
+              <div class="field">
+                <label>家长类型</label>
+                <select v-model="profile.parentType" class="select">
+                  <option value="">未标注</option>
+                  <option value="严格规划型">严格规划型</option>
+                  <option value="自由放养型">自由放养型</option>
+                  <option value="价格敏感型">价格敏感型</option>
+                  <option value="效果导向型">效果导向型</option>
+                </select>
               </div>
-              <p class="small" style="margin-top: 2px">{{ log.remark }}</p>
+              <div class="field">
+                <label>消费能力</label>
+                <select v-model="profile.consumption" class="select">
+                  <option value="">未标注</option>
+                  <option value="高">高</option>
+                  <option value="中">中</option>
+                  <option value="低">低</option>
+                </select>
+              </div>
             </div>
-          </div>
-          <div v-else class="small muted" style="margin-top: 8px">
-            还没有流转记录；认领、分配、释放到公海都会在这里留痕
-          </div>
+            <div class="field" style="margin-top: 10px">
+              <label>补充说明</label>
+              <textarea v-model="profile.note" class="textarea" rows="2" placeholder="接送时间、关注点、竞品对比等"></textarea>
+            </div>
+            <div class="row" style="margin-top: 10px">
+              <span class="spacer"></span>
+              <button class="btn btn-sm btn-primary" :disabled="profileSaving" @click="saveProfile">
+                {{ profileSaving ? '保存中…' : '保存画像' }}
+              </button>
+            </div>
+          </template>
         </div>
 
-        <div class="card flat pad-sm">
+        <div v-if="activeLeadTab === 'profile'" class="card flat pad-sm lead-section">
           <div class="row">
             <b class="small">报名转化</b>
             <span class="spacer"></span>
             <span v-if="current.studentId" class="tag tag-jade">已转学员 #{{ current.studentId }}</span>
-            <button v-else class="btn btn-sm btn-primary" @click="convertOpen = !convertOpen">
-              {{ convertOpen ? '收起' : '转为学员' }}
-            </button>
+            <button v-else class="btn btn-sm btn-primary" @click="openConvert">转为学员</button>
           </div>
-          <div v-if="!current.studentId" class="small muted" style="margin-top: 6px">
-            签约后一键建立学员档案，自动带入孩子、家长与电话
+          <div v-if="current.studentId" class="small muted" style="margin-top: 6px">
+            该线索已完成签约并建立学员档案，可在「学员档案」中继续跟进。
           </div>
-          <div v-if="convertOpen && !current.studentId" class="stack" style="margin-top: 10px">
-            <div class="field-row">
-              <div class="field"><label>分班</label>
-                <select v-model="convertForm.classId" class="select">
-                  <option :value="null">未分班</option>
-                  <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option>
-                </select>
-              </div>
-              <div class="field"><label>报名课时</label><input v-model.number="convertForm.totalLessons" type="number" class="input" /></div>
-              <div class="field"><label>课时到期</label><input v-model="convertForm.enrollEndDate" type="date" class="input" /></div>
-            </div>
-            <div class="field-row">
-              <div class="field"><label>应收金额</label><input v-model.number="convertForm.amount" type="number" min="0" class="input" /></div>
-              <div class="field"><label>优惠</label><input v-model.number="convertForm.discount" type="number" min="0" class="input" placeholder="0" /></div>
-              <div class="field"><label>本次实收</label><input v-model.number="convertForm.paid" type="number" min="0" class="input" /></div>
-            </div>
-            <div class="field">
-              <label>收款方式</label>
-              <select v-model="convertForm.payMethod" class="select">
-                <option value="WECHAT">微信</option>
-                <option value="ALIPAY">支付宝</option>
-                <option value="CASH">现金</option>
-                <option value="CARD">刷卡</option>
-                <option value="TRANSFER">银行转账</option>
-              </select>
-            </div>
-            <div class="small muted">
-              签约会同时生成报名收费单：收款收清立即发放课时；未收清则先生成待收款单，课时等收款到账后再发
-            </div>
-            <div class="row">
-              <span class="spacer"></span>
-              <button class="btn btn-sm" @click="convertOpen = false">取消</button>
-              <button class="btn btn-sm btn-primary" :disabled="converting" @click="convertLead">
-                {{ converting ? '转换中…' : '签约并开单' }}
-              </button>
-            </div>
+          <div v-else class="small muted" style="margin-top: 6px">
+            签约后一键建立学员档案，自动带入孩子、家长与电话；点击「转为学员」填写分班、课时与收款信息。
           </div>
         </div>
 
-        <div>
-          <div class="row" style="margin-bottom: 8px">
+        <div v-if="activeLeadTab === 'ai'" class="card flat pad-sm lead-section">
+          <div class="row">
             <b style="font-size: 13.5px">AI 跟进建议</b>
             <span class="spacer"></span>
             <button class="btn btn-sm btn-pine" :disabled="insightLoading" @click="loadInsight">
@@ -397,8 +418,9 @@
               {{ insightLoading ? '分析中…' : (insight ? '重新分析' : '生成建议') }}
             </button>
           </div>
+          <div class="small muted" style="margin-top: 4px">结合阶段、意向与通话记录，给出当前最值得做的下一步和沟通话术</div>
           <div v-if="insightLoading" class="loading-inline"><span class="dot-pulse"></span>正在结合通话记录评估意向…</div>
-          <div v-else-if="insight" class="ai-block">
+          <div v-else-if="insight" class="ai-block" style="margin-top: 10px">
             <div class="row" style="margin-bottom: 6px">
               <b class="mono" style="font-size: 21px; color: var(--pine-deep)">{{ insight.score }}</b>
               <span class="small muted">意向分</span>
@@ -420,29 +442,35 @@
               <button class="btn btn-sm" @click="applyInsightAction">填入通话备注</button>
             </div>
           </div>
-          <div v-else class="empty" style="padding: 20px">
-            <b>先给线索打个分</b>结合阶段、意向与通话记录，给出下一步动作
+          <div v-else class="lead-inline-empty">
+            还没有跟进建议，点击右上角「生成建议」结合阶段、意向与通话记录评估下一步动作
           </div>
         </div>
 
-        <div>
-          <div class="row" style="margin-bottom: 8px">
+        <div v-if="activeLeadTab === 'ai'" class="card flat pad-sm lead-section">
+          <div class="row">
             <b style="font-size: 13.5px">AI 首响话术</b>
             <span class="spacer"></span>
             <button class="btn btn-sm" @click="opening('warm')">亲切版</button>
-            <button class="btn btn-sm" @click="opening('pro')">专业版</button>
+            <button class="btn btn-sm" :class="{ 'btn-pine': openingText }" @click="opening('pro')">专业版</button>
           </div>
-          <AiBlock :text="openingText" :evidences="openingEvidences" :source="openingSource" :loading="openingLoading" />
-          <div v-if="!openingText && !openingLoading" class="empty" style="padding: 20px">
-            <b>30 秒生成第一句话</b>AI 会根据来源、意向与历史通话生成开场
+          <div class="small muted" style="margin-top: 4px">30 秒生成第一句话，根据来源、意向与历史通话生成开场</div>
+          <div style="margin-top: 10px">
+            <AiBlock :text="openingText" :evidences="openingEvidences" :source="openingSource" :loading="openingLoading" />
+            <div v-if="!openingText && !openingLoading" class="lead-inline-empty">
+              点击右上角「亲切版」或「专业版」生成开场话术
+            </div>
           </div>
         </div>
 
-        <div>
-          <b style="font-size: 13.5px">通话小结</b>
-          <div class="small muted" style="margin: 4px 0 10px">三步：结果 → 下次跟进 → 备注（可跳过）</div>
+        <div v-if="activeLeadTab === 'follow'" ref="callCard" class="card flat pad-sm lead-section">
+          <div class="row">
+            <b style="font-size: 13.5px">通话小结</b>
+            <span class="spacer"></span>
+            <span class="small muted">三步：结果 → 下次跟进 → 备注</span>
+          </div>
 
-          <div class="field">
+          <div class="field" style="margin-top: 10px">
             <label>第一步 · 通话结果</label>
             <div class="result-grid">
               <button v-for="r in callResults" :key="r.value" class="result-btn" :class="{ on: callForm.result === r.value }"
@@ -462,7 +490,7 @@
 
           <div class="field" style="margin-top: 12px">
             <label>第三步 · 备注（选填）</label>
-            <textarea v-model="callForm.remark" class="textarea" placeholder="例如：妈妈说价格有点贵，下周再看看" @blur="structure"></textarea>
+            <textarea v-model="callForm.remark" class="textarea" rows="3" placeholder="例如：妈妈说价格有点贵，下周再看看" @blur="structure"></textarea>
             <div v-if="structured" class="info-line" style="margin-top: 8px">
               AI 理解：顾虑「{{ structured.objection }}」 · 意向 {{ structured.intentLevel }} 级 · 建议 {{ structured.nextAction }}
               <span class="tag tag-amber" style="margin-left: 6px">可修改</span>
@@ -475,10 +503,14 @@
           </button>
         </div>
 
-        <div>
-          <b style="font-size: 13.5px">通话记录</b>
+        <div v-if="activeLeadTab === 'follow'" class="card flat pad-sm lead-section">
+          <div class="row">
+            <b style="font-size: 13.5px">通话记录</b>
+            <span class="spacer"></span>
+            <span class="small muted">共 {{ (current.calls || []).length }} 条</span>
+          </div>
           <div class="timeline">
-            <div v-for="call in current.calls || []" :key="call.id" class="tl-item">
+            <div v-for="call in visibleCalls" :key="call.id" class="tl-item">
               <div class="row">
                 <span class="tag tag-plain">{{ resultName(call.result) }}</span>
                 <span class="small muted">{{ call.callAt }}</span>
@@ -486,8 +518,84 @@
               <p class="small" style="margin-top: 3px">{{ call.remarkRaw || '未填写备注' }}</p>
               <p v-if="call.aiNextAction" class="small" style="color: var(--cinnabar)">AI 建议：{{ call.aiNextAction }}</p>
             </div>
-            <div v-if="!current.calls?.length" class="empty" style="padding: 16px">还没有通话记录</div>
+            <div v-if="!current.calls?.length" class="lead-inline-empty">还没有通话记录，保存第一条通话小结后会显示在这里</div>
           </div>
+          <div v-if="(current.calls || []).length > 5" class="row" style="margin-top: 10px">
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ghost" @click="callShowAll = !callShowAll">
+              {{ callShowAll ? '收起' : `展开全部 ${current.calls.length} 条` }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="activeLeadTab === 'follow'" class="card flat pad-sm lead-section">
+          <div class="row">
+            <b class="small">认领与释放记录</b>
+            <span class="spacer"></span>
+            <span class="small muted">释放后同顾问冷却 {{ stats.releaseCooldownDays ?? 7 }} 天</span>
+          </div>
+          <div class="timeline" v-if="current.claims?.length">
+            <div v-for="log in visibleClaims" :key="log.id" class="tl-item">
+              <div class="row">
+                <span class="tag" :class="claimTone(log.action)">{{ claimLabel(log.action) }}</span>
+                <span class="small muted">{{ log.userName }} · {{ (log.createdAt || '').slice(5, 16) }}</span>
+              </div>
+              <p class="small" style="margin-top: 2px">{{ log.remark }}</p>
+            </div>
+          </div>
+          <div v-else class="lead-inline-empty">
+            还没有流转记录；认领、分配、释放到公海都会在这里留痕
+          </div>
+          <div v-if="(current.claims || []).length > 3" class="row" style="margin-top: 10px">
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ghost" @click="claimShowAll = !claimShowAll">
+              {{ claimShowAll ? '收起' : `展开全部 ${current.claims.length} 条` }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Drawer>
+
+    <!-- 线索转学员：独立子弹窗，避免把长表单塞进详情抽屉 -->
+    <Drawer :open="convertOpen && !!current && !current.studentId" title="转为学员" width="480px" @close="convertOpen = false">
+      <div v-if="current" class="stack">
+        <div class="info-line">
+          为「{{ current.childName }}」建立学员档案，自动带入家长与电话；签约会同时生成报名收费单，收款收清立即发放课时。
+        </div>
+        <div class="field-row">
+          <div class="field"><label>分班</label>
+            <select v-model="convertForm.classId" class="select">
+              <option :value="null">未分班</option>
+              <option v-for="c in classes" :key="c.id" :value="c.id">{{ c.name }}</option>
+            </select>
+          </div>
+          <div class="field"><label>报名课时</label><input v-model.number="convertForm.totalLessons" type="number" class="input" /></div>
+          <div class="field"><label>课时到期</label><input v-model.number="convertForm.enrollEndDate" type="date" class="input" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>应收金额</label><input v-model.number="convertForm.amount" type="number" min="0" class="input" /></div>
+          <div class="field"><label>优惠</label><input v-model.number="convertForm.discount" type="number" min="0" class="input" placeholder="0" /></div>
+          <div class="field"><label>本次实收</label><input v-model.number="convertForm.paid" type="number" min="0" class="input" /></div>
+        </div>
+        <div class="field">
+          <label>收款方式</label>
+          <select v-model="convertForm.payMethod" class="select">
+            <option value="WECHAT">微信</option>
+            <option value="ALIPAY">支付宝</option>
+            <option value="CASH">现金</option>
+            <option value="CARD">刷卡</option>
+            <option value="TRANSFER">银行转账</option>
+          </select>
+        </div>
+        <div class="small muted">
+          收款收清立即发放课时；未收清则先生成待收款单，课时等收款到账后再发。
+        </div>
+        <div class="row">
+          <span class="spacer"></span>
+          <button class="btn" :disabled="converting" @click="convertOpen = false">取消</button>
+          <button class="btn btn-primary" :disabled="converting" @click="convertLead">
+            {{ converting ? '转换中…' : '签约并开单' }}
+          </button>
         </div>
       </div>
     </Drawer>
@@ -643,6 +751,12 @@ const pool = ref('ALL')
 const stats = ref({})
 const curve = ref([])
 const curveCard = ref(null)
+const callCard = ref(null)
+const detailTop = ref(null)
+const activeLeadTab = ref('follow')
+const callShowAll = ref(false)
+const claimShowAll = ref(false)
+const profileEditOpen = ref(false)
 const aiProfile = ref(null)
 const aiLoading = ref(false)
 const intentLoading = ref(false)
@@ -660,6 +774,10 @@ const canReleaseCurrent = computed(() => {
 })
 const keyword = ref('')
 const items = ref([])
+// 服务端分页状态：默认每页 20 条，切换筛选条件回到第 1 页
+const page = ref(1)
+const pageSize = ref(20)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 // 线索导出：沿用列表筛选（阶段 / 公海私海 / 关键词），动作 lead.export 控制按钮显隐
 const exportLeadsCsv = async () => {
   try {
@@ -687,6 +805,61 @@ const releaseReasons = ['跟进不动', '家长暂无意向', '时间冲突', '�
 const current = ref(null)
 const editStage = ref('')
 const editIntent = ref('')
+
+// 详情抽屉：最近一次通话、下一步重点、画像补充摘要与分页展示
+const lastCall = computed(() => {
+  const calls = current.value?.calls || []
+  if (!calls.length) return null
+  return [...calls].sort((a, b) => String(b.callAt || '').localeCompare(String(a.callAt || '')))[0]
+})
+const focusNextAction = computed(() => {
+  if (current.value?.inPool) return '先认领到我的私海，再安排跟进'
+  return insight.value?.nextAction || lastCall.value?.aiNextAction || '暂无建议，可到「AI 助手」生成'
+})
+const nextFollowOverdue = computed(() => {
+  const date = current.value?.nextFollowDate
+  if (!date || ['SIGNED', 'LOST'].includes(current.value?.stage)) return false
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return String(date).slice(0, 10) < today
+})
+const profileSummary = computed(() => {
+  const parts = [
+    profile.childInterest && `兴趣：${profile.childInterest}`,
+    profile.childStrength && `强项：${profile.childStrength}`,
+    profile.parentType && `家长：${profile.parentType}`,
+    profile.consumption && `消费：${profile.consumption}`,
+    profile.note && `说明：${profile.note}`
+  ].filter(Boolean)
+  return parts.join(' · ')
+})
+const visibleCalls = computed(() => {
+  const calls = current.value?.calls || []
+  return callShowAll.value ? calls : calls.slice(0, 5)
+})
+const visibleClaims = computed(() => {
+  const claims = current.value?.claims || []
+  return claimShowAll.value ? claims : claims.slice(0, 3)
+})
+
+const switchLeadTab = (tab) => {
+  activeLeadTab.value = tab
+  nextTick(() => detailTop.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+}
+const focusPrimaryAction = async () => {
+  if (!current.value) return
+  if (current.value.inPool) {
+    await claimCurrent()
+    return
+  }
+  activeLeadTab.value = 'follow'
+  await nextTick()
+  callCard.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+const openConvert = () => {
+  if (!current.value || current.value.studentId) return
+  convertOpen.value = true
+}
 
 const openingText = ref('')
 const openingEvidences = ref([])
@@ -742,12 +915,23 @@ const notify = (text) => {
 const permissionDenied = ref(false)
 const isDeniedMessage = (message) => /无权限|无权|仅校长|没有权限/.test(message || '')
 
-const load = async () => {
+const load = async (retry = true) => {
   loading.value = true
   try {
-    const page = await api.leads({ pool: pool.value, stage: stage.value, keyword: keyword.value, page: 1, size: 100 })
-    items.value = page.items || []
-    total.value = page.total || 0
+    const res = await api.leads({
+      pool: pool.value,
+      stage: stage.value,
+      keyword: keyword.value,
+      page: page.value,
+      size: pageSize.value
+    })
+    total.value = res.total || 0
+    const pages = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (!(res.items || []).length && page.value > pages && retry) {
+      page.value = pages
+      return await load(false)
+    }
+    items.value = res.items || []
     permissionDenied.value = false
     return true
   } catch (e) {
@@ -759,6 +943,24 @@ const load = async () => {
   } finally {
     loading.value = false
   }
+}
+
+// 搜索 / 切换页签时回到第 1 页，避免停留在空白页
+const search = () => {
+  page.value = 1
+  load()
+}
+
+const changePage = (next) => {
+  const target = Math.min(Math.max(1, next), totalPages.value)
+  if (target === page.value) return
+  page.value = target
+  load()
+}
+
+const changePageSize = () => {
+  page.value = 1
+  load()
 }
 
 // 手动刷新：成功提示「线索已刷新」，失败提示已在 load 内给出
@@ -784,12 +986,14 @@ const loadStats = async () => {
 
 const setPool = (value) => {
   pool.value = value
+  page.value = 1
   load()
   loadStats()
 }
 
 const setStage = (value) => {
   stage.value = value
+  page.value = 1
   load()
 }
 
@@ -856,7 +1060,8 @@ const releaseCurrent = () => {
 }
 
 const scrollToCurve = () => {
-  curveCard.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  activeLeadTab.value = 'profile'
+  nextTick(() => curveCard.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
 }
 
 const openCurve = async (lead) => {
@@ -907,6 +1112,7 @@ const saveProfile = async () => {
     current.value.intentScore = result.score
     current.value.intentLevel = result.level
     if (result.profile?.ai) aiProfile.value = result.profile.ai
+    profileEditOpen.value = false
     notify('画像已保存，意向分已更新')
     await loadCurve()
     await load()
@@ -1002,6 +1208,10 @@ const openLead = async (lead) => {
   commOpen.value = false
   current.value = lead
   convertOpen.value = false
+  activeLeadTab.value = 'follow'
+  callShowAll.value = false
+  claimShowAll.value = false
+  profileEditOpen.value = false
   editStage.value = lead.stage
   editIntent.value = lead.intentLevel
   openingText.value = ''
@@ -1279,6 +1489,75 @@ onMounted(async () => {
 
 <style scoped>
 .lead-search { width: 200px; }
+/* 固定表头：表体在卡片内滚动，长列表不带着表头一起滚走 */
+.lead-table-scroll { max-height: calc(100vh - 340px); overflow-y: auto; min-height: 220px; }
+.lead-pager { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 4px 2px; border-top: 1px dashed var(--line-2); margin-top: 10px; }
+.pager-size { width: auto; min-width: 104px; height: 32px; font-size: 12.5px; padding: 0 8px; }
+/* 线索详情：吸顶摘要 + 重点条 + 分区页签 */
+.lead-detail { gap: 12px; }
+.lead-detail-anchor { display: block; height: 0; }
+.lead-sticky {
+  position: sticky; top: 0; z-index: 5;
+  margin: calc(-1 * var(--space-5, 22px)) calc(-1 * var(--space-6, 24px)) 0;
+  padding: 14px var(--space-6, 24px) 10px;
+  background: var(--drawer-bg, var(--c-surface, #fff));
+  border-bottom: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 9px;
+}
+.lead-summary-main { align-items: flex-start; gap: 11px; flex-wrap: nowrap; }
+.lead-identity { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.lead-name-row { gap: 5px; row-gap: 4px; }
+.lead-name { font-size: 17px; color: var(--pine-deep); line-height: 1.3; }
+.lead-contact { line-height: 1.5; }
+.lead-remark { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lead-quick-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.lead-more { position: relative; }
+.lead-more summary { list-style: none; cursor: pointer; }
+.lead-more summary::-webkit-details-marker { display: none; }
+.lead-more summary::after { content: '▾'; margin-left: 4px; font-size: 10px; color: var(--ink-3); }
+.lead-more[open] summary::after { content: '▴'; }
+.lead-more-pop {
+  position: absolute; right: 0; top: calc(100% + 4px); min-width: 136px; z-index: 20;
+  background: #fff; border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 12px 28px -12px rgba(0, 0, 0, .28); padding: 4px;
+  display: flex; flex-direction: column;
+}
+.lead-more-pop button {
+  text-align: left; border: 0; background: transparent; padding: 7px 9px;
+  border-radius: 6px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; white-space: nowrap;
+}
+.lead-more-pop button:hover { background: var(--table-hover); color: var(--pine); }
+.lead-edit-row { gap: 12px; }
+.lead-inline-field { display: flex; align-items: center; gap: 6px; }
+.lead-inline-field label { margin: 0; white-space: nowrap; font-size: 11.5px; color: var(--ink-3); }
+.lead-inline-field .select { height: 32px; min-width: 112px; font-size: 12.5px; }
+.lead-focus {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border: 1px solid #DCEAE2; border-left: 3px solid var(--pine); border-radius: 10px;
+  background: #F7FBF8;
+}
+.lead-focus-grid { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 10px; }
+.lead-focus-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lead-focus-item span { font-size: 10.5px; color: var(--ink-3); }
+.lead-focus-item b {
+  font-size: 12.5px; color: var(--ink); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lead-focus-item b.overdue { color: var(--cinnabar); }
+.lead-focus-ai b { color: var(--cinnabar); }
+.lead-focus-btn { flex: none; }
+.lead-tabs { display: flex; gap: 4px; padding: 3px; background: var(--c-surface-2); border-radius: 10px; }
+.lead-tabs button {
+  flex: 1; border: 0; background: transparent; padding: 7px 10px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 500; color: var(--ink-2); cursor: pointer;
+}
+.lead-tabs button.on { background: #fff; color: var(--pine-deep); font-weight: 600; box-shadow: 0 1px 4px rgba(0, 0, 0, .08); }
+.lead-section { border: 1px solid var(--line); border-radius: 10px; }
+.lead-inline-empty {
+  margin-top: 10px; padding: 8px 10px; border: 1px dashed var(--line-2); border-radius: 8px;
+  font-size: 12px; color: var(--ink-3); line-height: 1.55; background: rgba(0, 0, 0, .015);
+}
+.lead-profile-summary { margin-top: 6px; line-height: 1.6; }
 /* 表单校验：出错输入框红边 + 下方红字说明 */
 .input-error,
 .input-error:focus { border-color: var(--cinnabar); }
@@ -1344,6 +1623,13 @@ onMounted(async () => {
 .lc-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 @media (max-width: 860px) {
+  .lead-sticky { position: static; margin: 0; padding: 0; border-bottom: 0; background: transparent; }
+  .lead-summary-main { flex-wrap: wrap; }
+  .lead-quick-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  .lead-focus { flex-direction: column; align-items: stretch; }
+  .lead-focus-grid { grid-template-columns: 1fr 1fr; }
+  .lead-focus-ai { grid-column: 1 / -1; }
+  .lead-focus-btn { width: 100%; }
   .lead-cards { display: flex; }
   .lead-search { width: 100%; }
   .page-actions { width: 100%; }

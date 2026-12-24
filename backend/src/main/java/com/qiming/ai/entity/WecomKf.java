@@ -43,4 +43,6 @@ public class WecomKf {
     private Long handoffAgentId;
     private String syncCursor;
     private LocalDateTime lastSyncAt;
+    /** 服务商同步时账号已不在授权企业有效列表：1 停用（保留 AI 等配置与历史，不再参与同步与路由），0 正常 */
+    private Integer disabled;
 }

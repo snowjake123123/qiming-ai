@@ -31,6 +31,7 @@ public class OrgController {
     private final StudentMapper studentMapper;
     private final LeadMapper leadMapper;
     private final WecomConfigMapper wecomConfigMapper;
+    private final WecomProviderAuthMapper wecomProviderAuthMapper;
     private final AiQuotaMapper quotaMapper;
     private final EduClassMapper classMapper;
     private final WecomConversationMapper conversationMapper;
@@ -411,11 +412,39 @@ public class OrgController {
         view.put("conversationCount", conversationMapper.selectCount(
                 new LambdaQueryWrapper<WecomConversation>()
                         .eq(WecomConversation::getOrgId, org.getId())));
-        long wecom = wecomConfigMapper.selectCount(new LambdaQueryWrapper<WecomConfig>()
+        WecomConfig wecomConfig = wecomConfigMapper.selectOne(new LambdaQueryWrapper<WecomConfig>()
                 .eq(WecomConfig::getOrgId, org.getId())
-                .isNotNull(WecomConfig::getCorpId)
-                .ne(WecomConfig::getCorpId, ""));
-        view.put("wecomConfigured", wecom > 0);
+                .last("limit 1"));
+        String accessMode = wecomConfig != null && "PROVIDER".equalsIgnoreCase(wecomConfig.getAccessMode())
+                ? "PROVIDER" : "SELF";
+        WecomProviderAuth providerAuth = wecomProviderAuthMapper.selectOne(new LambdaQueryWrapper<WecomProviderAuth>()
+                .eq(WecomProviderAuth::getOrgId, org.getId())
+                .orderByDesc(WecomProviderAuth::getId)
+                .last("limit 1"));
+        String authStatus = providerAuth == null || !notBlank(providerAuth.getStatus())
+                ? "NONE" : providerAuth.getStatus().trim().toUpperCase();
+        boolean providerAuthorized = "ACTIVE".equals(authStatus);
+        boolean wecomConfigured = providerAuthorized
+                || (wecomConfig != null && notBlank(wecomConfig.getCorpId()));
+        view.put("wecomConfigured", wecomConfigured);
+        view.put("accessMode", accessMode);
+        view.put("accessLabel", "PROVIDER".equals(accessMode) ? "服务商代管" : "自营");
+        view.put("providerAuthStatus", authStatus);
+        view.put("providerAuthStatusLabel", switch (authStatus) {
+            case "ACTIVE" -> "已授权 ACTIVE";
+            case "CANCELED" -> "已取消授权 CANCELED";
+            case "DISABLED" -> "已停用 DISABLED";
+            case "PENDING" -> "待绑定机构 PENDING";
+            case "REAUTH_REQUIRED" -> "需重新授权 REAUTH_REQUIRED";
+            default -> "未授权";
+        });
+        view.put("providerAuthorized", providerAuthorized);
+        view.put("authorizedCorpName", providerAuth == null || providerAuth.getCorpName() == null
+                ? "" : providerAuth.getCorpName());
+        view.put("authorizedCorpId", providerAuth == null || providerAuth.getAuthorizedCorpId() == null
+                ? "" : providerAuth.getAuthorizedCorpId());
+        view.put("providerCleanupStatus", providerAuth == null || providerAuth.getCleanupStatus() == null
+                ? "" : providerAuth.getCleanupStatus());
         AiQuota quota = quotaMapper.selectOne(new LambdaQueryWrapper<AiQuota>()
                 .eq(AiQuota::getOrgId, org.getId()).last("limit 1"));
         int total = quota == null ? 0 : (quota.getTotal() == null ? 0 : quota.getTotal());

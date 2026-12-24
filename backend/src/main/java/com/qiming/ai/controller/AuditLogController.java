@@ -37,6 +37,7 @@ public class AuditLogController {
     public Result<Map<String, Object>> list(@RequestParam(required = false) String keyword,
                                             @RequestParam(required = false) String method,
                                             @RequestParam(required = false) String status,
+                                            @RequestParam(required = false) String scope,
                                             @RequestParam(required = false) Long orgId,
                                             @RequestParam(required = false) String from,
                                             @RequestParam(required = false) String to,
@@ -53,14 +54,16 @@ public class AuditLogController {
         // 页码：默认第 1 页
         int pageNo = page == null ? 1 : Math.max(1, page);
         String target = normalizeStatus(status);
+        // 默认只看关键操作，隐藏标记已读 / AI 建议等高频自动调用，可按需切到全部或仅高频
+        String scopeMode = normalizeScope(scope);
         // 先用同一套筛选条件统计总条数，再按 (page-1)*size 分页取当页数据
-        long total = logMapper.selectCount(buildFilter(platform, orgId, method, target, from, to, keyword));
+        long total = logMapper.selectCount(buildFilter(platform, orgId, method, target, from, to, keyword, scopeMode));
         // 失败条数：在相同筛选条件下追加 status != 0，避免只统计当前页
         long failed = "SUCCESS".equals(target) ? 0L
-                : logMapper.selectCount(buildFilter(platform, orgId, method, "FAILED", from, to, keyword));
+                : logMapper.selectCount(buildFilter(platform, orgId, method, "FAILED", from, to, keyword, scopeMode));
         int offset = (pageNo - 1) * pageSize;
         List<SysOperationLog> logs = offset >= total ? List.of()
-                : logMapper.selectList(buildFilter(platform, orgId, method, target, from, to, keyword)
+                : logMapper.selectList(buildFilter(platform, orgId, method, target, from, to, keyword, scopeMode)
                         .orderByDesc(SysOperationLog::getId)
                         .last("limit " + pageSize + " offset " + offset));
         Map<Long, String> orgNames = orgMapper.selectList(new LambdaQueryWrapper<Org>()).stream()
@@ -92,6 +95,7 @@ public class AuditLogController {
         } else if (orgId != null) {
             todayQuery.eq(SysOperationLog::getOrgId, orgId);
         }
+        applyNoiseScope(todayQuery, scopeMode);
         long todayCount = logMapper.selectCount(todayQuery);
         Map<String, Object> summary = new LinkedHashMap<>();
         // summary.total 是筛选后的总条数（非当前页条数），failed 是筛选结果中的失败条数
@@ -99,6 +103,7 @@ public class AuditLogController {
         summary.put("failed", failed);
         summary.put("todayFailed", todayCount);
         summary.put("platform", platform);
+        summary.put("scope", scopeMode);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("page", pageNo);
         result.put("size", pageSize);
@@ -112,7 +117,8 @@ public class AuditLogController {
      * 统一的筛选条件构造：权限范围（平台管理员看全平台 / 校长看本企业）与其他筛选保持一致
      */
     private LambdaQueryWrapper<SysOperationLog> buildFilter(boolean platform, Long orgId, String method,
-                                                           String status, String from, String to, String keyword) {
+                                                           String status, String from, String to, String keyword,
+                                                           String scope) {
         LambdaQueryWrapper<SysOperationLog> query = new LambdaQueryWrapper<>();
         if (!platform) {
             query.eq(SysOperationLog::getOrgId, UserContext.orgId());
@@ -143,7 +149,61 @@ public class AuditLogController {
                     .or().like(SysOperationLog::getUserName, kw)
                     .or().like(SysOperationLog::getDetail, kw));
         }
+        applyNoiseScope(query, scope);
         return query;
+    }
+
+    /** 高频只读 / AI 建议 / 登录等非关键变更路径：默认从关键操作视图中排除，可切到全部或仅高频查看 */
+    private static final List<String> NOISE_PATHS = List.of(
+            "/api/wecom/read",
+            "/ai-suggestions",
+            "/api/wecom/ai-preview",
+            "/api/wecom/service-state",
+            "/api/wecom/quality/precheck",
+            "/api/ai/ask",
+            "/api/ai/student-report",
+            "/api/ai/lead-insight",
+            "/api/ai/minutes",
+            "/api/ai/announcement",
+            "/api/scripts/",
+            "/api/marketing/clone-videos/estimate"
+    );
+
+    private void applyNoiseScope(LambdaQueryWrapper<SysOperationLog> query, String scope) {
+        if ("ALL".equals(scope)) {
+            return;
+        }
+        if ("NOISE".equals(scope)) {
+            query.and(w -> {
+                boolean first = true;
+                for (String noisePath : NOISE_PATHS) {
+                    if (first) {
+                        w.like(SysOperationLog::getPath, noisePath);
+                        first = false;
+                    } else {
+                        w.or().like(SysOperationLog::getPath, noisePath);
+                    }
+                }
+                w.or().like(SysOperationLog::getPath, "/api/auth/login");
+            });
+            return;
+        }
+        // 关键操作：排除高频自动调用，以及成功的常规登录（保留登录失败与异常）
+        query.and(w -> {
+            for (String noisePath : NOISE_PATHS) {
+                w.notLike(SysOperationLog::getPath, noisePath);
+            }
+            w.and(x -> x.notLike(SysOperationLog::getPath, "/api/auth/login")
+                    .or().ne(SysOperationLog::getStatus, 0));
+        });
+    }
+
+    private static String normalizeScope(String scope) {
+        if (scope == null || scope.isBlank() || "KEY".equalsIgnoreCase(scope.trim())) {
+            return "KEY";
+        }
+        String value = scope.trim().toUpperCase();
+        return "ALL".equals(value) || "NOISE".equals(value) ? value : "KEY";
     }
 
     private static String normalizeStatus(String status) {

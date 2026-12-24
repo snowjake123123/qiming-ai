@@ -15,6 +15,8 @@ public class WecomConfig {
     private Long orgId;
     /** 微信客服版本：WECOM 联合版（企业微信内使用）/ STANDALONE 独立版（kf.weixin.qq.com） */
     private String mode;
+    /** 接入方式：SELF 自营（企业自己的独立版/联合版凭证）/ PROVIDER 服务商代管（帮助其他企业管理微信客服） */
+    private String accessMode;
     /** 独立版 Secret：与联合版 secret 分开存储，避免切换版本保存时互相覆盖 */
     private String standaloneSecret;
     /** 独立版平台转人工自动分配策略：LEAST_ACTIVE 当前人工接待中会话最少（默认）/ ROUND_ROBIN 轮询 */
@@ -44,6 +46,8 @@ public class WecomConfig {
     private Integer autoReply;
     private String autoReplyPrompt;
     private Integer autoReplyMax;
+    /** 仅对多少分钟内的家长消息做 AI 自动回复：避免首次授权/清游标同步历史消息时误回复旧客户，默认 10 分钟 */
+    private Integer autoReplyFreshMinutes;
     /** 拟人化延迟开关：1 开启（默认），0 关闭回滚为固定间隔 */
     private Integer humanDelay;
     /** AI 建议回复开关：仅在本平台聊天界面展示，1 开启（默认），0 关闭 */

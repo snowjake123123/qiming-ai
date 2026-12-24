@@ -128,7 +128,7 @@
             </div>
             <div class="small muted">{{ c.lastMessage || '暂无消息' }} · {{ timeText(c.lastMessageTime) }}</div>
           </button>
-          <div v-if="!candidateLoading && !candidates.length" class="empty">没有匹配的微信客户，请先在企微会话里同步消息</div>
+          <div v-if="!candidateLoading && !candidates.length" class="empty">没有匹配的微信客户，请先在微信客服会话里同步消息</div>
         </div>
       </div>
     </div>
