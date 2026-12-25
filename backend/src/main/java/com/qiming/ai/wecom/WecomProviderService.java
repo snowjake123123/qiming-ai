@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -163,6 +164,21 @@ public class WecomProviderService {
         view.put("dataPolicy", latest == null ? tokenService.normalizePolicy(
                 provider == null ? null : provider.getCancelDataPolicy()) : tokenService.normalizePolicy(latest.getDataPolicy()));
         view.put("lastError", latest == null ? "" : safe(latest.getLastError()));
+        return view;
+    }
+
+    /** 读取当前机构服务商授权范围（get_auth_info），用于授权范围可视化与权限排查 */
+    public Map<String, Object> authInfo(Long orgId) {
+        WecomProviderAuth auth = tokenService.activeAuthByOrg(orgId);
+        if (auth == null) {
+            throw new BizException("当前机构尚无有效的服务商授权，请先完成一键授权");
+        }
+        WecomProviderTokenService.AuthInfo info = tokenService.getAuthInfo(auth);
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("orgId", orgId);
+        view.put("corpId", safe(auth.getAuthorizedCorpId()));
+        view.put("corpName", notBlank(info.corpName()) ? info.corpName() : safe(auth.getCorpName()));
+        view.put("raw", info.raw());
         return view;
     }
 
@@ -460,7 +476,34 @@ public class WecomProviderService {
                     .set(WecomProviderEvent::getUpdatedAt, LocalDateTime.now()));
         } catch (Exception e) {
             log.warn("wecom provider event failed id={} type={}: {}", eventId, event.getEventType(), e.getMessage());
+            if ("create_auth".equalsIgnoreCase(safe(event.getEventType()))) {
+                recordAuthFailureAudit(event, e.getMessage());
+            }
             retryOrFail(event, e);
+        }
+    }
+
+    /** 记录服务商授权失败审计，供接入页展示失败原因；仅在首次失败或不可重试的冲突时记录，避免重试刷屏 */
+    private void recordAuthFailureAudit(WecomProviderEvent event, String message) {
+        try {
+            String detail = "服务商授权未完成：" + safe(message);
+            boolean conflict = detail.contains("已绑定其他机构");
+            int retryCount = event.getRetryCount() == null ? 0 : event.getRetryCount();
+            if (!conflict && retryCount > 0) {
+                return;
+            }
+            String stateValue = WecomCrypto.extract(event.getPayload(), "State");
+            if (!notBlank(stateValue)) {
+                return;
+            }
+            WecomProviderState state = stateMapper.selectOne(new LambdaQueryWrapper<WecomProviderState>()
+                    .eq(WecomProviderState::getState, stateValue.trim()).last("limit 1"));
+            if (state == null || state.getOrgId() == null) {
+                return;
+            }
+            notifyAccessCenter(state.getOrgId(), "PROVIDER_AUTH_FAILED", detail, "服务商授权失败", false);
+        } catch (Exception ignored) {
+            // 审计失败不影响事件重试
         }
     }
 
@@ -496,12 +539,6 @@ public class WecomProviderService {
         LocalDateTime now = LocalDateTime.now();
         WecomProviderTokenService.PermanentCodeResult result = tokenService.getPermanentCode(authCode);
         String corpId = result.authorizedCorpId().trim();
-        WecomProviderAuth existing = authMapper.selectOne(new LambdaQueryWrapper<WecomProviderAuth>()
-                .eq(WecomProviderAuth::getAuthorizedCorpId, corpId).last("limit 1"));
-        boolean leftoverCanceledData = existing != null
-                && WecomProviderTokenService.AUTH_CANCELED.equals(existing.getStatus())
-                && (!"DONE".equals(existing.getCleanupStatus())
-                || !WecomProviderTokenService.POLICY_DELETE.equals(tokenService.normalizePolicy(existing.getDataPolicy())));
         String stateValue = result.state();
         if (!notBlank(stateValue)) {
             stateValue = WecomCrypto.extract(payload, "State");
@@ -523,20 +560,43 @@ public class WecomProviderService {
                 log.warn("wecom provider create_auth state not found state={}", stateValue.trim());
             }
         }
-        Long existingOrgId = existing == null ? null : existing.getOrgId();
-        if (existing != null && existingOrgId != null) {
-            if (orgId != null && !Objects.equals(existingOrgId, orgId)) {
-                // 该 corp 已绑定其他机构：不自动改绑，记录告警并让事件失败进入监控
-                log.error("wecom provider create_auth rejected: corp={} already bound org={} stateOrg={}",
-                        corpId, existingOrgId, orgId);
-                notifyAlert("auth_conflict", "授权企业 " + corpId + " 已绑定其他机构，拒绝自动改绑");
-                throw new BizException("该授权企业已绑定其他机构，如需更换请先在平台管理员处停用旧授权");
+        // 同一授权企业可能因历史取消/停用留下多条记录：只有 ACTIVE / PENDING 记录才阻止改绑到其他机构，
+        // 已取消（CANCELED）/已停用（DISABLED）的历史记录不应阻止企业重新授权到其他机构。
+        List<WecomProviderAuth> corpAuths = authMapper.selectList(new LambdaQueryWrapper<WecomProviderAuth>()
+                .eq(WecomProviderAuth::getAuthorizedCorpId, corpId)
+                .orderByDesc(WecomProviderAuth::getId));
+        WecomProviderAuth liveOtherOrg = null;
+        WecomProviderAuth liveSameOrg = null;
+        for (WecomProviderAuth item : corpAuths) {
+            String st = safe(item.getStatus()).toUpperCase(Locale.ROOT);
+            boolean live = WecomProviderTokenService.AUTH_ACTIVE.equals(st) || "PENDING".equals(st);
+            if (!live) {
+                continue;
             }
-            if (orgId == null) {
-                // 同一机构重新授权（测试服务授权可能不带 state）：沿用原机构绑定
-                orgId = existingOrgId;
-                log.info("wecom provider create_auth bound by existing auth org={} corp={}", orgId, corpId);
+            if (item.getOrgId() == null) {
+                if (liveSameOrg == null) {
+                    liveSameOrg = item;
+                }
+            } else if (orgId == null || Objects.equals(item.getOrgId(), orgId)) {
+                if (liveSameOrg == null) {
+                    liveSameOrg = item;
+                }
+                if (orgId == null) {
+                    // 测试服务授权可能不带 state：沿用当前有效授权绑定的机构
+                    orgId = item.getOrgId();
+                    log.info("wecom provider create_auth bound by existing auth org={} corp={}", orgId, corpId);
+                }
+            } else if (liveOtherOrg == null) {
+                liveOtherOrg = item;
             }
+        }
+        if (liveOtherOrg != null && orgId != null && !Objects.equals(liveOtherOrg.getOrgId(), orgId)) {
+            // 该 corp 当前仍有效绑定在其他机构：不自动改绑，记录告警并让事件失败进入监控
+            log.error("wecom provider create_auth rejected: corp={} already bound org={} stateOrg={}",
+                    corpId, liveOtherOrg.getOrgId(), orgId);
+            notifyAlert("auth_conflict", "授权企业 " + corpId + " 已绑定其他机构，拒绝自动改绑");
+            throw new BizException("授权企业 " + corpId + " 当前仍绑定其他机构（#" + liveOtherOrg.getOrgId()
+                    + "），如需更换请先在平台管理员处停用旧授权");
         }
         if (orgId == null) {
             // 微信客服服务商后台「测试服务」直接授权时可能不携带我们生成的 state：
@@ -548,6 +608,41 @@ public class WecomProviderService {
                 log.info("wecom provider create_auth bound by single pending state org={} corp={}", orgId, corpId);
             }
         }
+        WecomProviderAuth existing = null;
+        if (orgId != null) {
+            WecomProviderAuth pendingUnbound = null;
+            WecomProviderAuth inactiveFallback = null;
+            for (WecomProviderAuth item : corpAuths) {
+                String st = safe(item.getStatus()).toUpperCase(Locale.ROOT);
+                if (item.getOrgId() != null && Objects.equals(item.getOrgId(), orgId)) {
+                    if (WecomProviderTokenService.AUTH_ACTIVE.equals(st) || "PENDING".equals(st)) {
+                        existing = item;
+                        break;
+                    }
+                    if (existing == null) {
+                        existing = item;
+                    }
+                } else if (item.getOrgId() == null && "PENDING".equals(st) && pendingUnbound == null) {
+                    pendingUnbound = item;
+                } else if (inactiveFallback == null
+                        && (WecomProviderTokenService.AUTH_CANCELED.equals(st)
+                        || WecomProviderTokenService.AUTH_DISABLED.equals(st))) {
+                    inactiveFallback = item;
+                }
+            }
+            if (existing == null) {
+                existing = pendingUnbound;
+            }
+            if (existing == null) {
+                // authorized_corp_id 有唯一约束：历史上已取消/停用的授权记录不能另插新行，复用该记录改绑到当前机构
+                existing = inactiveFallback;
+            }
+        } else {
+            existing = liveSameOrg != null ? liveSameOrg : (corpAuths.isEmpty() ? null : corpAuths.get(0));
+        }
+        Long previousOrgId = existing == null ? null : existing.getOrgId();
+        boolean rebindInactiveFromOtherOrg = existing != null && previousOrgId != null
+                && !Objects.equals(previousOrgId, orgId);
         if (orgId == null) {
             // 无法确定机构归属时也要先保存永久授权码，避免临时授权码被消耗后再次重试报 40078；待人工绑定
             WecomProviderAuth pendingAuth = existing != null ? existing : new WecomProviderAuth();
@@ -577,15 +672,25 @@ public class WecomProviderService {
                     + " 已保存为待绑定（不会自动绑定机构），请重新通过授权链接发起");
             return;
         }
+        boolean leftoverCanceledData = existing != null
+                && WecomProviderTokenService.AUTH_CANCELED.equals(safe(existing.getStatus()).toUpperCase(Locale.ROOT))
+                && (!"DONE".equals(existing.getCleanupStatus())
+                || !WecomProviderTokenService.POLICY_DELETE.equals(tokenService.normalizePolicy(existing.getDataPolicy())));
         if (leftoverCanceledData) {
             // 上一次取消授权清理未完成或曾按旧策略脱敏保留：重新授权前先彻底删除残留数据，避免再次出现「已脱敏客户」
+            // 若复用其他机构的历史取消记录，残留数据属于原机构，清理原机构而不是新机构
+            Long leftoverOrgId = rebindInactiveFromOtherOrg ? previousOrgId : orgId;
             try {
-                Map<String, Object> cleaned = wecomService.cleanupOrgData(orgId, WecomProviderTokenService.POLICY_DELETE);
-                log.info("audit wecom provider reauth cleanup leftover org={} corp={} result={}", orgId, corpId, cleaned);
+                Map<String, Object> cleaned = wecomService.cleanupOrgData(leftoverOrgId, WecomProviderTokenService.POLICY_DELETE);
+                log.info("audit wecom provider reauth cleanup leftover org={} corp={} result={}", leftoverOrgId, corpId, cleaned);
             } catch (Exception e) {
-                log.error("wecom provider reauth cleanup leftover failed org={} corp={}: {}", orgId, corpId, e.getMessage());
+                log.error("wecom provider reauth cleanup leftover failed org={} corp={}: {}", leftoverOrgId, corpId, e.getMessage());
                 throw new BizException("重新授权前清理历史取消授权数据失败，请稍后重试");
             }
+        }
+        if (rebindInactiveFromOtherOrg) {
+            log.info("wecom provider create_auth rebind inactive auth id={} oldOrg={} newOrg={} corp={}",
+                    existing.getId(), previousOrgId, orgId, corpId);
         }
         // 同一时刻一个机构只允许一个 ACTIVE 授权：重授权成另一家企业时先解绑旧企业并停用旧账号路由
         List<WecomProviderAuth> otherActive = authMapper.selectList(new LambdaQueryWrapper<WecomProviderAuth>()
@@ -826,6 +931,15 @@ public class WecomProviderService {
         String policy = WecomProviderTokenService.POLICY_DELETE;
         LocalDateTime now = LocalDateTime.now();
         for (WecomProviderAuth auth : list) {
+            String authStatus = safe(auth.getStatus()).toUpperCase(Locale.ROOT);
+            // 同一企业可能因历史改绑留有多条记录：只处理当前有效/待重新授权的记录，避免重复清理其他机构数据
+            if (!WecomProviderTokenService.AUTH_ACTIVE.equals(authStatus)
+                    && !WecomProviderTokenService.AUTH_REAUTH_REQUIRED.equals(authStatus)
+                    && !"PENDING".equals(authStatus)) {
+                log.info("wecom provider cancel_auth skip inactive auth id={} org={} status={}",
+                        auth.getId(), auth.getOrgId(), authStatus);
+                continue;
+            }
             // 取消授权：立即删除授权信息与 token（永久授权码/企业 token 清空），按策略执行数据清理任务
             authMapper.update(null, new LambdaUpdateWrapper<WecomProviderAuth>()
                     .eq(WecomProviderAuth::getId, auth.getId())
@@ -893,8 +1007,10 @@ public class WecomProviderService {
         boolean createAuth = "create_auth".equalsIgnoreCase(event.getEventType());
         boolean withinAuthWindow = !createAuth || (event.getCreatedAt() != null
                 && event.getCreatedAt().plusMinutes(9).isAfter(now));
-        boolean retryable = withinAuthWindow && retry <= (createAuth ? 20 : 3);
         String error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        // 授权企业仍有效绑定在其他机构属于确定性冲突，重试只会重复消耗已失效的临时授权码，直接标记失败
+        boolean permanentConflict = createAuth && error.contains("已绑定其他机构");
+        boolean retryable = !permanentConflict && withinAuthWindow && retry <= (createAuth ? 20 : 3);
         if (error.length() > 480) {
             error = error.substring(0, 480);
         }

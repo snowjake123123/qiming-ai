@@ -50,6 +50,7 @@ public class WecomAccessCenterSchemaMigration implements ApplicationRunner {
                     + "last_check_at DATETIME,"
                     + "last_sync_at DATETIME,"
                     + "last_error VARCHAR(500),"
+                    + "last_message VARCHAR(500),"
                     + "updated_at DATETIME,"
                     + "CONSTRAINT uk_wecom_capability_org UNIQUE (org_id, capability))");
             jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS wecom_callback_state ("
@@ -121,6 +122,17 @@ public class WecomAccessCenterSchemaMigration implements ApplicationRunner {
                 jdbcTemplate.execute("ALTER TABLE sys_org_sync_config ADD COLUMN auto_sync_position TINYINT DEFAULT 0");
             } catch (Exception ignored) {
                 // 列已存在
+            }
+            try {
+                jdbcTemplate.execute("ALTER TABLE wecom_capability_state ADD COLUMN last_message VARCHAR(500)");
+            } catch (Exception ignored) {
+                // 列已存在
+            }
+            try {
+                jdbcTemplate.update("UPDATE wecom_capability_state SET last_message = last_error, last_error = '' "
+                        + "WHERE status = 'OK' AND last_error IS NOT NULL AND last_error <> ''");
+            } catch (Exception ignored) {
+                // 历史成功提示迁移失败不影响启动
             }
             try {
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_wecom_capability_org ON wecom_capability_state (org_id)");

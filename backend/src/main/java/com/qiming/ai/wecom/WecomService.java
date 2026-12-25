@@ -839,22 +839,59 @@ public class WecomService {
 
     private AddressBookSnapshot addressBookSnapshot(WecomConfig config) {
         String token = appToken(config);
-        String url = API + "/user/list?access_token=" + encode(token) + "&department_id=1&fetch_child=1";
-        JsonNode data;
+        // 第三方应用/服务商应用的可见范围可能不包含根部门 1，直接查 department_id=1 会返回 60011；
+        // 先读取应用可见部门，再按可见部门读取成员。
+        List<Long> visibleDepts = new ArrayList<>();
         try {
-            data = request(url, null);
+            JsonNode deptData = request(API + "/department/list?access_token=" + encode(token), null);
+            for (JsonNode dept : deptData.path("department")) {
+                long id = dept.path("id").asLong(0);
+                if (id > 0 && !visibleDepts.contains(id)) {
+                    visibleDepts.add(id);
+                }
+            }
         } catch (BizException e) {
             String reason = e.getMessage() == null ? "" : e.getMessage().trim();
+            throw new BizException(502, "读取企业微信部门列表失败：" + reason
+                    + "。请确认企业微信应用可见范围已配置，服务商代管需企业已授权通讯录权限");
+        }
+        if (visibleDepts.isEmpty()) {
+            throw new BizException(502, "当前企业微信应用可见范围为空，无法读取通讯录成员："
+                    + "请在企业微信管理后台 → 应用管理 → 该应用 → 可见范围 添加部门或成员");
+        }
+        List<JsonNode> userNodes = new ArrayList<>();
+        BizException lastError = null;
+        if (visibleDepts.contains(1L)) {
+            try {
+                JsonNode data = request(API + "/user/list?access_token=" + encode(token)
+                        + "&department_id=1&fetch_child=1", null);
+                data.path("userlist").forEach(userNodes::add);
+            } catch (BizException e) {
+                lastError = e;
+            }
+        } else {
+            for (Long deptId : visibleDepts) {
+                try {
+                    JsonNode data = request(API + "/user/list?access_token=" + encode(token)
+                            + "&department_id=" + deptId + "&fetch_child=0", null);
+                    data.path("userlist").forEach(userNodes::add);
+                } catch (BizException e) {
+                    lastError = e;
+                }
+            }
+        }
+        if (userNodes.isEmpty() && lastError != null) {
+            String reason = lastError.getMessage() == null ? "" : lastError.getMessage().trim();
             throw new BizException(502, "读取企业微信通讯录失败：" + reason
-                    + "。请确认已在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」且应用可见范围包含员工；"
-                    + "服务商代管需企业已授权通讯录权限");
+                    + "。请确认应用可见范围包含目标部门或成员；服务商代管需服务商应用已开通通讯录权限");
         }
         List<AddressMember> list = new ArrayList<>();
         Map<String, Integer> statusByUserId = new LinkedHashMap<>();
         Map<String, String> nameByUserId = new LinkedHashMap<>();
-        for (JsonNode node : data.path("userlist")) {
+        Set<String> seen = new LinkedHashSet<>();
+        for (JsonNode node : userNodes) {
             String userId = node.path("userid").asText("").trim();
-            if (userId.isEmpty()) {
+            if (userId.isEmpty() || !seen.add(userId)) {
                 continue;
             }
             String name = node.path("name").asText("").trim();
@@ -1158,6 +1195,9 @@ public class WecomService {
         } catch (BizException e) {
             throw new BizException(502, "读取企业微信部门失败：" + safe(e.getMessage())
                     + "。请确认企微应用具备通讯录权限且可见范围包含对应部门；服务商代管需企业已授权通讯录权限");
+        }
+        if (data.path("department").isEmpty()) {
+            throw new BizException(502, "企业微信未返回任何可见部门：请在企业微信管理后台 → 应用管理 → 该应用 → 可见范围 添加部门或成员");
         }
         LocalDateTime now = LocalDateTime.now();
         Set<Long> seen = new LinkedHashSet<>();

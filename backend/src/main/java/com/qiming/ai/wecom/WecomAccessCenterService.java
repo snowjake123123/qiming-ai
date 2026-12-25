@@ -206,6 +206,12 @@ public class WecomAccessCenterService {
         view.put("enterpriseSidePending", latest != null && latest.getEnterpriseSidePending() != null
                 && latest.getEnterpriseSidePending() == 1);
         view.put("lastError", latest == null ? "" : safe(latest.getLastError()));
+        WecomConfigAudit lastFailure = auditMapper.selectOne(new LambdaQueryWrapper<WecomConfigAudit>()
+                .eq(WecomConfigAudit::getOrgId, orgId)
+                .eq(WecomConfigAudit::getAction, "PROVIDER_AUTH_FAILED")
+                .orderByDesc(WecomConfigAudit::getId).last("limit 1"));
+        view.put("lastAuthFailure", lastFailure == null ? "" : safe(lastFailure.getDetail()));
+        view.put("lastAuthFailureAt", lastFailure == null ? null : lastFailure.getCreatedAt());
         view.put("platformConfigPath", "/pc/platform");
         return view;
     }
@@ -250,6 +256,7 @@ public class WecomAccessCenterService {
                                                   boolean providerManaged, boolean authorized,
                                                   String pendingStatus) {
         String rawStatus = state == null ? "NOT_CONFIGURED" : safe(String.valueOf(state.get("status")));
+        String stateError = state == null ? "" : safe(String.valueOf(state.get("lastError")));
         if (state != null && Boolean.FALSE.equals(state.get("enabled"))) {
             rawStatus = "DISABLED";
         }
@@ -272,7 +279,8 @@ public class WecomAccessCenterService {
                 || "INVALID_SECRET".equals(rawStatus)) {
             status = "SCOPE_MISSING";
             covered = false;
-            fixHint = "重新授权并勾选「" + requiredScope + "」，或联系企业管理员同意授权变更";
+            fixHint = notBlank(stateError) ? stateError
+                    : "重新授权并勾选「" + requiredScope + "」，或联系企业管理员同意授权变更";
         } else if ("PENDING".equals(rawStatus) || "NOT_CONFIGURED".equals(rawStatus)) {
             status = "PENDING_TEST";
             covered = false;
@@ -280,7 +288,7 @@ public class WecomAccessCenterService {
         } else {
             status = rawStatus;
             covered = false;
-            fixHint = state == null ? "请先完成授权与检测" : safe(String.valueOf(state.get("lastError")));
+            fixHint = state == null ? "请先完成授权与检测" : stateError;
         }
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("capability", capability);
@@ -448,6 +456,7 @@ public class WecomAccessCenterService {
         view.put("lastCheckAt", state == null ? null : state.getLastCheckAt());
         view.put("lastSyncAt", state == null ? null : state.getLastSyncAt());
         view.put("lastError", state == null ? "" : safe(state.getLastError()));
+        view.put("lastMessage", state == null ? "" : safe(state.getLastMessage()));
         view.put("providerManaged", provider);
         view.put("canEditSecret", !provider);
         view.put("canToggle", true);
@@ -954,9 +963,15 @@ public class WecomAccessCenterService {
         }
     }
 
-    private void upsertState(Long orgId, String capability, String status, boolean enabled, String secretMode, String error) {
+    private void upsertState(Long orgId, String capability, String status, boolean enabled, String secretMode, String message) {
         WecomCapabilityState existing = state(orgId, capability);
         LocalDateTime now = LocalDateTime.now();
+        // 成功/中性状态（如「接口连通正常，共 6 个客服账号」）写入 lastMessage，仅异常状态写入 lastError，避免前端把正常提示渲染成红色错误
+        boolean errorStatus = List.of("INVALID_SECRET", "NO_PERMISSION", "SCOPE_ERROR", "CALLBACK_ERROR",
+                "CHECK_FAILED", "UNREACHABLE", "REAUTH_REQUIRED", "PENDING_AUTH")
+                .contains(safe(status).toUpperCase(Locale.ROOT));
+        String lastError = errorStatus ? (message == null ? "" : message) : "";
+        String lastMessage = errorStatus ? "" : (message == null ? "" : message);
         if (existing == null) {
             existing = new WecomCapabilityState();
             existing.setOrgId(orgId);
@@ -965,7 +980,8 @@ public class WecomAccessCenterService {
             existing.setStatus(status);
             existing.setSecretMode(secretMode);
             existing.setLastCheckAt(now);
-            existing.setLastError(error == null ? "" : error);
+            existing.setLastError(lastError);
+            existing.setLastMessage(lastMessage);
             existing.setUpdatedAt(now);
             capabilityMapper.insert(existing);
         } else {
@@ -975,7 +991,8 @@ public class WecomAccessCenterService {
                 existing.setSecretMode(secretMode);
             }
             existing.setLastCheckAt(now);
-            existing.setLastError(error == null ? "" : error);
+            existing.setLastError(lastError);
+            existing.setLastMessage(lastMessage);
             existing.setUpdatedAt(now);
             capabilityMapper.updateById(existing);
         }
@@ -2092,11 +2109,21 @@ public class WecomAccessCenterService {
         }
         try {
             String token = accessToken(provider, orgId, corpId, secret);
-            JsonNode data = getJson(API + "/user/list?access_token=" + encode(token)
-                    + "&department_id=1&fetch_child=1");
-            int count = data.path("userlist").size();
+            List<Long> visibleDepts = visibleDepartmentIds(token);
+            if (visibleDepts.isEmpty()) {
+                return new CheckResult(false, "SCOPE_ERROR",
+                        "通讯录接口连通，但当前应用可见范围为空：请在企业微信管理后台 → 应用管理 → 该应用 → 可见范围 添加部门或成员",
+                        Map.of("visibleDeptCount", 0));
+            }
+            List<JsonNode> users = fetchVisibleUsers(token, visibleDepts);
+            int count = users.size();
+            if (count == 0) {
+                return new CheckResult(false, "SCOPE_ERROR",
+                        "通讯录接口连通，但应用可见范围内暂无在职成员：请检查企业微信应用「可见范围」是否包含目标部门或成员",
+                        Map.of("visibleDeptCount", visibleDepts.size(), "memberCount", 0));
+            }
             boolean mobile = false;
-            for (JsonNode user : data.path("userlist")) {
+            for (JsonNode user : users) {
                 if (notBlank(user.path("mobile").asText(""))) {
                     mobile = true;
                     break;
@@ -2104,6 +2131,7 @@ public class WecomAccessCenterService {
             }
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("memberCount", count);
+            details.put("visibleDeptCount", visibleDepts.size());
             details.put("mobileAvailable", mobile);
             String message = "通讯录接口连通正常，可见成员 " + count + " 人" + (mobile ? "" : "；未返回手机号");
             return new CheckResult(true, "OK", message, details);
@@ -2112,6 +2140,52 @@ public class WecomAccessCenterService {
         } catch (Exception e) {
             return new CheckResult(false, "UNREACHABLE", "通讯录接口请求失败，请稍后重试", Map.of());
         }
+    }
+
+    /** 读取当前应用可见范围内的部门列表；第三方应用未勾选根部门时 department_id=1 会返回 60011，需按可见部门逐个读取成员 */
+    private List<Long> visibleDepartmentIds(String token) {
+        JsonNode data = getJson(API + "/department/list?access_token=" + encode(token));
+        List<Long> ids = new ArrayList<>();
+        for (JsonNode dept : data.path("department")) {
+            long id = dept.path("id").asLong(0);
+            if (id > 0 && !ids.contains(id)) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    private List<JsonNode> fetchVisibleUsers(String token, List<Long> visibleDepts) {
+        Map<String, JsonNode> byId = new LinkedHashMap<>();
+        if (visibleDepts.contains(1L)) {
+            JsonNode data = getJson(API + "/user/list?access_token=" + encode(token)
+                    + "&department_id=1&fetch_child=1");
+            for (JsonNode user : data.path("userlist")) {
+                String userId = user.path("userid").asText("");
+                if (notBlank(userId)) {
+                    byId.putIfAbsent(userId, user);
+                }
+            }
+            return new ArrayList<>(byId.values());
+        }
+        for (Long deptId : visibleDepts) {
+            try {
+                JsonNode data = getJson(API + "/user/list?access_token=" + encode(token)
+                        + "&department_id=" + deptId + "&fetch_child=0");
+                for (JsonNode user : data.path("userlist")) {
+                    String userId = user.path("userid").asText("");
+                    if (notBlank(userId)) {
+                        byId.putIfAbsent(userId, user);
+                    }
+                }
+            } catch (ApiFailure e) {
+                if (e.code == 60011) {
+                    continue;
+                }
+                throw e;
+            }
+        }
+        return new ArrayList<>(byId.values());
     }
 
     private CheckResult checkCustomerContact(boolean provider, Long orgId, String corpId, String secret) {
@@ -2127,7 +2201,7 @@ public class WecomAccessCenterService {
             details.put("scopeStatus", count > 0 ? "OK" : "EMPTY");
             if (count == 0) {
                 return new CheckResult(false, "SCOPE_ERROR",
-                        "客户联系接口连通正常，但使用范围内暂无成员，请在企业微信后台「客户与上下游 → 客户联系 → 使用范围」添加成员",
+                        "客户联系接口连通正常，但当前应用可见范围内没有配置客户联系功能的成员：请在企业微信管理后台「客户与上下游 → 客户联系 → 使用范围」添加成员，并确认应用「可见范围」包含这些成员；服务商代管还需服务商应用具备「企业客户权限 → 客户基础信息」权限",
                         details);
             }
             Map<String, Object> scope = new LinkedHashMap<>();
@@ -2225,12 +2299,25 @@ public class WecomAccessCenterService {
             message = "接口未授权权限（" + code + "），请在企微后台检查应用权限与可调用应用配置";
         } else if (code == 60011 || code == 60111) {
             status = "NO_PERMISSION";
-            message = "成员不在应用/客户联系使用范围内（" + code + "），请在企微后台添加使用范围";
+            message = "应用无权访问目标部门/成员（" + code + "）：请在企业微信管理后台 → 应用管理 → 该应用 → 可见范围 添加部门或成员；服务商代管还需确认服务商应用已开通通讯录/客户联系权限";
+        } else if (code == 60020) {
+            status = "CHECK_FAILED";
+            String ip = extractIp(e.getMessage());
+            message = "企业微信拒绝了当前服务器 IP" + (ip.isBlank() ? "" : "（" + ip + "）")
+                    + "：请将服务器出口 IP 加入服务商后台「服务商信息 → IP 白名单」或企微应用「企业可信IP」后重试（60020）";
         } else {
             status = "CHECK_FAILED";
             message = "企业微信接口返回异常（" + code + "），请稍后重试";
         }
         return new CheckResult(false, status, message, Map.of("errcode", code));
+    }
+
+    private String extractIp(String errmsg) {
+        if (!notBlank(errmsg)) {
+            return "";
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("from ip:\\s*([0-9a-fA-F.:]+)").matcher(errmsg);
+        return matcher.find() ? matcher.group(1) : "";
     }
 
     private static class ApiFailure extends RuntimeException {
@@ -2392,6 +2479,7 @@ public class WecomAccessCenterService {
             case "ENABLE_CAPABILITY" -> "启用能力";
             case "DISABLE_CAPABILITY" -> "停用能力";
             case "PROVIDER_AUTH_SUCCESS" -> "服务商授权成功";
+            case "PROVIDER_AUTH_FAILED" -> "服务商授权失败";
             case "PROVIDER_AUTH_CHANGE" -> "服务商授权变更";
             case "PROVIDER_AUTH_CANCEL" -> "服务商取消授权";
             case "PROVIDER_SWITCH" -> "切换接入方式";

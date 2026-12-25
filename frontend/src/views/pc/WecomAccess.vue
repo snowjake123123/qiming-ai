@@ -53,6 +53,10 @@
               服务商 Suite Ticket 尚未就绪，请稍候或联系平台管理员检查服务商回调。
             </div>
             <div v-if="provider.lastError" class="cap-error" style="margin-top: 8px">{{ provider.lastError }}</div>
+            <div v-if="!provider.providerAuthorized && (providerAuthError || provider.lastAuthFailure)" class="cap-error" style="margin-top: 8px">
+              {{ providerAuthError || provider.lastAuthFailure }}
+              <span v-if="provider.lastAuthFailureAt && !providerAuthError" class="muted">（{{ formatTime(provider.lastAuthFailureAt) }}）</span>
+            </div>
           </div>
           <div class="auth-hero-actions">
             <button v-if="provider.providerConfigured" class="btn btn-primary auth-hero-btn" :disabled="busy === 'providerLink' || providerPolling" @click="generateProviderAuthLink">
@@ -207,6 +211,7 @@
             <span v-if="cap.lastSyncAt">最近同步：{{ formatTime(cap.lastSyncAt) }}</span>
           </div>
           <div v-if="cap.lastError" class="cap-error">{{ cap.lastError }}</div>
+          <div v-else-if="cap.lastMessage" class="cap-ok-note">{{ cap.lastMessage }}</div>
 
           <div class="cap-form">
             <template v-if="cap.capability === 'ADDRESS_BOOK'">
@@ -600,10 +605,12 @@ const toast = ref('')
 const data = ref({})
 const entityNameDialog = ref(false)
 const providerAuthLink = ref('')
+const providerAuthError = ref('')
 const providerPolling = ref(false)
 let providerPollTimer = null
 let providerPollCount = 0
 let providerPollBaseline = ''
+let providerPollBaselineAuditId = 0
 
 const forms = reactive({
   ADDRESS_BOOK: { secret: '' },
@@ -724,18 +731,29 @@ const providerAuthKey = (res) => {
 
 const pollProviderAuth = async () => {
   providerPollCount += 1
-  if (providerPollCount > 120) {
+  if (providerPollCount > 100) {
     stopProviderPolling()
-    notify('等待授权超时，请重新生成授权链接')
+    providerAuthError.value = '等待授权超时：请确认已用企业微信管理员扫码并同意授权；如已授权仍未生效，请查看下方配置审计或联系平台管理员'
+    notify('等待授权超时，请重新生成授权链接或联系平台管理员')
     return
   }
   try {
     const res = await api.wecomAccessOverview()
+    const failure = (res?.audits || []).find(a => a.action === 'PROVIDER_AUTH_FAILED'
+      && Number(a.id || 0) > providerPollBaselineAuditId)
+    if (failure) {
+      stopProviderPolling()
+      applyOverview(res)
+      providerAuthError.value = failure.detail || '服务商授权未完成，请重新发起授权'
+      notify(providerAuthError.value)
+      return
+    }
     const key = providerAuthKey(res)
     if (key !== providerPollBaseline && res?.provider?.providerAuthorized) {
       stopProviderPolling()
       applyOverview(res)
       providerAuthLink.value = ''
+      providerAuthError.value = ''
       notify('企业微信授权成功，已自动刷新能力状态与授权范围')
     }
   } catch (e) {
@@ -746,12 +764,15 @@ const pollProviderAuth = async () => {
 const startProviderPolling = (baselineKey) => {
   stopProviderPolling()
   providerPollBaseline = baselineKey
+  providerPollBaselineAuditId = Number(data.value?.audits?.[0]?.id || 0)
   providerPollCount = 0
+  providerAuthError.value = ''
   providerPolling.value = true
   providerPollTimer = setInterval(pollProviderAuth, 3000)
 }
 
 const generateProviderAuthLink = () => setBusy('providerLink', async () => {
+  providerAuthError.value = ''
   const res = await api.wecomProviderAuthLink({})
   providerAuthLink.value = res?.url || ''
   if (!providerAuthLink.value) throw new Error('未生成授权链接，请检查服务商配置')
@@ -762,6 +783,7 @@ const generateProviderAuthLink = () => setBusy('providerLink', async () => {
 const closeProviderAuth = () => {
   stopProviderPolling()
   providerAuthLink.value = ''
+  providerAuthError.value = ''
 }
 
 const refreshProviderAuth = () => setBusy('providerRefresh', async () => {
@@ -1036,6 +1058,7 @@ onBeforeUnmount(stopProviderPolling)
 .cap-title { font-size: 15px; }
 .cap-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); margin-top: 8px; }
 .cap-error { margin-top: 6px; font-size: 12px; color: var(--cinnabar); background: #fff5f3; border-radius: 8px; padding: 6px 8px; line-height: 1.5; word-break: break-word; }
+.cap-ok-note { margin-top: 6px; font-size: 12px; color: #1f5d45; background: #f2f8f4; border: 1px solid #cfe3d8; border-radius: 8px; padding: 6px 8px; line-height: 1.5; word-break: break-word; }
 .cap-form { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .cap-form .field { margin: 0; }
 .cap-check { margin: 0; }

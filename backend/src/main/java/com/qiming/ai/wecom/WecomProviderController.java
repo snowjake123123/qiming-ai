@@ -50,6 +50,12 @@ public class WecomProviderController {
         return Result.ok(providerService.status(targetOrgId));
     }
 
+    /** 当前机构被授权企业的授权范围信息（来自 get_auth_info，用于排查权限/可见范围） */
+    @GetMapping("/auth-info")
+    public Result<Map<String, Object>> authInfo() {
+        return Result.ok(providerService.authInfo(UserContext.orgId()));
+    }
+
     /** 生成授权链接（state 服务端映射机构，20 分钟内有效；机构侧强制当前登录机构） */
     @PostMapping("/auth-link")
     public Result<Map<String, Object>> authLink(@RequestBody(required = false) Map<String, Object> body) {

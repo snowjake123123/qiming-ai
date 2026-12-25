@@ -26,5 +26,7 @@ public class WecomCapabilityState {
     private LocalDateTime lastCheckAt;
     private LocalDateTime lastSyncAt;
     private String lastError;
+    /** 最近一次检测成功/中性提示（非错误），如「微信客服接口连通正常，共 6 个客服账号」 */
+    private String lastMessage;
     private LocalDateTime updatedAt;
 }
