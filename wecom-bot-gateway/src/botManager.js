@@ -148,6 +148,20 @@ class BotManager {
         logger.error('handle message failed', { orgId, msgType, error: e.message });
       });
     };
+    // SDK 只对 text/voice/image/mixed/file/video 分发具体事件；表情、位置等未知类型只触发通用 message
+    const HANDLED_TYPES = new Set(['text', 'voice', 'image', 'mixed', 'file', 'video']);
+    client.on('message', (frame) => {
+      const body = (frame && frame.body) || {};
+      const msgType = String(body.msgtype || '');
+      logger.info('message frame', {
+        orgId, msgId: body.msgid || '', msgType: msgType || 'unknown',
+        chatType: body.chattype || '', chatId: body.chatid || undefined
+      });
+      if (HANDLED_TYPES.has(msgType)) return;
+      streamRelay.handleUnsupported(entry, client, frame, msgType || 'unknown').catch((e) => {
+        logger.warn('handle unsupported message failed', { orgId, msgType, error: e.message });
+      });
+    });
     client.on('message.text', onMessage('text'));
     client.on('message.voice', onMessage('voice'));
     client.on('message.image', onMessage('image'));

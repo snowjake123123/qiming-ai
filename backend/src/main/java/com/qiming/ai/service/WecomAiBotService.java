@@ -895,8 +895,13 @@ public class WecomAiBotService {
         result.put("feedback", m.getFeedback());
         if (m.getUserId() != null) {
             List<WecomAiBotAction> actions = actionMapper.selectList(new LambdaQueryWrapper<WecomAiBotAction>()
-                    .eq(WecomAiBotAction::getOrgId, orgId).eq(WecomAiBotAction::getUserId, m.getUserId())
-                    .orderByDesc(WecomAiBotAction::getId).last("limit 5"));
+                            .eq(WecomAiBotAction::getOrgId, orgId).eq(WecomAiBotAction::getUserId, m.getUserId())
+                            .orderByDesc(WecomAiBotAction::getId).last("limit 20")).stream()
+                    // 只展示与该条回复同一时间窗口内产生的确认卡，避免旧消息详情里挂着最新动作
+                    .filter(a -> m.getCreatedAt() == null || a.getCreatedAt() == null
+                            || Math.abs(java.time.Duration.between(m.getCreatedAt(), a.getCreatedAt()).getSeconds()) <= 120)
+                    .limit(5)
+                    .toList();
             result.put("actions", actions.stream().map(a -> {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", a.getId());
@@ -935,21 +940,29 @@ public class WecomAiBotService {
         double credits = 0;
         Map<String, Long> toolCounts = new LinkedHashMap<>();
         Map<String, long[]> trend = new LinkedHashMap<>();
+        Map<String, Set<Long>> trendUsers = new LinkedHashMap<>();
         for (int i = 13; i >= 0; i--) {
-            trend.put(LocalDate.now().minusDays(i).toString(), new long[]{0, 0});
+            String key = LocalDate.now().minusDays(i).toString();
+            trend.put(key, new long[]{0, 0});
+            trendUsers.put(key, new LinkedHashSet<>());
         }
         Map<Long, String> userRoles = new LinkedHashMap<>();
         for (WecomAiBotMessage m : msgs) {
             String day = m.getCreatedAt() == null ? null : m.getCreatedAt().toLocalDate().toString();
             if ("IN".equals(m.getDirection())) {
-                conversations++;
-                if (m.getCreatedAt() != null && !m.getCreatedAt().isBefore(since7) && m.getUserId() != null) {
-                    activeWeek.add(m.getUserId());
-                }
-                if (day != null && trend.containsKey(day)) {
-                    trend.get(day)[0]++;
-                    if (m.getUserId() != null) {
-                        trend.get(day)[1]++;
+                // 斜杠指令（/help /bind /me /reset /todo）不计入对话数与活跃员工，避免统计口径虚高
+                String text = m.getContent() == null ? "" : m.getContent().trim();
+                boolean slashCommand = text.startsWith("/") || text.startsWith("／");
+                if (!slashCommand) {
+                    conversations++;
+                    if (m.getCreatedAt() != null && !m.getCreatedAt().isBefore(since7) && m.getUserId() != null) {
+                        activeWeek.add(m.getUserId());
+                    }
+                    if (day != null && trend.containsKey(day)) {
+                        trend.get(day)[0]++;
+                        if (m.getUserId() != null) {
+                            trendUsers.get(day).add(m.getUserId());
+                        }
                     }
                 }
             } else if ("OUT".equals(m.getDirection())) {
@@ -1014,7 +1027,7 @@ public class WecomAiBotService {
             Map<String, Object> point = new LinkedHashMap<>();
             point.put("date", day);
             point.put("conversations", vals[0]);
-            point.put("activeUsers", vals[1]);
+            point.put("activeUsers", trendUsers.getOrDefault(day, Set.of()).size());
             trendList.add(point);
         });
         result.put("trend", trendList);
@@ -1038,6 +1051,10 @@ public class WecomAiBotService {
         } else {
             for (WecomAiBotMessage m : msgs) {
                 if ("IN".equals(m.getDirection()) && m.getUserId() != null && !userRoles.containsKey(m.getUserId())) {
+                    String text = m.getContent() == null ? "" : m.getContent().trim();
+                    if (text.startsWith("/") || text.startsWith("／")) {
+                        continue;
+                    }
                     userRoles.put(m.getUserId(), null);
                 }
             }
@@ -1087,6 +1104,11 @@ public class WecomAiBotService {
                 String inId = out.getMsgId() == null ? "" : out.getMsgId().replaceFirst("^out:", "");
                 String question = questions.getOrDefault(inId, "");
                 if (question.isBlank()) {
+                    continue;
+                }
+                // 斜杠指令（/help /bind 等）是模板回复，不属于知识缺口
+                String trimmed = question.trim();
+                if (trimmed.startsWith("/") || trimmed.startsWith("／")) {
                     continue;
                 }
                 String key = cut(question, 80);
