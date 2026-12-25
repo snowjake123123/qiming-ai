@@ -19,12 +19,36 @@
       <template v-if="customerTab === 'config' && canConfig">
         <div class="info-line">
           客户联系用于渠道活码加员工企微好友、加好友回调入线索池、自动欢迎语和企业群发。
-          <template v-if="customerConfig.providerManaged">
-            当前机构为「服务商代管」模式：复用服务商 suite 配置与指令回调，不需要单独填写客户联系 Secret；请确认第三方应用已申请「客户联系 / 群发」权限且企业管理员已同意授权变更。
-          </template>
-          <template v-else>客户联系 Secret 与微信客服 Secret 不同，回调 URL：{{ customerConfig.callbackUrl || '保存后生成' }}
-            <button class="btn-link" @click="copyText(customerConfig.callbackUrl)">复制</button>
-          </template>
+          <div style="margin-top: 6px">
+            企微主体与能力凭据已统一维护：
+            <router-link to="/pc/wecom-access" class="btn-link">前往「企业微信接入」配置</router-link>
+          </div>
+        </div>
+        <div v-if="accessOverview && accessOverview.entity" class="config-summary-box">
+          <div class="row" style="gap: 8px; flex-wrap: wrap">
+            <span class="small muted">企业主体</span>
+            <b class="mono">{{ accessOverview.entity.corpId || '未配置' }}</b>
+            <span class="tag" :class="accessOverview.entity.configured ? 'tag-jade' : 'tag-amber'">
+              {{ accessOverview.entity.configured ? '已接入' : '未配置' }}
+            </span>
+            <span v-if="accessOverview.entity.providerManaged" class="tag tag-plain">服务商代管</span>
+          </div>
+          <div v-if="accessOverview.capabilities" class="small" style="margin-top: 6px">
+            <template v-for="cap in accessOverview.capabilities" :key="cap.capability">
+              <span v-if="cap.capability === 'CUSTOMER_CONTACT'">
+                客户联系状态：{{ cap.statusLabel }} · 使用范围：{{ cap.scopeStatus === 'OK' ? '正常' : (cap.scopeStatus || '待检测') }}
+                <template v-if="cap.secretMode === 'UNIFIED'"> · 使用统一自建应用 Secret</template>
+              </span>
+            </template>
+          </div>
+          <div v-if="corpMismatchWarning" class="small" style="color: var(--cinnabar); margin-top: 6px; line-height: 1.6">
+            {{ corpMismatchWarning }}
+          </div>
+          <div v-if="configIssues.length" class="small" style="margin-top: 6px; line-height: 1.6">
+            <div v-for="issue in configIssues" :key="issue.code" :style="{ color: issue.level === 'ERROR' ? 'var(--cinnabar)' : 'var(--amber)' }">
+              · {{ issue.title }}：{{ issue.fix }}
+            </div>
+          </div>
         </div>
         <div v-if="customerConfig.providerManaged" class="info-line">
           回调入口：{{ customerConfig.callbackUrl }}
@@ -33,20 +57,6 @@
             <template v-if="customerConfig.providerCorpName"> · {{ customerConfig.providerCorpName }}</template>
           </div>
         </div>
-        <template v-else>
-          <div class="field-row">
-            <div class="field"><label>企业ID（CorpID）</label><input v-model.trim="customerForm.corpId" class="input" placeholder="ww 开头企业ID" /></div>
-            <div class="field"><label>客户联系 Secret</label><input v-model.trim="customerForm.contactSecret" class="input" placeholder="留空不改，已保存时显示掩码" /></div>
-          </div>
-          <div class="field-row">
-            <div class="field"><label>回调 Token</label><input v-model.trim="customerForm.token" class="input" /></div>
-            <div class="field"><label>回调 EncodingAESKey</label><input v-model.trim="customerForm.encodingAesKey" class="input" placeholder="留空不改，已保存时显示掩码" /></div>
-          </div>
-          <div class="field">
-            <label>回调 URL（留空使用默认地址）</label>
-            <input v-model.trim="customerForm.callbackUrl" class="input" :placeholder="customerConfig.defaultCallbackUrl || ''" />
-          </div>
-        </template>
         <div style="display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #FBFAF5">
           <div class="row" style="gap: 8px; flex-wrap: wrap">
             <span class="small muted">接口权限</span>
@@ -77,12 +87,13 @@
           <label>默认欢迎语链接（可选，H5/资料链接；留空时自动使用该渠道落地页便于补全手机号）</label>
           <input v-model.trim="customerForm.welcomeLink" class="input" placeholder="https://..." />
         </div>
-        <div class="row">
+        <div class="row" style="flex-wrap: wrap">
           <button class="btn btn-sm" @click="memberSyncOpen = true">同步企微组织与成员</button>
           <button class="btn btn-sm" :disabled="customerBusy" @click="testCustomerConfig">测试接口并刷新权限状态</button>
+          <router-link to="/pc/wecom-access" class="btn btn-sm">企业微信接入配置</router-link>
           <span class="spacer"></span>
           <button class="btn btn-primary btn-sm" :disabled="customerBusy" @click="saveCustomerConfig">
-            {{ customerBusy ? '处理中…' : '保存客户联系配置' }}
+            {{ customerBusy ? '处理中…' : '保存欢迎语与开关' }}
           </button>
         </div>
       </template>
@@ -97,7 +108,10 @@
             <option value="">全部</option>
           </select>
           <button class="btn btn-sm contact-query" @click="searchCustomerContacts">查询</button>
-          <button class="btn btn-sm btn-pine contact-sync" :disabled="customerBusy" @click="syncCustomerContacts">从企微同步客户</button>
+          <button class="btn btn-sm btn-pine contact-sync"
+                  :disabled="customerBusy || !canSyncCustomer"
+                  :title="!canSyncCustomer ? '请先在「企业微信接入」完成客户联系配置并启用' : '从企微同步客户'"
+                  @click="syncCustomerContacts">从企微同步客户</button>
         </div>
         <div v-if="!customerContacts.length" class="empty" style="padding: 18px">
           暂无客户。客户扫「加企微好友」渠道码后会自动进入；也可点击「从企微同步客户」补拉历史客户。
@@ -257,6 +271,7 @@ const customerTab = ref('config')
 const memberSyncOpen = ref(false)
 const customerBusy = ref(false)
 const customerConfig = ref({})
+const accessOverview = ref(null)
 const staffOptions = ref([])
 const customerForm = reactive({
   corpId: '', contactSecret: '', token: '', encodingAesKey: '', callbackUrl: '',
@@ -310,11 +325,35 @@ const copyText = async (text) => {
   }
 }
 
+const corpMismatchWarning = computed(() => {
+  const issue = (accessOverview.value?.issues || []).find(i => i.code === 'CORP_MISMATCH')
+  return issue ? issue.impact + '，请前往「企业微信接入」统一企业主体。' : ''
+})
+const configIssues = computed(() => {
+  const list = accessOverview.value?.issues || []
+  return list.filter(i => ['CORP_MISMATCH', 'DISCONNECTED', 'CALLBACK_PENDING_CUSTOMER_CONTACT', 'PROVIDER_UNAUTHORIZED'].includes(i.code)
+    || (i.code && i.code.startsWith('CAP_CUSTOMER_CONTACT')))
+})
+const canSyncCustomer = computed(() => {
+  const cap = accessOverview.value?.capabilities?.find(c => c.capability === 'CUSTOMER_CONTACT')
+  if (cap) return !!cap.enabled && cap.status === 'OK'
+  return !!customerConfig.value.configured && customerConfig.value.enabled === 1
+})
+
+const loadAccessOverview = async () => {
+  try {
+    accessOverview.value = await api.wecomAccessOverview()
+  } catch (e) {
+    accessOverview.value = null
+  }
+}
+
 const loadCustomerConfig = async () => {
   if (!canConfig.value) return
   const data = await api.wecomCustomerConfig()
   customerConfig.value = data || {}
   staffOptions.value = data?.staffOptions || []
+  await loadAccessOverview()
   const useCustom = data.callbackUrl && data.defaultCallbackUrl && data.callbackUrl !== data.defaultCallbackUrl
     ? data.callbackUrl : ''
   Object.assign(customerForm, {
@@ -386,9 +425,15 @@ watch(() => props.open, (value) => {
 const saveCustomerConfig = async () => {
   customerBusy.value = true
   try {
-    await api.saveWecomCustomerConfig({ ...customerForm })
+    // 凭证类字段统一在「企业微信接入」维护，这里只保存欢迎语与启用开关
+    await api.saveWecomCustomerConfig({
+      enabled: customerForm.enabled,
+      welcomeEnabled: customerForm.welcomeEnabled,
+      welcomeText: customerForm.welcomeText,
+      welcomeLink: customerForm.welcomeLink
+    })
     await loadCustomerConfig()
-    notify('客户联系配置已保存')
+    notify('客户联系开关与欢迎语已保存')
   } catch (e) {
     notify(e.message)
   } finally {
@@ -580,6 +625,12 @@ const taskTagClass = (status) => ({
 </script>
 
 <style scoped>
+.config-summary-box {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfaf5;
+}
 .customer-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .customer-head .seg { flex-wrap: wrap; }
 .contact-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

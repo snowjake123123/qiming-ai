@@ -16,6 +16,8 @@ public class WecomCustomerContact {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 所属企微主体 CorpID：更换主体后旧主体关系需要隔离/归档 */
+    private String corpId;
     /** 接入方式：SELF 自营 / PROVIDER 服务商代管；external_userid 不可跨调用方复用，唯一键带模式 */
     private String accessMode;
     /** 外部联系人 external_userid */

@@ -16,6 +16,8 @@ public class WecomGroupSendTask {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 创建任务时的企微主体 CorpID，用于更换主体后的数据隔离 */
+    private String corpId;
     /** 企业微信 add_msg_template 返回的 msgid */
     private String msgId;
     /** 执行群发的企微成员 userid */

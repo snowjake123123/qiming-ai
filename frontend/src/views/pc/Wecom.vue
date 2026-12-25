@@ -425,6 +425,11 @@
         <div class="info-line">
           使用「微信客服」通道对接家长微信。配置信息仅保存在本地数据库，Secret 不会回显。下面每个字段都标注了「是什么 / 去哪找」。
         </div>
+        <div class="info-line legacy-banner">
+          企业主体、Secret 与回调密钥已统一到
+          <router-link to="/pc/wecom-access" class="btn-link">渠道设置 → 企业微信接入</router-link>
+          配置；此处保留 AI 自动回复、转人工策略等运营开关，凭据区域仅只读展示。
+        </div>
         <div v-if="isProviderManaged" class="info-line" style="border-color:#f5d79b;background:#fffaf0">
           <b>当前为服务商代管，以下自营凭据不生效：</b>微信客服版本固定为独立版，自营 CorpID / Secret / 回调配置与默认客服账号由服务商授权统一管理（不可在此修改）。
           这里仍可正常调整 AI 自动回复、转人工策略、名片/二维码等业务开关。
@@ -432,8 +437,8 @@
             <button type="button" class="btn btn-sm" @click="goAuthFromSettings">查看接入与授权</button>
           </div>
         </div>
-        <details class="cfg-group" open>
-          <summary>基础连接与回调<span class="cfg-hint">企业微信 / 微信客服凭据、回调地址与配置指引</span></summary>
+        <details class="cfg-group legacy-readonly" open>
+          <summary>基础连接与回调（只读摘要）<span class="cfg-hint">请前往「企业微信接入」修改凭据、版本与回调</span></summary>
           <div class="cfg-body">
         <div class="field">
           <label>微信客服版本</label>
@@ -1009,7 +1014,8 @@ import WecomChannelAuth from '../../components/WecomChannelAuth.vue'
 // 客服账号是企微会话的账号与接待配置，合并成一个模块，顾问只看到会话页签
 const moduleTabs = [
   { label: '微信客服会话', to: '/pc/wecom' },
-  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] }
+  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+  { label: 'AI 助理', to: '/pc/wecom-ai-bot' }
 ]
 
 const config = ref({})
@@ -2201,11 +2207,15 @@ const useDefaultCallback = () => {
   notify(fallback ? '已填入默认回调地址，保存后生效' : '暂无默认地址，请手动填写')
 }
 
+const LEGACY_CREDENTIAL_FIELDS = ['corpId', 'secret', 'appSecret', 'openKfId', 'token', 'encodingAesKey', 'agentId', 'callbackUrl', 'mode']
+const operationalPayload = () => Object.fromEntries(
+  Object.entries(form).filter(([key]) => !LEGACY_CREDENTIAL_FIELDS.includes(key))
+)
+
 const save = async () => {
-  if (!validateCallbackForm()) return
   saving.value = true
   try {
-    await api.saveWecomConfig({ ...form, callbackUrl: (form.callbackUrl || '').trim() })
+    await api.saveWecomConfig(operationalPayload())
     config.value = await api.wecomConfig()
     settingsOpen.value = false
     notify('企微配置已保存')
@@ -2218,12 +2228,11 @@ const save = async () => {
 }
 
 const test = async () => {
-  if (!validateCallbackForm()) return
   testing.value = true
   testResult.value = null
   testError.value = ''
   try {
-    await api.saveWecomConfig({ ...form, callbackUrl: (form.callbackUrl || '').trim() })
+    await api.saveWecomConfig(operationalPayload())
     config.value = await api.wecomConfig()
     testResult.value = await api.testWecom()
     notify('连接测试通过')
@@ -2340,6 +2349,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.legacy-banner { border-color: #f5d79b; background: #fffaf0; }
+.legacy-readonly .cfg-body { opacity: .72; pointer-events: none; }
 .setup { padding: 22px 24px; }
 .setup-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .steps { margin: 18px 0 0 4px; display: flex; flex-direction: column; gap: 10px; counter-reset: step; }

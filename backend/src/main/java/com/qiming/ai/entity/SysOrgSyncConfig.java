@@ -23,6 +23,8 @@ public class SysOrgSyncConfig {
     private Long defaultCampusId;
     private Integer autoAssignCampus;
     private Integer autoDisableOnLeave;
+    /** 是否把企微成员岗位同步到平台员工职位（默认关闭，避免覆盖人工设置） */
+    private Integer autoSyncPosition;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

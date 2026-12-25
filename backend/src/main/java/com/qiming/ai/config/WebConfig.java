@@ -18,9 +18,11 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // 企微 AI 助理内部接口由网关发起，没有登录态，靠 HMAC 签名 + 来源限制保证安全
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                        "/api/internal/**",
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         "/api/wecom/customer-callback", "/api/wecom/customer-callback/**",
                         "/api/wecom/provider/command-callback", "/api/wecom/provider/data-callback",
@@ -30,6 +32,7 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addInterceptor(actionInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                        "/api/internal/**",
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         "/api/wecom/customer-callback", "/api/wecom/customer-callback/**",
                         "/api/wecom/provider/command-callback", "/api/wecom/provider/data-callback",
@@ -37,6 +40,7 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addInterceptor(parentAccessInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                        "/api/internal/**",
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         "/api/wecom/customer-callback", "/api/wecom/customer-callback/**",
                         "/api/wecom/provider/command-callback", "/api/wecom/provider/data-callback",

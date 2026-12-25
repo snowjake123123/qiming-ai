@@ -1,0 +1,18 @@
+{
+  "name": "qiming-wecom-bot-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "启明AI 企微 AI 助理长连接网关：多机构 Bot 连接、消息/事件转发、流式回复与主动推送",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@wecom/aibot-node-sdk": "1.0.7",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1"
+  }
+}

@@ -16,6 +16,7 @@ import com.qiming.ai.mapper.SysOrgSyncConfigMapper;
 import com.qiming.ai.mapper.SysOrgSyncLogMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.WecomDepartmentMapper;
+import com.qiming.ai.wecom.WecomAccessCenterService;
 import com.qiming.ai.wecom.WecomService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +53,7 @@ public class WecomOrgSyncService {
     private final PermissionService permissionService;
     private final TodoService todoService;
     private final ObjectProvider<WecomService> wecomServiceProvider;
+    private final ObjectProvider<WecomAccessCenterService> accessCenterProvider;
 
     // ==================== 配置 ====================
 
@@ -68,6 +70,8 @@ public class WecomOrgSyncService {
             config.setDefaultStatus("ACTIVE");
             config.setAutoAssignCampus(1);
             config.setAutoDisableOnLeave(1);
+            // 默认不自动覆盖岗位（title），需管理员明确开启
+            config.setAutoSyncPosition(0);
             config.setCreatedAt(LocalDateTime.now());
             config.setUpdatedAt(LocalDateTime.now());
             configMapper.insert(config);
@@ -85,6 +89,7 @@ public class WecomOrgSyncService {
         view.put("defaultCampusId", config.getDefaultCampusId());
         view.put("autoAssignCampus", nvl(config.getAutoAssignCampus()) == 1);
         view.put("autoDisableOnLeave", nvl(config.getAutoDisableOnLeave()) == 1);
+        view.put("autoSyncPosition", nvl(config.getAutoSyncPosition()) == 1);
         view.put("departmentCount", departmentMapper.selectCount(new LambdaQueryWrapper<SysDepartment>()
                 .eq(SysDepartment::getOrgId, orgId)));
         view.put("lastLog", lastLogView(orgId));
@@ -121,6 +126,7 @@ public class WecomOrgSyncService {
         }
         config.setAutoAssignCampus(flag(body.get("autoAssignCampus"), true) ? 1 : 0);
         config.setAutoDisableOnLeave(flag(body.get("autoDisableOnLeave"), true) ? 1 : 0);
+        config.setAutoSyncPosition(flag(body.get("autoSyncPosition"), false) ? 1 : 0);
         config.setUpdatedAt(LocalDateTime.now());
         configMapper.updateById(config);
         // updateById 默认忽略 null，取消默认校区时需显式置空
@@ -129,18 +135,25 @@ public class WecomOrgSyncService {
                     .eq(SysOrgSyncConfig::getId, config.getId())
                     .set(SysOrgSyncConfig::getDefaultCampusId, null));
         }
+        audit(orgId, "ORG_SYNC_CONFIG_SAVE", "保存组织同步策略：自动创建部门="
+                + (nvl(config.getAutoCreateDepartment()) == 1) + "，自动创建员工="
+                + (nvl(config.getAutoCreateStaff()) == 1) + "，自动同步岗位="
+                + (nvl(config.getAutoSyncPosition()) == 1) + "，离职停用="
+                + (nvl(config.getAutoDisableOnLeave()) == 1), "");
         return configView(orgId);
     }
 
     // ==================== 预览 ====================
 
     public Map<String, Object> preview(Long orgId) {
+        assertAddressBookUsable(orgId);
         SysOrgSyncConfig config = ensureConfig(orgId);
         Plan plan = buildPlan(orgId, config);
         return planView(plan);
     }
 
     public Map<String, Object> apply(Long orgId, Long operatorId, String syncType) {
+        assertAddressBookUsable(orgId);
         SysOrgSyncConfig config = ensureConfig(orgId);
         Plan plan = buildPlan(orgId, config);
         LocalDateTime now = LocalDateTime.now();
@@ -235,7 +248,8 @@ public class WecomOrgSyncService {
                 user.setUsername(username);
                 user.setPassword(PasswordUtil.encode("123456", username + "-salt"));
                 user.setRole(role);
-                user.setTitle(safe(roleTitle, role));
+                user.setTitle(nvl(config.getAutoSyncPosition()) == 1 && notBlank(sp.memberPosition())
+                        ? sp.memberPosition() : safe(roleTitle, role));
                 user.setPhone(safe(sp.memberPhone()));
                 user.setWecomUserId(safe(sp.wecomUserId()));
                 user.setWecomQrUrl("");
@@ -264,6 +278,11 @@ public class WecomOrgSyncService {
                 }
                 if (!notBlank(user.getPhone()) && notBlank(sp.memberPhone())) {
                     user.setPhone(sp.memberPhone());
+                    changed = true;
+                }
+                if (nvl(config.getAutoSyncPosition()) == 1 && notBlank(sp.memberPosition())
+                        && !Objects.equals(safe(user.getTitle()), sp.memberPosition())) {
+                    user.setTitle(sp.memberPosition());
                     changed = true;
                 }
                 if (changed) {
@@ -299,6 +318,8 @@ public class WecomOrgSyncService {
         logRow.setSummary(summary.length() > 480 ? summary.substring(0, 480) : summary);
         logRow.setCreatedAt(now);
         logMapper.insert(logRow);
+        recordUnifiedSync(orgId, operatorId, summary,
+                deptCreated + deptUpdated + staffCreated + staffUpdated + staffDisabled, conflictCount, syncType);
         Map<String, Object> result = planView(plan);
         Map<String, Object> applied = new LinkedHashMap<>();
         applied.put("deptCreated", deptCreated);
@@ -472,6 +493,7 @@ public class WecomOrgSyncService {
             activeWecomIds.add(wecomUserId);
             String memberName = safe(String.valueOf(member.getOrDefault("name", ""))).trim();
             String memberPhone = safe(String.valueOf(member.getOrDefault("mobile", ""))).trim();
+            String memberPosition = safe(String.valueOf(member.getOrDefault("position", ""))).trim();
             Long mainDeptId = longValue(member.get("mainDepartmentId"));
             if (mainDeptId == null) {
                 Object deptIdsRaw = member.get("departmentIds");
@@ -528,7 +550,7 @@ public class WecomOrgSyncService {
             if (action != null) {
                 staffPlans.add(new StaffPlan(null, memberName, "", memberPhone, wecomUserId, mainDeptId,
                         targetDeptId, targetDeptName, targetCampusId, targetCampusName, action, reason,
-                        memberName, memberPhone));
+                        memberName, memberPhone, memberPosition));
                 continue;
             }
             if (matched != null) {
@@ -537,7 +559,8 @@ public class WecomOrgSyncService {
                 if (disabled) {
                     staffPlans.add(new StaffPlan(matched.getId(), matched.getName(), matched.getUsername(),
                             matched.getPhone(), wecomUserId, mainDeptId, targetDeptId, targetDeptName,
-                            targetCampusId, targetCampusName, "SAME", "平台账号已停用，不自动启用", memberName, memberPhone));
+                            targetCampusId, targetCampusName, "SAME", "平台账号已停用，不自动启用", memberName, memberPhone,
+                            memberPosition));
                     continue;
                 }
                 boolean bind = !Objects.equals(safe(matched.getWecomUserId()), wecomUserId);
@@ -545,11 +568,14 @@ public class WecomOrgSyncService {
                         || !Objects.equals(matched.getDepartmentId(), deptPlan.id()));
                 boolean campusChanged = nvl(config.getAutoAssignCampus()) == 1 && targetCampusId != null
                         && !Objects.equals(matched.getCampusId(), targetCampusId);
-                if (bind || deptChanged || campusChanged) {
+                boolean positionChanged = nvl(config.getAutoSyncPosition()) == 1 && notBlank(memberPosition)
+                        && !Objects.equals(safe(matched.getTitle()), memberPosition);
+                if (bind || deptChanged || campusChanged || positionChanged) {
                     List<String> changes = new ArrayList<>();
                     if (bind) changes.add("绑定企微账号");
                     if (deptChanged) changes.add("更新部门");
                     if (campusChanged) changes.add("更新校区");
+                    if (positionChanged) changes.add("同步岗位");
                     action = bind ? "BIND" : "UPDATE";
                     reason = String.join("、", changes);
                 } else {
@@ -558,14 +584,14 @@ public class WecomOrgSyncService {
                 }
                 staffPlans.add(new StaffPlan(matched.getId(), matched.getName(), matched.getUsername(),
                         matched.getPhone(), wecomUserId, mainDeptId, targetDeptId, targetDeptName,
-                        targetCampusId, targetCampusName, action, reason, memberName, memberPhone));
+                        targetCampusId, targetCampusName, action, reason, memberName, memberPhone, memberPosition));
             } else {
                 boolean autoCreate = nvl(config.getAutoCreateStaff()) == 1;
                 action = autoCreate ? "CREATE" : "PENDING";
                 reason = autoCreate ? "企微新增员工，将自动创建平台账号" : "企微新增员工，未开启自动创建账号";
                 staffPlans.add(new StaffPlan(null, memberName, "", memberPhone, wecomUserId, mainDeptId,
                         targetDeptId, targetDeptName, targetCampusId, targetCampusName, action, reason,
-                        memberName, memberPhone));
+                        memberName, memberPhone, memberPosition));
             }
         }
         // 平台已绑定企微账号但不在在职成员中：判断离职/禁用/不可见
@@ -587,11 +613,11 @@ public class WecomOrgSyncService {
                         wecomUserId, null, user.getDepartmentId(), "", user.getCampusId(), "",
                         "LEAVE", autoDisable ? "企微成员已禁用/退出，平台账号将自动停用并生成交接待办"
                         : "企微成员已禁用/退出，待人工处理", safe(inactiveNames.get(wecomUserId), user.getName()),
-                        user.getPhone()));
+                        user.getPhone(), ""));
             } else {
                 staffPlans.add(new StaffPlan(user.getId(), user.getName(), user.getUsername(), user.getPhone(),
                         wecomUserId, null, user.getDepartmentId(), "", user.getCampusId(), "",
-                        "KEEP", "通讯录未返回该成员（可能不在应用可见范围），保留原账号", "", user.getPhone()));
+                        "KEEP", "通讯录未返回该成员（可能不在应用可见范围），保留原账号", "", user.getPhone(), ""));
             }
         }
         List<String> warnings = new ArrayList<>();
@@ -714,6 +740,7 @@ public class WecomOrgSyncService {
         row.put("wecomUserId", safe(staff.wecomUserId()));
         row.put("memberName", safe(staff.memberName()));
         row.put("memberPhone", safe(staff.memberPhone()));
+        row.put("memberPosition", safe(staff.memberPosition()));
         row.put("departmentName", safe(staff.departmentName()));
         row.put("campusId", staff.campusId());
         row.put("campusName", safe(staff.campusName()));
@@ -759,6 +786,44 @@ public class WecomOrgSyncService {
                     "USER", staff.getId(), assignee, now.plusDays(1));
         } catch (Exception e) {
             log.warn("org sync leave todo failed org={} staff={}: {}", orgId, staff.getId(), e.getMessage());
+        }
+    }
+
+    private void assertAddressBookUsable(Long orgId) {
+        WecomAccessCenterService center = accessCenterProvider.getIfAvailable();
+        if (center != null) {
+            center.assertCapabilityUsable(orgId, "ADDRESS_BOOK");
+        }
+    }
+
+    private void audit(Long orgId, String action, String detail, String reason) {
+        WecomAccessCenterService center = accessCenterProvider.getIfAvailable();
+        if (center == null) {
+            return;
+        }
+        try {
+            center.recordAudit(orgId, action, detail, reason);
+        } catch (Exception e) {
+            log.debug("org sync audit failed org={} action={}: {}", orgId, action, e.getMessage());
+        }
+    }
+
+    private void recordUnifiedSync(Long orgId, Long operatorId, String summary, int success, int fail,
+                                   String syncType) {
+        WecomAccessCenterService center = accessCenterProvider.getIfAvailable();
+        if (center == null) {
+            return;
+        }
+        try {
+            if ("SCHEDULED".equalsIgnoreCase(safe(syncType)) || "CALLBACK".equalsIgnoreCase(safe(syncType))) {
+                center.recordScheduledSync(orgId, "ORG_SYNC", success, fail, "");
+            } else {
+                center.recordExternalSync(orgId, "ORG_SYNC", success, fail, "", operatorId);
+            }
+            center.markCapabilitySynced(orgId, "ADDRESS_BOOK");
+            center.recordAudit(orgId, "ORG_SYNC_APPLY", summary, "组织架构同步");
+        } catch (Exception e) {
+            log.warn("org sync unified log failed org={}: {}", orgId, e.getMessage());
         }
     }
 
@@ -877,7 +942,8 @@ public class WecomOrgSyncService {
 
     private record StaffPlan(Long staffId, String staffName, String username, String phone, String wecomUserId,
                              Long wecomDeptId, Long departmentId, String departmentName, Long campusId,
-                             String campusName, String action, String reason, String memberName, String memberPhone) {
+                             String campusName, String action, String reason, String memberName, String memberPhone,
+                             String memberPosition) {
     }
 
     private record Plan(List<DeptPlan> depts, List<StaffPlan> staff, List<String> warnings,

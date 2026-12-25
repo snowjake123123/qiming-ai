@@ -26,6 +26,15 @@ public class WecomAccessInterceptor implements HandlerInterceptor {
         if (scopeService.canManageWecom() || scopeService.hasMenu("/pc/wecom-accounts")) {
             return true;
         }
+        // 企微 AI 助理：所有内部员工可查看概览、自己的绑定与使用指南；管理配置仅校长 / 平台管理员
+        String aiBotPath = request.getRequestURI();
+        if ("/api/wecom/ai-bot/overview".equals(aiBotPath) || "/api/wecom/ai-bot/me".equals(aiBotPath)
+                || aiBotPath.startsWith("/api/wecom/ai-bot/me/")) {
+            return true;
+        }
+        if (aiBotPath.startsWith("/api/wecom/ai-bot/")) {
+            throw new BizException(403, "仅校长或平台管理员可访问企微 AI 助理管理配置");
+        }
         if (scopeService.isSales() || scopeService.hasMenu("/pc/wecom")) {
             String path = request.getRequestURI();
             String method = request.getMethod();

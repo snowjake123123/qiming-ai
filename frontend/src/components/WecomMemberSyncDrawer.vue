@@ -13,6 +13,22 @@
       </div>
 
       <template v-if="activeTab === 'members'">
+        <div v-if="preview?.configSource" class="info-line config-source-line">
+          <div class="row" style="gap: 6px; flex-wrap: wrap; align-items: center">
+            <b>当前读取配置：</b>
+            <span>{{ preview.configSource.configLocation || '渠道设置 → 企业微信接入' }}</span>
+            <span class="tag tag-plain mono">CorpID {{ preview.configSource.corpId || '未配置' }}</span>
+            <span class="tag tag-plain">{{ preview.configSource.accessMode === 'PROVIDER' ? '服务商代管' : '自营' }}</span>
+            <span class="tag tag-plain">{{ credentialTypeLabel(preview.configSource.credentialType) }}</span>
+          </div>
+          <div v-if="preview.configSource.mismatch" class="mismatch-line" role="alert">
+            员工同步使用 CorpID：{{ preview.configSource.corpId || '未配置' }}；客户联系使用 CorpID：{{ preview.configSource.customerCorpId || '未配置' }}。
+            两边不是同一企微主体，绑定后的成员可能无法用于客户联系、渠道活码或群发；保存前请确认。
+          </div>
+          <div class="small muted" style="margin-top: 4px">
+            仅绑定已有平台员工，不会自动创建账号或同步部门架构。
+          </div>
+        </div>
         <div class="info-line">
           读取企业微信通讯录成员，按「手机号优先、姓名唯一兜底」匹配平台在职员工。
           仅自动填充未填写账号的员工；冲突、重名、已填写不一致的情况不会自动覆盖，请人工确认。
@@ -22,6 +38,7 @@
             <span class="tag tag-plain">已一致 {{ summary.sameCount || 0 }}</span>
             <span class="tag tag-amber">冲突 {{ summary.conflictCount || 0 }}</span>
             <span class="tag tag-plain">未匹配 {{ summary.unmatchedCount || 0 }}</span>
+            <span v-if="summary.invalidBindingCount" class="tag tag-cinnabar">失效绑定 {{ summary.invalidBindingCount }}</span>
             <span v-if="summary.keepCount" class="tag tag-plain">保留原值 {{ summary.keepCount }}</span>
             <span v-if="summary.inactiveCount" class="tag tag-cinnabar">成员已离职/禁用 {{ summary.inactiveCount }}</span>
           </div>
@@ -84,6 +101,7 @@
                   <td>
                     <select v-model="picks[item.staffId]" class="select">
                       <option value="">{{ pickDefaultLabel(item) }}</option>
+                      <option v-if="item.status === 'INVALID_BINDING'" value="__CLEAR__">清除企微账号绑定</option>
                       <option v-for="m in members" :key="m.userId" :value="m.userId">
                         {{ m.name || m.userId }}（{{ m.userId }}）{{ m.mobile ? ' · ' + m.mobile : '' }}{{ m.departmentText ? ' · ' + m.departmentText : '' }}{{ m.campusName ? ' · ' + m.campusName : '' }}{{ m.boundStaffName && m.boundStaffId !== item.staffId ? ' · 已绑定 ' + m.boundStaffName : '' }}
                       </option>
@@ -254,6 +272,14 @@
                 <span class="switch-text">
                   <b>离职自动停用并生成交接待办</b>
                   <em class="small muted">企微成员禁用/退出企业时停用平台账号，并给校长生成离职交接待办</em>
+                </span>
+              </label>
+              <label class="switch-row" :class="{ on: orgConfigForm.autoSyncPosition }">
+                <input type="checkbox" v-model="orgConfigForm.autoSyncPosition"
+                       style="width: 16px; height: 16px; flex: none; accent-color: var(--jade)" />
+                <span class="switch-text">
+                  <b>同步企微岗位到员工职位</b>
+                  <em class="small muted">按企微通讯录中的「职务」更新平台员工职位（覆盖原职位，默认关闭）</em>
                 </span>
               </label>
             </div>
@@ -598,7 +624,8 @@ const orgConfigForm = reactive({
   defaultStatus: 'ACTIVE',
   defaultCampusId: null,
   autoAssignCampus: true,
-  autoDisableOnLeave: true
+  autoDisableOnLeave: true,
+  autoSyncPosition: false
 })
 const orgPreview = ref(null)
 const orgPreviewLoading = ref(false)
@@ -664,6 +691,7 @@ const statusLabel = (status) => ({
   SAME: '已一致',
   CONFLICT: '冲突待确认',
   UNMATCHED: '未匹配',
+  INVALID_BINDING: '失效绑定',
   KEEP: '保留原值',
   INACTIVE: '成员已离职/禁用'
 }[status] || status || '-')
@@ -673,15 +701,24 @@ const statusTag = (status) => ({
   SAME: 'tag-jade',
   CONFLICT: 'tag-amber',
   UNMATCHED: 'tag-plain',
+  INVALID_BINDING: 'tag-cinnabar',
   KEEP: 'tag-plain',
   INACTIVE: 'tag-cinnabar'
 }[status] || 'tag-plain')
+
+const credentialTypeLabel = (type) => ({
+  APP_SECRET: '通讯录应用 Secret',
+  WECOM_SECRET: '微信客服联合版 Secret',
+  STANDALONE_SECRET: '独立版 Secret',
+  PROVIDER_AUTH: '服务商授权'
+}[type] || '未配置')
 
 const pickDefaultLabel = (item) => {
   if (item.status === 'AUTO') {
     return `自动填充 ${item.suggestedName || item.suggestedWecomUserId}（${item.suggestedWecomUserId}）`
   }
   if (item.status === 'SAME') return '保持不变（已一致）'
+  if (item.status === 'INVALID_BINDING') return '保留当前账号（失效绑定）'
   if (item.status === 'KEEP') return '保留当前账号'
   if (item.status === 'INACTIVE') return '保留当前账号（成员已离职/禁用）'
   if (item.status === 'CONFLICT') return item.currentWecomUserId ? '保留当前账号，不修改' : '暂不处理'
@@ -923,6 +960,7 @@ const loadOrgConfig = async () => {
     orgConfigForm.defaultCampusId = data.defaultCampusId ?? null
     orgConfigForm.autoAssignCampus = data.autoAssignCampus !== false
     orgConfigForm.autoDisableOnLeave = data.autoDisableOnLeave !== false
+    orgConfigForm.autoSyncPosition = data.autoSyncPosition === true
   } catch (e) {
     notify(e.message || '读取同步策略失败')
   } finally {
@@ -953,6 +991,7 @@ const saveOrgConfig = async () => {
     orgConfigForm.defaultCampusId = data.defaultCampusId ?? null
     orgConfigForm.autoAssignCampus = data.autoAssignCampus !== false
     orgConfigForm.autoDisableOnLeave = data.autoDisableOnLeave !== false
+    orgConfigForm.autoSyncPosition = data.autoSyncPosition === true
     orgPreview.value = null
     notify('同步策略已保存，请重新做差异预览')
   } catch (e) {
@@ -1045,12 +1084,18 @@ watch(() => props.open, (open) => {
 })
 
 const apply = async () => {
+  if (preview.value?.configSource?.mismatch) {
+    const ok = window.confirm('当前员工同步与客户联系使用的 CorpID 不一致，绑定后的成员可能无法用于客户联系、渠道活码或群发。是否仍继续保存？')
+    if (!ok) return
+  }
   syncing.value = true
   try {
     const overrides = []
     items.value.forEach((item) => {
       const chosen = picks[item.staffId]
-      if (chosen) {
+      if (chosen === '__CLEAR__') {
+        overrides.push({ staffId: item.staffId, wecomUserId: '' })
+      } else if (chosen) {
         overrides.push({ staffId: item.staffId, wecomUserId: chosen })
       }
     })
@@ -1069,6 +1114,17 @@ const apply = async () => {
 
 <style scoped>
 .org-tabs { flex-wrap: wrap; }
+.config-source-line { line-height: 1.7; }
+.mismatch-line {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #fff5f3;
+  border: 1px solid #f2d4cf;
+  color: var(--cinnabar);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
 .summary-row {
   display: flex;
   flex-wrap: wrap;

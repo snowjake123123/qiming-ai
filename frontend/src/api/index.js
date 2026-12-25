@@ -489,6 +489,26 @@ export const api = {
   syncStudentCommunications: (id) => http.post(`/students/${id}/communications/sync`),
   deleteStudentCommunication: (id, commId) => http.delete(`/students/${id}/communications/${commId}`),
 
+  // 企业微信接入中心（统一主体 / 能力 / 回调 / 巡检 / 变更治理）
+  wecomAccessOverview: () => http.get('/wecom/access/overview'),
+  saveWecomAccessEntity: (payload) => http.put('/wecom/access/entity', payload || {}),
+  saveWecomAccessCapability: (capability, payload) => http.put(`/wecom/access/capabilities/${capability}`, payload || {}),
+  preflightWecomAccessCapability: (capability, payload) => http.post(`/wecom/access/capabilities/${capability}/preflight`, payload || {}),
+  testWecomAccessCapability: (capability) => http.post(`/wecom/access/capabilities/${capability}/test`),
+  toggleWecomAccessCapability: (capability, enabled) => http.post(`/wecom/access/capabilities/${capability}/toggle`, { enabled }),
+  syncWecomAccess: (type) => http.post(`/wecom/access/sync/${type}`),
+  wecomAccessSyncLogs: () => http.get('/wecom/access/sync-logs'),
+  wecomAccessAudits: () => http.get('/wecom/access/audits'),
+  saveWecomAccessCallbackUrl: (capability, payload) => http.put(`/wecom/access/callbacks/${capability}/url`, payload || {}),
+  generateWecomAccessCallbackKey: (capability) => http.post(`/wecom/access/callbacks/${capability}/generate-key`),
+  activateWecomAccessCallbackKey: (capability) => http.post(`/wecom/access/callbacks/${capability}/activate-key`),
+  testWecomAccessCallback: (capability) => http.post(`/wecom/access/callbacks/${capability}/test`),
+  wecomAccessHealthCheck: () => http.post('/wecom/access/health-check'),
+  precheckWecomAccessSubject: (payload) => http.post('/wecom/access/subject/precheck', payload || {}),
+  applyWecomAccessSubject: (payload) => http.post('/wecom/access/subject/apply', payload || {}),
+  disconnectWecomAccess: (payload) => http.post('/wecom/access/disconnect', payload || {}),
+  releaseWecomAccessCorp: (payload) => http.post('/wecom/access/release-corp', payload || {}),
+  rollbackWecomAccessSnapshot: (id, payload) => http.post(`/wecom/access/snapshots/${id}/rollback`, payload || {}),
   wecomConfig: () => http.get('/wecom/config'),
   wecomKfAccounts: () => http.get('/wecom/kf-accounts'),
   wecomRemoteKf: () => http.get('/wecom/kf-accounts/remote'),
@@ -803,7 +823,22 @@ export const api = {
   generateAssessment: (payload) => http.post('/assessments/generate', payload),
   renewalSupport: (studentId) => http.post('/assessments/renewal-support', { studentId }),
   parentAssessments: () => http.get('/parent/assessments'),
-  parentLearningReport: () => http.get('/parent/learning-report')
+  parentLearningReport: () => http.get('/parent/learning-report'),
+
+  // ---------- 企微 AI 助理 ----------
+  wecomAiBotOverview: () => http.get('/wecom/ai-bot/overview'),
+  wecomAiBotMe: () => http.get('/wecom/ai-bot/me'),
+  createMyWecomAiBotBindCode: () => http.post('/wecom/ai-bot/me/bind-code'),
+  wecomAiBotConfig: () => http.get('/wecom/ai-bot/config'),
+  saveWecomAiBotConfig: (payload) => http.put('/wecom/ai-bot/config', payload),
+  testWecomAiBot: () => http.post('/wecom/ai-bot/test'),
+  reloadWecomAiBot: () => http.post('/wecom/ai-bot/reload'),
+  wecomAiBotBindings: (params) => http.get('/wecom/ai-bot/bindings', { params }),
+  createWecomAiBotBindCode: (userId) => http.post('/wecom/ai-bot/bind-code', { userId }),
+  unbindWecomAiBot: (userId) => http.post('/wecom/ai-bot/unbind', { userId }),
+  wecomAiBotMessages: (params) => http.get('/wecom/ai-bot/messages', { params }),
+  wecomAiBotMessageDetail: (id) => http.get(`/wecom/ai-bot/messages/${id}`),
+  wecomAiBotStats: () => http.get('/wecom/ai-bot/stats')
 }
 
 export default http

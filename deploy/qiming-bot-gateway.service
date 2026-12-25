@@ -1,0 +1,16 @@
+[Unit]
+Description=Qiming AI WeCom Bot Gateway (Node 20)
+After=network.target qiming-ai.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/qiming-ai/bot-gateway
+ExecStart=/opt/qiming-ai/bot-gateway/node/bin/node /opt/qiming-ai/bot-gateway/src/index.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/qiming-ai/bot-gateway/.env
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

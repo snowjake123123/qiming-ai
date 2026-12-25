@@ -17,6 +17,9 @@ import com.qiming.ai.entity.SysUser;
 import com.qiming.ai.entity.WecomConfig;
 import com.qiming.ai.entity.WecomCustomerConfig;
 import com.qiming.ai.entity.WecomCustomerContact;
+import com.qiming.ai.entity.WecomAccessConfig;
+import com.qiming.ai.entity.WecomCapabilityState;
+import com.qiming.ai.entity.WecomCallbackState;
 import com.qiming.ai.entity.WecomCustomerEvent;
 import com.qiming.ai.entity.WecomGroupSendResult;
 import com.qiming.ai.entity.WecomGroupSendTask;
@@ -35,9 +38,13 @@ import com.qiming.ai.mapper.WecomGroupSendResultMapper;
 import com.qiming.ai.mapper.WecomGroupSendTaskMapper;
 import com.qiming.ai.mapper.WecomInheritBatchMapper;
 import com.qiming.ai.mapper.WecomInheritItemMapper;
+import com.qiming.ai.mapper.WecomAccessConfigMapper;
+import com.qiming.ai.mapper.WecomCapabilityStateMapper;
+import com.qiming.ai.mapper.WecomCallbackStateMapper;
 import com.qiming.ai.service.TodoService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -97,8 +104,12 @@ public class WecomCustomerService {
     private final LeadIntentLogMapper intentLogMapper;
     private final SysUserMapper userMapper;
     private final TodoService todoService;
+    private final WecomAccessConfigMapper accessConfigMapper;
+    private final WecomCapabilityStateMapper capabilityStateMapper;
+    private final WecomCallbackStateMapper callbackStateMapper;
     private final WecomProviderTokenService providerTokenService;
     private final ObjectMapper objectMapper;
+    private final ObjectProvider<WecomAccessCenterService> accessCenterProvider;
 
     @org.springframework.beans.factory.annotation.Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
@@ -576,19 +587,90 @@ public class WecomCustomerService {
 
     public String verifyCallback(Long orgId, String signature, String timestamp, String nonce, String echostr) {
         WecomCustomerConfig config = resolveCallbackConfig(orgId, signature, timestamp, nonce, echostr);
-        if (config == null || !notBlank(config.getToken()) || !notBlank(config.getEncodingAesKey())) {
+        boolean activeReady = config != null && notBlank(config.getToken()) && notBlank(config.getEncodingAesKey());
+        if (activeReady && WecomCrypto.verify(config.getToken(), timestamp, nonce, echostr, signature)) {
+            if (!notBlank(echostr)) {
+                return "ok";
+            }
+            try {
+                return WecomCrypto.decrypt(config.getEncodingAesKey(), echostr);
+            } catch (Exception e) {
+                throw new BizException(400, "客户联系回调校验消息解密失败，请检查 EncodingAESKey");
+            }
+        }
+        // 候选回调密钥验证：企微后台保存候选 Token/AESKey 时会请求当前回调 URL，验证通过后标记待激活密钥已验证
+        String pendingPlain = verifyPendingEcho(orgId, signature, timestamp, nonce, echostr);
+        if (pendingPlain != null) {
+            return notBlank(echostr) ? pendingPlain : "ok";
+        }
+        if (!activeReady) {
             throw new BizException(403, "客户联系回调校验失败：请检查 Token 与 EncodingAESKey");
         }
-        if (!notBlank(echostr)) {
-            return "ok";
+        throw new BizException(403, "客户联系回调签名校验失败");
+    }
+
+    private List<WecomCallbackState> pendingCallbackStates(Long orgId) {
+        LambdaQueryWrapper<WecomCallbackState> query = new LambdaQueryWrapper<WecomCallbackState>()
+                .eq(WecomCallbackState::getCapability, "CUSTOMER_CONTACT")
+                .isNotNull(WecomCallbackState::getPendingToken)
+                .ne(WecomCallbackState::getPendingToken, "")
+                .isNotNull(WecomCallbackState::getPendingAesKey)
+                .ne(WecomCallbackState::getPendingAesKey, "");
+        if (orgId != null) {
+            query.eq(WecomCallbackState::getOrgId, orgId);
         }
-        if (!WecomCrypto.verify(config.getToken(), timestamp, nonce, echostr, signature)) {
-            throw new BizException(403, "客户联系回调签名校验失败");
+        return callbackStateMapper.selectList(query);
+    }
+
+    private String verifyPendingEcho(Long orgId, String signature, String timestamp, String nonce, String echostr) {
+        if (!notBlank(echostr) || !notBlank(signature)) {
+            return null;
         }
+        for (WecomCallbackState state : pendingCallbackStates(orgId)) {
+            try {
+                if (!WecomCrypto.verify(state.getPendingToken(), timestamp, nonce, echostr, signature)) {
+                    continue;
+                }
+                String plain = WecomCrypto.decrypt(state.getPendingAesKey(), echostr);
+                markPendingVerified(state);
+                log.info("wecom pending callback echo verified org={}", state.getOrgId());
+                return plain;
+            } catch (Exception ignored) {
+                // 继续尝试下一个候选密钥
+            }
+        }
+        return null;
+    }
+
+    private boolean verifyPendingCallback(Long orgId, String signature, String timestamp, String nonce, String encrypt) {
+        if (!notBlank(encrypt) || !notBlank(signature)) {
+            return false;
+        }
+        for (WecomCallbackState state : pendingCallbackStates(orgId)) {
+            try {
+                if (!WecomCrypto.verify(state.getPendingToken(), timestamp, nonce, encrypt, signature)) {
+                    continue;
+                }
+                WecomCrypto.decrypt(state.getPendingAesKey(), encrypt);
+                markPendingVerified(state);
+                log.info("wecom pending callback request verified org={}", state.getOrgId());
+                return true;
+            } catch (Exception ignored) {
+                // 继续尝试下一个候选密钥
+            }
+        }
+        return false;
+    }
+
+    private void markPendingVerified(WecomCallbackState state) {
         try {
-            return WecomCrypto.decrypt(config.getEncodingAesKey(), echostr);
-        } catch (Exception e) {
-            throw new BizException(400, "客户联系回调校验消息解密失败，请检查 EncodingAESKey");
+            state.setPendingVerified(1);
+            state.setLastTestAt(LocalDateTime.now());
+            state.setLastError("");
+            state.setUpdatedAt(LocalDateTime.now());
+            callbackStateMapper.updateById(state);
+        } catch (Exception ignored) {
+            // 状态回写失败不影响回调验证
         }
     }
 
@@ -602,11 +684,18 @@ public class WecomCustomerService {
             throw new BizException(400, "客户联系回调 XML 缺少 Encrypt 节点");
         }
         WecomCustomerConfig config = resolveCallbackConfig(orgId, signature, timestamp, nonce, encrypt);
-        if (config == null || !notBlank(config.getToken()) || !notBlank(config.getEncodingAesKey())) {
+        boolean activeReady = config != null && notBlank(config.getToken()) && notBlank(config.getEncodingAesKey());
+        if (!activeReady) {
+            if (verifyPendingCallback(orgId, signature, timestamp, nonce, encrypt)) {
+                return "success";
+            }
             log.warn("wecom customer callback cannot resolve tenant signature={}", signature);
             throw new BizException(403, "客户联系回调签名校验失败或未匹配到企业配置");
         }
         if (!WecomCrypto.verify(config.getToken(), timestamp, nonce, encrypt, signature)) {
+            if (verifyPendingCallback(orgId != null ? orgId : config.getOrgId(), signature, timestamp, nonce, encrypt)) {
+                return "success";
+            }
             log.warn("wecom customer callback signature mismatch org={}", config.getOrgId());
             throw new BizException(403, "客户联系回调签名校验失败");
         }
@@ -614,6 +703,9 @@ public class WecomCustomerService {
         try {
             plain = WecomCrypto.decrypt(config.getEncodingAesKey(), encrypt);
         } catch (Exception e) {
+            if (verifyPendingCallback(config.getOrgId(), signature, timestamp, nonce, encrypt)) {
+                return "success";
+            }
             log.warn("wecom customer callback decrypt failed org={}: {}", config.getOrgId(), e.getMessage());
             throw new BizException(400, "客户联系回调消息解密失败，请检查 EncodingAESKey");
         }
@@ -715,6 +807,18 @@ public class WecomCustomerService {
         String eventKey = "xml:" + sha256(plain);
         final Long tenantId = orgId;
         if (!recordEvent(tenantId, eventKey, eventType, changeType, externalUserId, staffUserId, state, plain)) {
+            return "success";
+        }
+        // 能力停用 / 解除接入期间：事件仍返回 200 success 并落回调日志，但不执行业务处理，避免企微重试风暴
+        WecomAccessConfig accessConfig = accessConfigMapper.selectOne(new LambdaQueryWrapper<WecomAccessConfig>()
+                .eq(WecomAccessConfig::getOrgId, tenantId).last("limit 1"));
+        WecomCapabilityState capState = capabilityStateMapper.selectOne(new LambdaQueryWrapper<WecomCapabilityState>()
+                .eq(WecomCapabilityState::getOrgId, tenantId)
+                .eq(WecomCapabilityState::getCapability, "CUSTOMER_CONTACT").last("limit 1"));
+        if ((accessConfig != null && "DISCONNECTED".equalsIgnoreCase(safe(accessConfig.getStatus())))
+                || (capState != null && capState.getEnabled() != null && capState.getEnabled() == 0)) {
+            log.info("wecom customer callback recorded but processing paused org={} changeType={} external={}",
+                    tenantId, changeType, externalUserId);
             return "success";
         }
         try {
@@ -946,7 +1050,8 @@ public class WecomCustomerService {
                                                       String staffUserId, boolean active, String state, LocalDateTime addTime,
                                                       String name, ContactDetail detail, boolean fromCallback) {
         String mode = accessMode(orgId);
-        String lockKey = orgId + ":" + mode + ":" + safe(externalUserId) + ":" + safe(staffUserId);
+        String corpId = effectiveCorpId(orgId, config);
+        String lockKey = orgId + ":" + mode + ":" + corpId + ":" + safe(externalUserId) + ":" + safe(staffUserId);
         synchronized (contactLocks[(lockKey.hashCode() & Integer.MAX_VALUE) % contactLocks.length]) {
             SysUser staff = findStaffByWecomUserId(orgId, staffUserId);
             MktChannel channel = null;
@@ -962,12 +1067,15 @@ public class WecomCustomerService {
                             .last("limit 1"));
                 }
             }
-            WecomCustomerContact contact = contactMapper.selectOne(new LambdaQueryWrapper<WecomCustomerContact>()
+            LambdaQueryWrapper<WecomCustomerContact> contactQuery = new LambdaQueryWrapper<WecomCustomerContact>()
                     .eq(WecomCustomerContact::getOrgId, orgId)
                     .eq(WecomCustomerContact::getAccessMode, mode)
                     .eq(WecomCustomerContact::getExternalUserId, externalUserId)
-                    .eq(WecomCustomerContact::getStaffUserId, staffUserId)
-                    .last("limit 1"));
+                    .eq(WecomCustomerContact::getStaffUserId, staffUserId);
+            if (notBlank(corpId)) {
+                contactQuery.eq(WecomCustomerContact::getCorpId, corpId);
+            }
+            WecomCustomerContact contact = contactMapper.selectOne(contactQuery.last("limit 1"));
             boolean contactNew = contact == null;
             // 手动同步不能把已判定「非好友/已删除」的旧关系重新激活；只有新的回调加好友事件才恢复 ACTIVE
             boolean keepDeleted = !fromCallback && contact != null
@@ -977,10 +1085,14 @@ public class WecomCustomerService {
             if (contact == null) {
                 contact = new WecomCustomerContact();
                 contact.setOrgId(orgId);
+                contact.setCorpId(corpId);
                 contact.setAccessMode(mode);
                 contact.setExternalUserId(externalUserId);
                 contact.setStaffUserId(staffUserId);
                 contact.setCreatedAt(now);
+            }
+            if (notBlank(corpId)) {
+                contact.setCorpId(corpId);
             }
             if (!notBlank(contact.getPublicToken())) {
                 contact.setPublicToken(UUID.randomUUID().toString().replace("-", ""));
@@ -1485,6 +1597,13 @@ public class WecomCustomerService {
                 .eq(WecomCustomerContact::getOrgId, orgId)
                 .eq(notBlank(status), WecomCustomerContact::getStatus, status)
                 .eq(staffId != null, WecomCustomerContact::getStaffId, staffId);
+        WecomCustomerConfig contactConfig = config(orgId);
+        String currentCorpId = contactConfig == null ? "" : safe(effectiveCorpId(orgId, contactConfig));
+        if (notBlank(currentCorpId) && !"ARCHIVED".equalsIgnoreCase(status)) {
+            query.and(w -> w.eq(WecomCustomerContact::getCorpId, currentCorpId)
+                    .or().isNull(WecomCustomerContact::getCorpId)
+                    .or().eq(WecomCustomerContact::getCorpId, ""));
+        }
         String kw = text(keyword).trim();
         if (!kw.isEmpty()) {
             // 关键词要同时命中客户昵称、企微账号、客户手机号，以及对应线索的孩子/家长/手机号/历史号码
@@ -1611,6 +1730,13 @@ public class WecomCustomerService {
                 .eq(WecomCustomerContact::getStatus, STATUS_ACTIVE)
                 .isNotNull(WecomCustomerContact::getLeadId)
                 .orderByDesc(WecomCustomerContact::getId);
+        WecomCustomerConfig groupConfig = config(orgId);
+        String currentCorpId = groupConfig == null ? "" : safe(effectiveCorpId(orgId, groupConfig));
+        if (notBlank(currentCorpId)) {
+            query.and(w -> w.eq(WecomCustomerContact::getCorpId, currentCorpId)
+                    .or().isNull(WecomCustomerContact::getCorpId)
+                    .or().eq(WecomCustomerContact::getCorpId, ""));
+        }
         Object channelId = body == null ? null : body.get("channelId");
         if (channelId != null && !String.valueOf(channelId).isBlank() && !"null".equals(String.valueOf(channelId))) {
             query.eq(WecomCustomerContact::getChannelId, Long.valueOf(String.valueOf(channelId)));
@@ -1805,6 +1931,8 @@ public class WecomCustomerService {
         }
         WecomGroupSendTask task = new WecomGroupSendTask();
         task.setOrgId(orgId);
+        WecomCustomerConfig taskConfig = config(orgId);
+        task.setCorpId(taskConfig == null ? "" : safe(effectiveCorpId(orgId, taskConfig)));
         task.setMsgId(msgId);
         task.setSenderUserId(staffUserId);
         task.setSenderId(staff == null ? null : staff.getId());
@@ -2575,7 +2703,15 @@ public class WecomCustomerService {
                 .last("limit 50"));
         for (WecomInheritBatch batch : batches) {
             try {
-                syncInheritBatch(batch.getOrgId(), batch.getId());
+                Map<String, Object> result = syncInheritBatch(batch.getOrgId(), batch.getId());
+                WecomAccessCenterService center = accessCenterProvider.getIfAvailable();
+                if (center != null) {
+                    int success = (result.get("customerSuccess") instanceof Number c ? c.intValue() : 0)
+                            + (result.get("groupSuccess") instanceof Number g ? g.intValue() : 0);
+                    int failed = (result.get("customerFailed") instanceof Number c ? c.intValue() : 0)
+                            + (result.get("groupFailed") instanceof Number g ? g.intValue() : 0);
+                    center.recordScheduledSync(batch.getOrgId(), "INHERIT", success, failed, "");
+                }
             } catch (Exception e) {
                 log.debug("scheduled wecom inherit sync skipped batch={} org={}: {}",
                         batch.getId(), batch.getOrgId(), e.getMessage());

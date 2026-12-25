@@ -80,6 +80,7 @@ public class CreditService {
             new RuleDef("material_ocr", "教材图片识别", 8, "OCR 识别教材、字帖照片并结构化分析"),
             new RuleDef("content_pack", "图文课生成", 8, "把教材转成家长可读的图文课"),
             new RuleDef("business_ask", "经营问数", 6, "自然语言查询经营数据"),
+            new RuleDef("wecom_bot_chat", "企微 AI 助理", 2, "在企业微信内与启明小助对话（每次回答）"),
             new RuleDef("morning_brief", "校长早报", 4, "汇总今日经营、续费与点评数据生成手机早报"),
             new RuleDef("announcement", "通知公告生成", 2, "生成正式公告、群短版与朋友圈文案"),
             new RuleDef("student_report", "学情报告", 5, "生成学员阶段学情报告"),

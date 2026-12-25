@@ -86,3 +86,9 @@ qiming:
     soffice: ${SOFFICE_PATH:}
     # 是否允许老师把授课批注保存为自己的批注层（默认关闭落盘，开启后可按人保存）
     annotation-save-enabled: ${COURSEWARE_ANNOTATION_SAVE:true}
+  # 企微 AI 助理：Bot Secret 加密密钥、网关内部接口 HMAC 与地址
+  bot:
+    secret-key: ${QIMING_BOT_SECRET_KEY:}
+    internal-secret: ${QIMING_BOT_INTERNAL_SECRET:qiming-bot-internal-secret-2026}
+    gateway-url: ${QIMING_BOT_GATEWAY_URL:http://127.0.0.1:18090}
+    gateway-token: ${QIMING_BOT_GATEWAY_TOKEN:qiming-bot-gateway-token-2026}

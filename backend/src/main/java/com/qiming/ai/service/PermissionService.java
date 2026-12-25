@@ -70,7 +70,9 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/dormant", "沉睡客户");
         MENU_CATALOG.put("/pc/outreach", "主动触达");
         MENU_CATALOG.put("/pc/wecom", "微信客服会话");
+        MENU_CATALOG.put("/pc/wecom-ai-bot", "企微 AI 助理");
         MENU_CATALOG.put("/pc/wecom-accounts", "客服账号");
+        MENU_CATALOG.put("/pc/wecom-access", "企业微信接入");
         MENU_CATALOG.put("/pc/quality", "企微质检");
         MENU_CATALOG.put("/pc/scripts", "销售话术库");
         MENU_CATALOG.put("/pc/referrals", "转介绍奖励");
@@ -120,12 +122,13 @@ public class PermissionService {
         PRESET_MENUS.put("SALES", List.of(
                 "/pc/dashboard", "/pc/todos", "/pc/message-center",
                 "/pc/leads", "/pc/trials", "/pc/channels", "/pc/dormant", "/pc/outreach", "/pc/wecom",
+                "/pc/wecom-ai-bot",
                 "/pc/quality", "/pc/scripts", "/pc/referrals", "/pc/assets", "/pc/marketing",
                 "/pc/marketing-data", "/pc/students", "/pc/assessments", "/pc/orders",
                 "/pc/student-changes", "/pc/renewals"));
         PRESET_MENUS.put("TEACHER", List.of(
                 "/pc/dashboard", "/pc/todos", "/pc/message-center", "/pc/trials",
-                "/pc/wecom",
+                "/pc/wecom", "/pc/wecom-ai-bot",
                 "/pc/courses", "/pc/materials", "/pc/coursewares", "/pc/lessons", "/pc/classes",
                 "/pc/schedule-board", "/pc/one-on-one", "/pc/students", "/pc/leave", "/pc/notices",
                 "/pc/makeups", "/pc/student-changes", "/pc/checkin", "/pc/feedback", "/pc/homework",
@@ -133,7 +136,7 @@ public class PermissionService {
                 "/pc/parent-meetings", "/pc/inventory"));
         PRESET_MENUS.put("FINANCE", List.of(
                 "/pc/dashboard", "/pc/todos", "/pc/message-center", "/pc/reports",
-                "/pc/month-close", "/pc/pay-reconcile", "/pc/orders"));
+                "/pc/month-close", "/pc/pay-reconcile", "/pc/orders", "/pc/wecom-ai-bot"));
     }
 
     private final SettingService settingService;

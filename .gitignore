@@ -84,3 +84,4 @@ backend/data/
 *.bundle
 *.patch
 qiming-dist.tar.gz
+qiming-bot-gateway.tar.gz

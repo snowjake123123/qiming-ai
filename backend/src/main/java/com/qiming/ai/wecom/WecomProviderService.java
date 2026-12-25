@@ -73,6 +73,7 @@ public class WecomProviderService {
     private final com.qiming.ai.mapper.OrgMapper orgMapper;
     private final WecomService wecomService;
     private final WecomCustomerService wecomCustomerService;
+    private final org.springframework.beans.factory.ObjectProvider<WecomAccessCenterService> accessCenterProvider;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -672,6 +673,27 @@ public class WecomProviderService {
         }
         log.info("audit wecom provider authorized org={} corp={} corpName={}",
                 orgId, corpId, safe(result.corpName()));
+        notifyAccessCenter(orgId, "PROVIDER_AUTH_SUCCESS",
+                "服务商一键授权成功：" + corpId + (notBlank(result.corpName()) ? " · " + result.corpName() : ""),
+                "服务商授权成功", true);
+    }
+
+    private void notifyAccessCenter(Long orgId, String action, String detail, String reason, boolean recalc) {
+        if (orgId == null) {
+            return;
+        }
+        try {
+            WecomAccessCenterService accessCenter = accessCenterProvider == null ? null : accessCenterProvider.getIfAvailable();
+            if (accessCenter == null) {
+                return;
+            }
+            accessCenter.recordAudit(orgId, action, detail, reason);
+            if (recalc) {
+                accessCenter.recalculateProviderCapabilities(orgId, reason, true);
+            }
+        } catch (Exception e) {
+            log.warn("wecom access center hook failed org={} action={}: {}", orgId, action, e.getMessage());
+        }
     }
 
     private Long findOrgIdByCorpId(String corpId) {
@@ -747,6 +769,8 @@ public class WecomProviderService {
                     .set(WecomProviderAuth::getUpdatedAt, LocalDateTime.now()));
             log.info("audit wecom provider change_auth refreshed org={} corp={} corpName={}",
                     auth.getOrgId(), corpId, safe(auth.getCorpName()));
+            notifyAccessCenter(auth.getOrgId(), "PROVIDER_AUTH_CHANGE",
+                    "服务商授权范围或权限发生变更：" + corpId, "授权变更自动重算", true);
         } catch (Exception e) {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             if (isKfPermissionError(message)) {
@@ -762,6 +786,8 @@ public class WecomProviderService {
                 log.error("wecom provider change_auth kf permission revoked org={} corp={}: {}",
                         auth.getOrgId(), corpId, message);
                 notifyAlert("reauth_" + auth.getId(), "授权企业 " + corpId + " 的微信客服权限可能已被收回，请重新授权");
+                notifyAccessCenter(auth.getOrgId(), "PROVIDER_AUTH_CHANGE",
+                        "授权权限被收回，需重新授权：" + message, "授权权限被收回", true);
             } else {
                 authMapper.update(null, new LambdaUpdateWrapper<WecomProviderAuth>()
                         .eq(WecomProviderAuth::getId, auth.getId())
@@ -823,6 +849,8 @@ public class WecomProviderService {
                     notifyAlert("cleanup_" + auth.getId(),
                             "企业取消授权后数据清理失败 org=" + auth.getOrgId() + "：" + e.getMessage());
                 }
+                notifyAccessCenter(auth.getOrgId(), "PROVIDER_AUTH_CANCEL",
+                        "企业取消服务商授权：" + corpId + "，策略 " + policy, "企业取消授权", true);
             }
         }
         notifyAlert("cancel_" + corpId, "授权企业 " + corpId + " 已取消授权，已停用同步并按策略 " + policy + " 处理数据");
@@ -1012,6 +1040,8 @@ public class WecomProviderService {
             log.info("audit wecom provider switched org={} accessMode=SELF disabledAuths={} enterpriseSidePending=true",
                     orgId, active.size());
         }
+        notifyAccessCenter(orgId, "PROVIDER_SWITCH", "切换接入方式为 " + target + "（" + orgId + "）",
+                "切换接入方式自动重算", true);
         return status(orgId);
     }
 

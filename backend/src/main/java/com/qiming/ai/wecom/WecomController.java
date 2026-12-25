@@ -34,6 +34,7 @@ public class WecomController {
     private final com.qiming.ai.service.LeadCommunicationService communicationService;
     private final com.qiming.ai.service.StudentWecomService studentWecomService;
     private final com.qiming.ai.service.QrCodeService qrCodeService;
+    private final WecomAccessCenterService accessCenterService;
 
     @org.springframework.beans.factory.annotation.Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
@@ -45,7 +46,14 @@ public class WecomController {
 
     @PutMapping("/config")
     public Result<Map<String, Object>> save(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        accessCenterService.assertLegacyCredentialWrite(UserContext.orgId(), body, "wecom");
+        String corpId = body == null ? "" : Objects.toString(body.get("corpId"), "").trim();
+        if (!corpId.isEmpty()) {
+            accessCenterService.assertCorpIdUnique(UserContext.orgId(), corpId);
+        }
         service.saveConfig(UserContext.orgId(), body);
+        accessCenterService.recordAudit(UserContext.orgId(), "LEGACY_CONFIG_SAVE",
+                "旧入口保存企业微信运营配置", "旧入口配置保存");
         return Result.ok(service.configView(UserContext.orgId(), callbackUrl(request)));
     }
 
@@ -56,7 +64,23 @@ public class WecomController {
 
     @PostMapping("/sync")
     public Result<Map<String, Object>> sync() {
-        return Result.ok(service.syncAll(UserContext.orgId()));
+        Long orgId = UserContext.orgId();
+        if (!accessCenterService.isCapabilityEnabled(orgId, "WECOM_KF")) {
+            throw new BizException(409, "微信客服能力已停用，请先前往「企业微信接入」启用并测试");
+        }
+        try {
+            Map<String, Object> result = service.syncAll(orgId);
+            accessCenterService.recordExternalSync(orgId, "KF_ACCOUNT", intValue(result.get("saved")),
+                    intValue(result.get("autoFailed")), "", UserContext.userId());
+            return Result.ok(result);
+        } catch (RuntimeException e) {
+            accessCenterService.recordExternalSync(orgId, "KF_ACCOUNT", 0, 1, e.getMessage(), UserContext.userId());
+            throw e;
+        }
+    }
+
+    private int intValue(Object value) {
+        return value instanceof Number number ? number.intValue() : 0;
     }
 
     @GetMapping("/kf-accounts")
@@ -186,6 +210,7 @@ public class WecomController {
     @GetMapping("/members/preview")
     public Result<Map<String, Object>> membersPreview() {
         requireMemberSyncManager();
+        accessCenterService.assertCapabilityUsable(UserContext.orgId(), "ADDRESS_BOOK");
         return Result.ok(service.membersPreview(UserContext.orgId()));
     }
 
@@ -204,14 +229,28 @@ public class WecomController {
                 }
             }
         }
-        return Result.ok(service.syncMembers(UserContext.orgId(), overrides));
+        Long orgId = UserContext.orgId();
+        accessCenterService.assertCapabilityUsable(orgId, "ADDRESS_BOOK");
+        try {
+            Map<String, Object> result = service.syncMembers(orgId, overrides);
+            accessCenterService.recordExternalSync(orgId, "STAFF_BIND", intValue(result.get("updated")),
+                    0, "", UserContext.userId());
+            return Result.ok(result);
+        } catch (RuntimeException e) {
+            accessCenterService.recordExternalSync(orgId, "STAFF_BIND", 0, 1, e.getMessage(), UserContext.userId());
+            throw e;
+        }
     }
 
     /** 按已配置的企微部门→校区映射，批量更新平台员工校区 */
     @PostMapping("/members/apply-campus")
     public Result<Map<String, Object>> applyStaffCampus() {
         requireMemberSyncManager();
-        return Result.ok(service.applyStaffCampus(UserContext.orgId()));
+        accessCenterService.assertCapabilityUsable(UserContext.orgId(), "ADDRESS_BOOK");
+        Map<String, Object> result = service.applyStaffCampus(UserContext.orgId());
+        accessCenterService.recordAudit(UserContext.orgId(), "STAFF_CAMPUS_APPLY",
+                "按企微部门映射批量更新员工校区：" + result.getOrDefault("message", ""), "成员校区同步");
+        return Result.ok(result);
     }
 
     /** 已同步的企业微信部门树与校区映射 */
@@ -225,7 +264,19 @@ public class WecomController {
     @PostMapping("/departments/sync")
     public Result<Map<String, Object>> syncDepartments() {
         requireMemberSyncManager();
-        return Result.ok(service.syncDepartments(UserContext.orgId()));
+        Long orgId = UserContext.orgId();
+        accessCenterService.assertCapabilityUsable(orgId, "ADDRESS_BOOK");
+        try {
+            Map<String, Object> result = service.syncDepartments(orgId);
+            accessCenterService.recordExternalSync(orgId, "DEPARTMENT", intValue(result.get("created"))
+                    + intValue(result.get("updated")), 0, "", UserContext.userId());
+            accessCenterService.recordAudit(orgId, "DEPARTMENT_SYNC",
+                    String.valueOf(result.getOrDefault("message", "同步企微部门")), "部门同步");
+            return Result.ok(result);
+        } catch (RuntimeException e) {
+            accessCenterService.recordExternalSync(orgId, "DEPARTMENT", 0, 1, e.getMessage(), UserContext.userId());
+            throw e;
+        }
     }
 
     /** 设置企微部门映射的平台校区；campusId 为空表示取消映射 */
@@ -242,7 +293,11 @@ public class WecomController {
                 throw new BizException("校区参数不合法");
             }
         }
-        return Result.ok(service.mapDepartmentCampus(UserContext.orgId(), id, campusId));
+        Map<String, Object> result = service.mapDepartmentCampus(UserContext.orgId(), id, campusId);
+        accessCenterService.recordAudit(UserContext.orgId(), "DEPARTMENT_CAMPUS_MAP",
+                "设置企微部门 #" + id + " 映射校区为 " + (campusId == null ? "空（取消映射）" : campusId),
+                "部门校区映射");
+        return Result.ok(result);
     }
 
     private void requireMemberSyncManager() {

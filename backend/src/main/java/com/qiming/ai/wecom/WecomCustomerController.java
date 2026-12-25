@@ -22,6 +22,7 @@ public class WecomCustomerController {
 
     private final WecomCustomerService service;
     private final ScopeService scopeService;
+    private final WecomAccessCenterService accessCenterService;
 
     @Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
     private String publicBaseUrl;
@@ -35,7 +36,14 @@ public class WecomCustomerController {
     @PutMapping("/config")
     public Result<Map<String, Object>> saveConfig(@RequestBody Map<String, Object> body) {
         requireManager();
+        accessCenterService.assertLegacyCredentialWrite(UserContext.orgId(), body, "customer");
+        String corpId = body == null ? "" : String.valueOf(body.getOrDefault("corpId", "")).trim();
+        if (!corpId.isEmpty()) {
+            accessCenterService.assertCorpIdUnique(UserContext.orgId(), corpId);
+        }
         service.saveConfig(UserContext.orgId(), body);
+        accessCenterService.recordAudit(UserContext.orgId(), "LEGACY_CONFIG_SAVE",
+                "旧入口保存客户联系运营配置", "旧入口配置保存");
         return Result.ok(service.configView(UserContext.orgId(), callbackUrlFor(UserContext.orgId())));
     }
 
@@ -58,24 +66,41 @@ public class WecomCustomerController {
     @PostMapping("/contacts/sync")
     public Result<Map<String, Object>> syncContacts() {
         requireAccess();
-        return Result.ok(service.syncContacts(UserContext.orgId()));
+        Long orgId = UserContext.orgId();
+        accessCenterService.assertCapabilityUsable(orgId, "CUSTOMER_CONTACT");
+        try {
+            Map<String, Object> result = service.syncContacts(orgId);
+            accessCenterService.recordExternalSync(orgId, "CUSTOMER",
+                    intValue(result.get("synced")), intValue(result.get("errors")), "", UserContext.userId());
+            return Result.ok(result);
+        } catch (RuntimeException e) {
+            accessCenterService.recordExternalSync(orgId, "CUSTOMER", 0, 1, e.getMessage(), UserContext.userId());
+            throw e;
+        }
+    }
+
+    private int intValue(Object value) {
+        return value instanceof Number number ? number.intValue() : 0;
     }
 
     @PostMapping("/contacts/{id}/welcome/resend")
     public Result<Map<String, Object>> resendWelcome(@PathVariable Long id) {
         requireAccess();
+        accessCenterService.assertCapabilityUsable(UserContext.orgId(), "CUSTOMER_CONTACT");
         return Result.ok(service.resendWelcome(UserContext.orgId(), id, UserContext.userId()));
     }
 
     @PostMapping("/group-send/preview")
     public Result<Map<String, Object>> groupSendPreview(@RequestBody(required = false) Map<String, Object> body) {
         requireAccess();
+        accessCenterService.assertCapabilityUsable(UserContext.orgId(), "CUSTOMER_CONTACT");
         return Result.ok(service.groupSendPreview(UserContext.orgId(), body == null ? Map.of() : body));
     }
 
     @PostMapping("/group-send")
     public Result<Map<String, Object>> groupSend(@RequestBody Map<String, Object> body) {
         requireAccess();
+        accessCenterService.assertCapabilityUsable(UserContext.orgId(), "CUSTOMER_CONTACT");
         return Result.ok(service.createGroupSend(UserContext.orgId(), UserContext.userId(),
                 body == null ? Map.of() : body));
     }

@@ -2375,7 +2375,7 @@ const permRole = ref('SALES')
 // 菜单按业务分组展示，组头与全选支持半选状态；覆盖后端 MENU_CATALOG 全部菜单
 const MENU_GROUP_RULES = [
   { title: '概览与消息', paths: ['/pc/dashboard', '/pc/todos', '/pc/message-center', '/pc/reports', '/pc/month-close', '/pc/pay-reconcile', '/pc/tv'] },
-  { title: '招生与营销', paths: ['/pc/leads', '/pc/trials', '/pc/channels', '/pc/intake', '/pc/dormant', '/pc/wecom', '/pc/wecom-accounts', '/pc/quality', '/pc/scripts', '/pc/referrals', '/pc/assets', '/pc/marketing', '/pc/marketing-data'] },
+  { title: '招生与营销', paths: ['/pc/leads', '/pc/trials', '/pc/channels', '/pc/intake', '/pc/dormant', '/pc/wecom', '/pc/wecom-accounts', '/pc/wecom-ai-bot', '/pc/quality', '/pc/scripts', '/pc/referrals', '/pc/assets', '/pc/marketing', '/pc/marketing-data'] },
   { title: '教学教务', paths: ['/pc/courses', '/pc/materials', '/pc/coursewares', '/pc/lessons', '/pc/courseware-review', '/pc/courseware-logs', '/pc/classes', '/pc/schedule-board', '/pc/one-on-one'] },
   { title: '学员与家校', paths: ['/pc/students', '/pc/leave', '/pc/notices', '/pc/makeups', '/pc/student-changes', '/pc/checkin', '/pc/feedback', '/pc/homework', '/pc/album', '/pc/assessments', '/pc/assessment', '/pc/growth', '/pc/survey', '/pc/parent-meetings'] },
   { title: '财务与物资', paths: ['/pc/orders', '/pc/renewals', '/pc/promotions', '/pc/shop', '/pc/payroll', '/pc/inventory', '/pc/purchase'] },

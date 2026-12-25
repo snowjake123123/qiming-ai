@@ -36,18 +36,19 @@ public class FeatureService {
         FEATURES.put("post_assessment", "课后动态测评");
         FEATURES.put("renewal_support", "续费支撑报告");
         FEATURES.put("business_ask", "AI 经营问数");
+        FEATURES.put("wecom_ai_bot", "企微 AI 助理");
     }
 
     public enum Plan {
         BASIC("BASIC", "基础版", 5000, Set.of("courseware"),
                 "适合刚起步的单校区，线索、接待、备课与课件在线化"),
         STANDARD("STANDARD", "标准版", 20000,
-                Set.of("courseware", "ai_quality", "script_library", "multi_intake", "post_assessment"),
-                "适合成长期机构，增加企微质检、话术库、多平台接入与课后测评"),
+                Set.of("courseware", "ai_quality", "script_library", "multi_intake", "post_assessment", "wecom_ai_bot"),
+                "适合成长期机构，增加企微质检、话术库、多平台接入、课后测评与企微 AI 助理"),
         FLAGSHIP("FLAGSHIP", "旗舰版", 50000,
                 Set.of("courseware", "ai_quality", "script_library", "multi_intake", "post_assessment",
-                        "renewal_support", "business_ask"),
-                "适合多校区规模化经营，增加续费支撑与 AI 经营问数");
+                        "renewal_support", "business_ask", "wecom_ai_bot"),
+                "适合多校区规模化经营，增加续费支撑、AI 经营问数与企微 AI 助理");
 
         private final String code;
         private final String label;

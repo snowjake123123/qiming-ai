@@ -29,6 +29,9 @@ public class SysUser {
     /** 企业微信成员账号（userid），用于独立版发送 business_card 名片 */
     @TableField("wecom_userid")
     private String wecomUserId;
+    /** 当前企微绑定所属主体 CorpID，用于更换主体后识别失效绑定 */
+    @TableField("wecom_corp_id")
+    private String wecomCorpId;
     /** 企业微信名片二维码图片地址（/api/files/... 或 https://...），名片不可用时兜底发送 */
     private String wecomQrUrl;
     private String status;

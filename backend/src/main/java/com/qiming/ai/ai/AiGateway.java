@@ -25,6 +25,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Slf4j
 @Component
@@ -39,6 +41,35 @@ public class AiGateway {
     private final AiQuotaService quotaService;
 
     public record AiText(String content, String source, int promptTokens, int completionTokens) {
+    }
+
+    /** 工具调用协议：OpenAI 兼容 tools 优先，模型不支持时由调用方降级为 JSON ReAct */
+    public record ChatMessage(String role, String content, List<ToolCall> toolCalls, String toolCallId, String toolName) {
+        public static ChatMessage system(String content) {
+            return new ChatMessage("system", content, null, null, null);
+        }
+
+        public static ChatMessage user(String content) {
+            return new ChatMessage("user", content, null, null, null);
+        }
+
+        public static ChatMessage assistant(String content, List<ToolCall> toolCalls) {
+            return new ChatMessage("assistant", content, toolCalls, null, null);
+        }
+
+        public static ChatMessage tool(String toolCallId, String toolName, String content) {
+            return new ChatMessage("tool", content, null, toolCallId, toolName);
+        }
+    }
+
+    public record ToolCall(String id, String name, String arguments) {
+    }
+
+    public record ToolDef(String name, String description, String parametersJson) {
+    }
+
+    public record ChatResult(String content, List<ToolCall> toolCalls, String finishReason,
+                             int promptTokens, int completionTokens, String source, boolean toolsUnsupported) {
     }
 
     /**
@@ -132,6 +163,134 @@ public class AiGateway {
             quotaService.release(holdId, "AI 调用异常自动退回");
             throw new BizException(502, "AI 调用失败：" + e.getMessage());
         }
+    }
+
+    /**
+     * 带工具定义的一次对话调用：返回模型文本或 tool_calls。
+     * 模型返回 4xx（不支持 tools 字段）时返回 toolsUnsupported=true，由调用方切换 JSON ReAct 协议。
+     */
+    public ChatResult chatWithTools(Long orgId, Long userId, String scene, List<ChatMessage> messages,
+                                    List<ToolDef> tools, int maxTokens) {
+        int estimate = estimateTokens(messages);
+        Long holdId = quotaService.begin(orgId, userId, scene, estimate, bizTypeOf(scene), null).id();
+        AiSettings settings = settings(orgId);
+        if (!settings.configured()) {
+            quotaService.release(holdId, "未配置模型自动退回");
+            return new ChatResult(null, List.of(), "no_model", 0, 0, "TEMPLATE", false);
+        }
+        try {
+            ObjectNode body = buildChatBody(settings, messages, tools, maxTokens, false);
+            HttpResponse<String> response = post(settings, body);
+            if (response.statusCode() >= 400 && response.statusCode() < 500 && tools != null && !tools.isEmpty()) {
+                quotaService.release(holdId, "模型不支持工具调用，切换 JSON 协议");
+                log.info("ai gateway tools unsupported ({}), fallback to JSON react", response.statusCode());
+                return new ChatResult(null, List.of(), "tools_unsupported", 0, 0, "MODEL", true);
+            }
+            if (response.statusCode() >= 300) {
+                record(orgId, scene, settings.model(), 0, 0, false, "gateway " + response.statusCode());
+                log.warn("ai tool gateway {} body={}", response.statusCode(), truncate(response.body(), 200));
+                quotaService.release(holdId, "AI 调用失败自动退回");
+                return new ChatResult(null, List.of(), "error", 0, 0, "FALLBACK", false);
+            }
+            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode choice = root.path("choices").path(0);
+            JsonNode message = choice.path("message");
+            String content = message.path("content").isTextual() ? message.path("content").asText() : null;
+            List<ToolCall> calls = new ArrayList<>();
+            if (message.path("tool_calls").isArray()) {
+                for (JsonNode tc : message.path("tool_calls")) {
+                    String id = tc.path("id").asText("");
+                    String name = tc.path("function").path("name").asText("");
+                    String arguments = tc.path("function").path("arguments").asText("{}");
+                    if (!name.isBlank()) {
+                        calls.add(new ToolCall(id.isBlank() ? "call_" + System.nanoTime() : id, name, arguments));
+                    }
+                }
+            }
+            int promptTokens = root.path("usage").path("prompt_tokens").asInt(0);
+            int completionTokens = root.path("usage").path("completion_tokens").asInt(0);
+            quotaService.settle(holdId, promptTokens + completionTokens, settings.model(),
+                    promptTokens, completionTokens, "企微 AI 助理调用成功");
+            record(orgId, scene, settings.model(), promptTokens, completionTokens, true, null);
+            String finish = choice.path("finish_reason").asText("stop");
+            return new ChatResult(content, calls, finish, promptTokens, completionTokens, "MODEL", false);
+        } catch (Exception e) {
+            log.warn("ai tool call failed", e);
+            record(orgId, scene, settings.model(), 0, 0, false, truncate(e.getMessage(), 200));
+            quotaService.release(holdId, "AI 调用异常自动退回");
+            return new ChatResult(null, List.of(), "error", 0, 0, "FALLBACK", false);
+        }
+    }
+
+    private ObjectNode buildChatBody(AiSettings settings, List<ChatMessage> messages, List<ToolDef> tools,
+                                     int maxTokens, boolean jsonMode) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("model", settings.model());
+        body.put("temperature", settings.temperature());
+        body.put("max_tokens", Math.max(settings.maxTokens(), maxTokens));
+        if (settings.baseUrl() != null && settings.baseUrl().contains("volces.com")) {
+            body.putObject("thinking").put("type", "disabled");
+        }
+        if (jsonMode) {
+            body.putObject("response_format").put("type", "json_object");
+        }
+        ArrayNode messageNodes = body.putArray("messages");
+        for (ChatMessage msg : messages) {
+            ObjectNode node = messageNodes.addObject();
+            node.put("role", msg.role());
+            if ("assistant".equals(msg.role()) && msg.toolCalls() != null && !msg.toolCalls().isEmpty()) {
+                if (msg.content() != null && !msg.content().isBlank()) {
+                    node.put("content", msg.content());
+                } else {
+                    node.putNull("content");
+                }
+                ArrayNode callNodes = node.putArray("tool_calls");
+                for (ToolCall call : msg.toolCalls()) {
+                    ObjectNode callNode = callNodes.addObject();
+                    callNode.put("id", call.id());
+                    callNode.put("type", "function");
+                    ObjectNode fn = callNode.putObject("function");
+                    fn.put("name", call.name());
+                    fn.put("arguments", call.arguments() == null ? "{}" : call.arguments());
+                }
+            } else if ("tool".equals(msg.role())) {
+                node.put("tool_call_id", msg.toolCallId() == null ? "" : msg.toolCallId());
+                node.put("content", msg.content() == null ? "" : msg.content());
+            } else {
+                node.put("content", msg.content() == null ? "" : msg.content());
+            }
+        }
+        if (tools != null && !tools.isEmpty()) {
+            ArrayNode toolNodes = body.putArray("tools");
+            for (ToolDef tool : tools) {
+                ObjectNode toolNode = toolNodes.addObject();
+                toolNode.put("type", "function");
+                ObjectNode fn = toolNode.putObject("function");
+                fn.put("name", tool.name());
+                fn.put("description", tool.description());
+                try {
+                    fn.set("parameters", objectMapper.readTree(tool.parametersJson()));
+                } catch (Exception e) {
+                    fn.set("parameters", objectMapper.createObjectNode().put("type", "object"));
+                }
+            }
+        }
+        return body;
+    }
+
+    private int estimateTokens(List<ChatMessage> messages) {
+        int chars = 0;
+        if (messages != null) {
+            for (ChatMessage msg : messages) {
+                chars += msg.content() == null ? 0 : msg.content().length();
+                if (msg.toolCalls() != null) {
+                    for (ToolCall call : msg.toolCalls()) {
+                        chars += call.arguments() == null ? 0 : call.arguments().length();
+                    }
+                }
+            }
+        }
+        return (int) Math.max(200, chars * 0.75 + 500);
     }
 
     /**
@@ -311,7 +470,8 @@ public class AiGateway {
             case "homework_review", "checkin_comment", "checkin_comment_image", "checkin_audio", "quiz_voice" -> "HOMEWORK";
             case "quiz_generate", "quiz_comment", "assessment_review" -> "ASSESSMENT";
             case "feedback_draft", "student_report", "renewal_plan" -> "TEACHING";
-            case "business_ask", "risk_alerts", "morning_brief", "marketing_script", "announcement" -> "OPERATION";
+            case "business_ask", "risk_alerts", "morning_brief", "marketing_script", "announcement",
+                 "wecom_bot_chat" -> "OPERATION";
             default -> "AI";
         };
     }
