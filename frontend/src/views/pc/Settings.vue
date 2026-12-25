@@ -2379,7 +2379,7 @@ const MENU_GROUP_RULES = [
   { title: '教学教务', paths: ['/pc/courses', '/pc/materials', '/pc/coursewares', '/pc/lessons', '/pc/courseware-review', '/pc/courseware-logs', '/pc/classes', '/pc/schedule-board', '/pc/one-on-one'] },
   { title: '学员与家校', paths: ['/pc/students', '/pc/leave', '/pc/notices', '/pc/makeups', '/pc/student-changes', '/pc/checkin', '/pc/feedback', '/pc/homework', '/pc/album', '/pc/assessments', '/pc/assessment', '/pc/growth', '/pc/survey', '/pc/parent-meetings'] },
   { title: '财务与物资', paths: ['/pc/orders', '/pc/renewals', '/pc/promotions', '/pc/shop', '/pc/payroll', '/pc/inventory', '/pc/purchase'] },
-  { title: '组织与系统', paths: ['/pc/campuses', '/pc/staff', '/pc/wechat-mp', '/pc/knowledge', '/pc/import', '/pc/credits', '/pc/settings', '/pc/platform'] }
+  { title: '组织与系统', paths: ['/pc/campuses', '/pc/departments', '/pc/staff', '/pc/wechat-mp', '/pc/knowledge', '/pc/import', '/pc/credits', '/pc/settings', '/pc/platform'] }
 ]
 const permMenuGroups = computed(() => {
   const groups = MENU_GROUP_RULES.map((rule) => ({

@@ -123,7 +123,7 @@
               当前员工均未加入企业微信客户联系使用范围，或成员账号与企业微信不一致，请先在企业微信管理后台「客户与上下游 → 客户联系 → 使用范围」中添加成员，再重新打开本页面。
             </div>
             <div v-else class="staff-empty">
-              还没有填写企业微信成员账号的在职员工，请先到「角色与员工」补充，或点击「从企微同步成员」自动获取
+              还没有填写企业微信成员账号的在职员工，请先到「角色与员工」补充，或点击「同步企微组织与成员」自动获取
             </div>
             <div v-if="outOfScopeStaff.length" class="field-note" style="color: var(--cinnabar)">
               已按企业微信客户联系使用范围（get_follow_user_list）过滤，未展示：{{ outOfScopeStaff.map(s => s.name + '（' + s.wecomUserId + '）').join('、') }}

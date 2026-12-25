@@ -452,6 +452,7 @@ const navGroups = [
         title: '校区与权限',
         items: [
           { path: '/pc/campuses', label: '校区管理', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] },
+          { path: '/pc/departments', label: '部门管理', icon: 'grid', roles: ['BOSS', 'PLATFORM_ADMIN'] },
           { path: '/pc/staff', label: '角色与员工', icon: 'students', roles: ['BOSS', 'PLATFORM_ADMIN'] },
           { path: '/pc/settings', label: '系统设置', icon: 'work', roles: ['BOSS', 'PLATFORM_ADMIN'] }
         ]

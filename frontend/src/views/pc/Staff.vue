@@ -6,7 +6,7 @@
         <div class="page-sub">按校区维护员工账号并分配角色；角色决定账号可见菜单与数据范围，人员必须归属到具体校区</div>
       </div>
       <div class="page-actions">
-        <button class="btn btn-sm" @click="memberSyncOpen = true"><Icon name="renew" :size="14" /> 从企微同步成员</button>
+        <button class="btn btn-sm" @click="memberSyncOpen = true"><Icon name="renew" :size="14" /> 同步企微组织与成员</button>
         <button class="btn btn-sm" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
         <button class="btn btn-sm btn-primary" v-action="'staff.create'" @click="openCreate"><Icon name="plus" :size="14" /> 新增员工</button>
       </div>
@@ -51,6 +51,15 @@
             <option v-for="r in roles" :key="r.code" :value="r.code">{{ r.name }}</option>
           </select>
         </div>
+        <div class="field" style="width: 170px">
+          <label>部门</label>
+          <select v-model="filter.departmentId" class="select">
+            <option value="">全部部门</option>
+            <option v-for="d in departments" :key="d.id" :value="String(d.id)">
+              {{ d.depth > 0 ? '　'.repeat(d.depth) + '└ ' : '' }}{{ d.name }}
+            </option>
+          </select>
+        </div>
         <div class="field" style="flex: 1; min-width: 180px">
           <label>搜索</label>
           <input v-model.trim="filter.keyword" class="input" placeholder="姓名 / 账号 / 手机号" @keyup.enter="load" />
@@ -70,6 +79,7 @@
             <th>角色</th>
             <th>职位</th>
             <th>所属校区</th>
+            <th>所属部门</th>
             <th>手机号</th>
             <th>状态</th>
             <th>最近登录</th>
@@ -83,6 +93,7 @@
             <td><span class="tag tag-plain">{{ item.roleName }}</span></td>
             <td class="small">{{ item.title || '—' }}</td>
             <td class="small">{{ item.campusName || '总部' }}</td>
+            <td class="small">{{ item.departmentName || '—' }}</td>
             <td class="small mono">{{ item.phone || '—' }}</td>
             <td>
               <span class="tag" :class="item.status === 'ACTIVE' ? 'tag-jade' : 'tag-plain'">
@@ -112,7 +123,7 @@
             </td>
           </tr>
           <tr v-if="!items.length">
-            <td colspan="9">
+            <td colspan="10">
               <div class="empty">
                 <b>还没有员工</b>
                 点右上角「新增员工」，给员工开通账号并选择角色与所属校区
@@ -216,9 +227,21 @@
         </div>
         <div class="field-row">
           <div class="field">
+            <label>所属部门（可选）</label>
+            <select v-model="form.departmentId" class="select">
+              <option :value="null">不指定部门</option>
+              <option v-for="d in formDepartmentOptions" :key="d.id" :value="d.id">
+                {{ d.depth > 0 ? '　'.repeat(d.depth) + '└ ' : '' }}{{ d.name }}
+              </option>
+            </select>
+            <div class="field-hint">先选校区再选部门；部门可在「部门管理」维护，或从企微通讯录自动同步。</div>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
             <label>企业微信成员账号（可选）</label>
             <input v-model.trim="form.wecomUserId" class="input" placeholder="企业微信成员账号 userid，如 zhangsan" />
-            <div class="field-hint">用于给家长发送企业微信名片（business_card）、客户联系接待与群发，需员工在「客户联系」使用范围内；也可点击页面右上角「从企微同步成员」自动匹配。</div>
+            <div class="field-hint">用于给家长发送企业微信名片（business_card）、客户联系接待与群发，需员工在「客户联系」使用范围内；也可点击页面右上角「同步企微组织与成员」自动匹配并配置部门-校区映射。</div>
           </div>
           <div class="field">
             <label>企业微信名片二维码（可选）</label>
@@ -325,7 +348,7 @@
       </div>
     </Drawer>
 
-    <WecomMemberSyncDrawer :open="memberSyncOpen" @close="memberSyncOpen = false" @synced="load" />
+    <WecomMemberSyncDrawer :open="memberSyncOpen" @close="memberSyncOpen = false" @synced="loadAllAfterSync" />
 
     <Toast :text="toast" />
   </div>
@@ -343,17 +366,18 @@ const loading = ref(false)
 const saving = ref(false)
 const items = ref([])
 const campuses = ref([])
+const departments = ref([])
 const roles = ref([])
 const summary = ref({})
 const toast = ref('')
 const formOpen = ref(false)
 const memberSyncOpen = ref(false)
 const statusLocked = ref(false)
-const filter = reactive({ campusId: '', role: 'ALL', keyword: '' })
+const filter = reactive({ campusId: '', role: 'ALL', departmentId: '', keyword: '' })
 const form = reactive({
   id: null, name: '', username: '', role: 'SALES', title: '', phone: '',
   wecomUserId: '', wecomQrUrl: '',
-  campusId: null, password: '', status: 'ACTIVE'
+  campusId: null, departmentId: null, password: '', status: 'ACTIVE'
 })
 const qrInput = ref(null)
 const qrUploading = ref(false)
@@ -367,6 +391,11 @@ const handoverPreview = ref(null)
 const handoverForm = reactive({ toUserId: null, scopes: [], reason: '' })
 
 const campusCounts = computed(() => summary.value.campusCounts || [])
+// 部门下拉按当前表单所选校区过滤：未指定校区的部门通用，保留当前已选部门避免编辑时丢失
+const formDepartmentOptions = computed(() => departments.value.filter((d) => {
+  if (form.id && d.id === form.departmentId) return true
+  return !d.campusId || !form.campusId || d.campusId === form.campusId
+}))
 const handoverItems = computed(() => handoverPreview.value?.items || [])
 const receivers = computed(() => allStaff.value.filter(
   (item) => item.status === 'ACTIVE' && item.id !== handoverTarget.value?.id
@@ -387,6 +416,7 @@ const load = async () => {
     const data = await api.staff({
       campusId: filter.campusId || undefined,
       role: filter.role === 'ALL' ? undefined : filter.role,
+      departmentId: filter.departmentId || undefined,
       keyword: filter.keyword || undefined
     })
     items.value = data.items || []
@@ -403,8 +433,18 @@ const load = async () => {
 const resetFilter = () => {
   filter.campusId = ''
   filter.role = 'ALL'
+  filter.departmentId = ''
   filter.keyword = ''
   load()
+}
+
+const loadDepartments = async () => {
+  try {
+    const data = await api.departments()
+    departments.value = data?.items || []
+  } catch (e) {
+    departments.value = []
+  }
 }
 
 const openCreate = () => {
@@ -414,7 +454,7 @@ const openCreate = () => {
   Object.assign(form, {
     id: null, name: '', username: '', role: 'SALES', title: '', phone: '',
     wecomUserId: '', wecomQrUrl: '',
-    campusId: fallback, password: '', status: 'ACTIVE'
+    campusId: fallback, departmentId: null, password: '', status: 'ACTIVE'
   })
   statusLocked.value = false
   formOpen.value = true
@@ -431,6 +471,7 @@ const openEdit = (item) => {
     wecomUserId: item.wecomUserId || '',
     wecomQrUrl: item.wecomQrUrl || '',
     campusId: item.campusId ?? null,
+    departmentId: item.departmentId ?? null,
     password: '',
     status: item.status || 'ACTIVE'
   })
@@ -466,7 +507,8 @@ const submit = async () => {
       await api.updateStaff(form.id, {
         name: form.name, role: form.role, title: form.title, phone: form.phone,
         wecomUserId: form.wecomUserId, wecomQrUrl: form.wecomQrUrl,
-        campusId: form.campusId, password: form.password || null,
+        campusId: form.campusId, departmentId: form.departmentId || 0,
+        password: form.password || null,
         status: statusLocked.value ? undefined : form.status
       })
       notify('员工信息已更新')
@@ -474,7 +516,8 @@ const submit = async () => {
       await api.createStaff({
         name: form.name, username: form.username, role: form.role, title: form.title,
         phone: form.phone, wecomUserId: form.wecomUserId, wecomQrUrl: form.wecomQrUrl,
-        campusId: form.campusId, password: form.password
+        campusId: form.campusId, departmentId: form.departmentId || 0,
+        password: form.password
       })
       notify('员工已创建')
     }
@@ -581,8 +624,12 @@ const loadAllStaff = async () => {
   } catch (e) { /* 无权限时忽略 */ }
 }
 
+const loadAllAfterSync = async () => {
+  await Promise.all([load(), loadAllStaff(), loadDepartments()])
+}
+
 onMounted(async () => {
-  await Promise.all([load(), loadHandovers(), loadAllStaff()])
+  await Promise.all([load(), loadHandovers(), loadAllStaff(), loadDepartments()])
 })
 </script>
 

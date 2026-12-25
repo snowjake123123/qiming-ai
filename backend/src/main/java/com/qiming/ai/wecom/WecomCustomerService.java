@@ -20,6 +20,8 @@ import com.qiming.ai.entity.WecomCustomerContact;
 import com.qiming.ai.entity.WecomCustomerEvent;
 import com.qiming.ai.entity.WecomGroupSendResult;
 import com.qiming.ai.entity.WecomGroupSendTask;
+import com.qiming.ai.entity.WecomInheritBatch;
+import com.qiming.ai.entity.WecomInheritItem;
 import com.qiming.ai.entity.WecomProviderAuth;
 import com.qiming.ai.mapper.LeadIntentLogMapper;
 import com.qiming.ai.mapper.LeadMapper;
@@ -31,9 +33,12 @@ import com.qiming.ai.mapper.WecomCustomerContactMapper;
 import com.qiming.ai.mapper.WecomCustomerEventMapper;
 import com.qiming.ai.mapper.WecomGroupSendResultMapper;
 import com.qiming.ai.mapper.WecomGroupSendTaskMapper;
+import com.qiming.ai.mapper.WecomInheritBatchMapper;
+import com.qiming.ai.mapper.WecomInheritItemMapper;
 import com.qiming.ai.service.TodoService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -84,6 +89,8 @@ public class WecomCustomerService {
     private final WecomCustomerEventMapper eventMapper;
     private final WecomGroupSendTaskMapper groupTaskMapper;
     private final WecomGroupSendResultMapper groupResultMapper;
+    private final WecomInheritBatchMapper inheritBatchMapper;
+    private final WecomInheritItemMapper inheritItemMapper;
     private final WecomConfigMapper wecomConfigMapper;
     private final MktChannelMapper channelMapper;
     private final LeadMapper leadMapper;
@@ -2181,6 +2188,758 @@ public class WecomCustomerService {
         Map<String, SysUser> staffMap = staffByWecomUserIds(orgId, singleStaffSet(task.getSenderUserId()));
         remindStaff(orgId, task, staffMap.get(task.getSenderUserId()));
         return Map.of("reminded", true, "message", "已提醒执行员工在企业微信客户端确认发送");
+    }
+
+    // ==================== 企微客户 / 客户群继承（离职继承 / 在职继承） ====================
+
+    private static final String INHERIT_RESIGNED = "RESIGNED";
+    private static final String INHERIT_ON_JOB = "ON_JOB";
+
+    public Map<String, Object> inheritPreview(Long orgId, Map<String, Object> body) {
+        Long handoverStaffId = longValue(body == null ? null : body.get("handoverStaffId"));
+        String inheritType = normalizeInheritType(body == null ? null : body.get("inheritType"));
+        SysUser handover = requireInheritStaff(orgId, handoverStaffId, "原员工");
+        String handoverUserId = safe(handover.getWecomUserId()).trim();
+        if (handoverUserId.isEmpty()) {
+            throw new BizException("原员工未绑定企业微信成员账号");
+        }
+        WecomCustomerConfig config = requireApiConfig(orgId);
+        String token = customerToken(config);
+        Set<String> externalIds = new LinkedHashSet<>();
+        try {
+            if (INHERIT_RESIGNED.equals(inheritType)) {
+                collectUnassignedExternalIds(token, handoverUserId, externalIds);
+            } else {
+                collectExternalIdsByUser(token, handoverUserId, externalIds);
+            }
+        } catch (BizException e) {
+            throw new BizException("读取待继承客户失败：" + e.getMessage());
+        }
+        Map<String, WecomCustomerContact> contactByExternal = new LinkedHashMap<>();
+        for (WecomCustomerContact contact : contactMapper.selectList(new LambdaQueryWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getOrgId, orgId)
+                .eq(WecomCustomerContact::getStaffUserId, handoverUserId)
+                .in(WecomCustomerContact::getStatus, List.of(STATUS_ACTIVE, "PENDING_VERIFY")))) {
+            WecomCustomerContact current = contactByExternal.get(contact.getExternalUserId());
+            if (current == null || !STATUS_ACTIVE.equals(current.getStatus())) {
+                contactByExternal.put(contact.getExternalUserId(), contact);
+            }
+        }
+        List<Long> leadIds = contactByExternal.values().stream().map(WecomCustomerContact::getLeadId)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, Lead> leads = new LinkedHashMap<>();
+        if (!leadIds.isEmpty()) {
+            for (Lead lead : leadMapper.selectBatchIds(leadIds)) {
+                leads.put(lead.getId(), lead);
+            }
+        }
+        List<Map<String, Object>> customers = new ArrayList<>();
+        for (String externalId : externalIds) {
+            WecomCustomerContact contact = contactByExternal.get(externalId);
+            Lead lead = contact == null || contact.getLeadId() == null ? null : leads.get(contact.getLeadId());
+            String title = lead == null ? "" : (notBlank(lead.getParentName()) ? lead.getParentName()
+                    : (notBlank(lead.getChildName()) ? lead.getChildName() : ""));
+            if (title.isBlank()) {
+                title = contact == null ? "" : safe(contact.getName());
+            }
+            if (title.isBlank()) {
+                title = "客户 " + externalId.substring(Math.max(0, externalId.length() - 6));
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("externalUserId", externalId);
+            row.put("title", title);
+            row.put("contactId", contact == null ? null : contact.getId());
+            row.put("leadId", contact == null ? null : contact.getLeadId());
+            row.put("childName", lead == null ? "" : safe(lead.getChildName()));
+            row.put("parentName", lead == null ? "" : safe(lead.getParentName()));
+            row.put("phone", lead == null ? (contact == null ? "" : safe(contact.getPhone())) : safe(lead.getPhone()));
+            row.put("stage", lead == null ? "" : safe(lead.getStage()));
+            row.put("signed", lead != null && "SIGNED".equalsIgnoreCase(safe(lead.getStage())));
+            customers.add(row);
+        }
+        List<Map<String, Object>> groups = new ArrayList<>();
+        String groupError = "";
+        try {
+            collectInheritGroupChats(token, handoverUserId, groups);
+        } catch (BizException e) {
+            groupError = e.getMessage();
+        }
+        Map<String, Object> counts = new LinkedHashMap<>();
+        counts.put("customerCount", customers.size());
+        counts.put("groupCount", groups.size());
+        Set<String> alternateIds = new LinkedHashSet<>();
+        try {
+            if (INHERIT_RESIGNED.equals(inheritType)) {
+                collectExternalIdsByUser(token, handoverUserId, alternateIds);
+            } else {
+                collectUnassignedExternalIds(token, handoverUserId, alternateIds);
+            }
+        } catch (Exception ignored) {
+            // 另一类接口仅用于诊断提示，失败不影响当前预览
+        }
+        Long platformCount = contactMapper.selectCount(new LambdaQueryWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getOrgId, orgId)
+                .eq(WecomCustomerContact::getStaffUserId, handoverUserId)
+                .eq(WecomCustomerContact::getStatus, STATUS_ACTIVE));
+        long platformCustomerCount = platformCount == null ? 0L : platformCount;
+        List<String> warnings = new ArrayList<>();
+        if (externalIds.isEmpty()) {
+            if (!alternateIds.isEmpty()) {
+                warnings.add(INHERIT_RESIGNED.equals(inheritType)
+                        ? "该员工在企微客户列表（在职状态）中有 " + alternateIds.size() + " 位客户，请改选「在职继承」再预览"
+                        : "该员工在企微待分配离职成员列表中有 " + alternateIds.size() + " 位客户，请改选「离职继承」再预览");
+            }
+            if (platformCustomerCount > 0) {
+                warnings.add("平台有 " + platformCustomerCount + " 条该员工的企微客户关系记录，但企微接口未返回客户："
+                        + "请确认员工在客户联系使用范围、客户已在企微确认为客户，或客户已删除/转出");
+            } else {
+                warnings.add("该员工在平台没有企微客户联系关系记录；继承只针对企业微信「客户联系」外部联系人，"
+                        + "不包含线索池线索、微信客服会话客户或普通微信好友");
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("inheritType", inheritType);
+        result.put("handoverStaffId", handover.getId());
+        result.put("handoverName", safe(handover.getName()));
+        result.put("handoverUserId", handoverUserId);
+        result.put("customers", customers);
+        result.put("groups", groups);
+        result.put("counts", counts);
+        result.put("groupError", groupError);
+        result.put("warnings", warnings);
+        result.put("apiCustomerCount", externalIds.size());
+        result.put("platformCustomerCount", platformCustomerCount);
+        result.put("otherTypeCount", alternateIds.size());
+        return result;
+    }
+
+    public Map<String, Object> createInheritBatch(Long orgId, Long operatorId, Map<String, Object> body) {
+        Long handoverStaffId = longValue(body == null ? null : body.get("handoverStaffId"));
+        Long takeoverStaffId = longValue(body == null ? null : body.get("takeoverStaffId"));
+        String inheritType = normalizeInheritType(body == null ? null : body.get("inheritType"));
+        if (handoverStaffId == null || takeoverStaffId == null) {
+            throw new BizException("请选择原员工和接替员工");
+        }
+        if (Objects.equals(handoverStaffId, takeoverStaffId)) {
+            throw new BizException("原员工和接替员工不能是同一人");
+        }
+        SysUser handover = requireInheritStaff(orgId, handoverStaffId, "原员工");
+        SysUser takeover = requireInheritStaff(orgId, takeoverStaffId, "接替员工");
+        if ("DISABLED".equalsIgnoreCase(safe(takeover.getStatus()))) {
+            throw new BizException("接替员工已停用，请选择在职员工");
+        }
+        String takeoverRole = safe(takeover.getRole()).toUpperCase();
+        if (List.of("PARENT", "PLATFORM_ADMIN").contains(takeoverRole)) {
+            throw new BizException("接替员工必须是机构在职员工");
+        }
+        String handoverUserId = safe(handover.getWecomUserId()).trim();
+        String takeoverUserId = safe(takeover.getWecomUserId()).trim();
+        if (handoverUserId.isEmpty()) {
+            throw new BizException("原员工未绑定企业微信成员账号");
+        }
+        if (takeoverUserId.isEmpty()) {
+            throw new BizException("接替员工未绑定企业微信成员账号");
+        }
+        if (handoverUserId.equals(takeoverUserId)) {
+            throw new BizException("原员工与接替员工绑定的是同一个企业微信成员账号（" + handoverUserId
+                    + "），请先修正成员映射或选择其他接替员工");
+        }
+        WecomCustomerConfig config = requireApiConfig(orgId);
+        String token = customerToken(config);
+        Map<String, Object> preview = inheritPreview(orgId, body);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> previewCustomers = (List<Map<String, Object>>) preview.get("customers");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> previewGroups = (List<Map<String, Object>>) preview.get("groups");
+        if (previewCustomers.isEmpty() && previewGroups.isEmpty()) {
+            throw new BizException("当前没有可继承的客户或客户群");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        WecomInheritBatch batch = new WecomInheritBatch();
+        batch.setOrgId(orgId);
+        batch.setInheritType(inheritType);
+        batch.setHandoverUserid(handoverUserId);
+        batch.setHandoverStaffId(handoverStaffId);
+        batch.setHandoverName(safe(handover.getName()));
+        batch.setTakeoverUserid(takeoverUserId);
+        batch.setTakeoverStaffId(takeoverStaffId);
+        batch.setTakeoverName(safe(takeover.getName()));
+        batch.setStatus("PROCESSING");
+        batch.setCustomerTotal(0);
+        batch.setCustomerSuccess(0);
+        batch.setCustomerWaiting(0);
+        batch.setCustomerRefused(0);
+        batch.setCustomerFailed(0);
+        batch.setGroupTotal(0);
+        batch.setGroupSuccess(0);
+        batch.setGroupFailed(0);
+        batch.setCreatedBy(operatorId);
+        batch.setCreatedAt(now);
+        batch.setUpdatedAt(now);
+        inheritBatchMapper.insert(batch);
+
+        Map<String, Map<String, Object>> previewByExternal = new LinkedHashMap<>();
+        for (Map<String, Object> row : previewCustomers) {
+            String ext = safe(String.valueOf(row.get("externalUserId"))).trim();
+            if (!ext.isEmpty()) {
+                previewByExternal.put(ext, row);
+            }
+            Long leadId = longValue(row.get("leadId"));
+            if (leadId != null) {
+                transferLeadOwner(orgId, leadId, takeoverStaffId, now);
+            }
+        }
+        // 离职员工名下待确认的企微群发任务无法再由原员工确认，统一置为过期
+        if (INHERIT_RESIGNED.equals(inheritType)) {
+            groupTaskMapper.update(null, new LambdaUpdateWrapper<WecomGroupSendTask>()
+                    .eq(WecomGroupSendTask::getOrgId, orgId)
+                    .eq(WecomGroupSendTask::getSenderUserId, handoverUserId)
+                    .in(WecomGroupSendTask::getStatus, List.of("WAITING_STAFF_CONFIRM", "SENDING"))
+                    .set(WecomGroupSendTask::getStatus, "EXPIRED")
+                    .set(WecomGroupSendTask::getUpdatedAt, now));
+        }
+        // 分配客户（每批最多 100 个）
+        List<String> externalIds = previewCustomers.stream()
+                .map(row -> safe(String.valueOf(row.get("externalUserId"))).trim())
+                .filter(id -> !id.isEmpty()).distinct().toList();
+        for (int from = 0; from < externalIds.size(); from += GROUP_SEND_BATCH_LIMIT) {
+            List<String> chunk = externalIds.subList(from, Math.min(externalIds.size(), from + GROUP_SEND_BATCH_LIMIT));
+            ObjectNode req = objectMapper.createObjectNode();
+            req.put("handover_userid", handoverUserId);
+            req.put("takeover_userid", takeoverUserId);
+            ArrayNode array = req.putArray("external_userid");
+            chunk.forEach(array::add);
+            String path = INHERIT_RESIGNED.equals(inheritType)
+                    ? "/externalcontact/resigned/transfer_customer" : "/externalcontact/transfer_customer";
+            Map<String, String> failMap = new LinkedHashMap<>();
+            try {
+                JsonNode data = callPost(token, path, req);
+                for (JsonNode node : data.path("customer")) {
+                    String ext = node.path("external_userid").asText("");
+                    int errcode = node.path("errcode").asInt(0);
+                    if (!ext.isEmpty() && errcode != 0) {
+                        failMap.put(ext, customerError(errcode, node.path("errmsg").asText("")));
+                    }
+                }
+                for (JsonNode node : data.path("fail_list")) {
+                    String ext = node.isTextual() ? node.asText("") : node.path("external_userid").asText("");
+                    if (!ext.isEmpty()) {
+                        failMap.putIfAbsent(ext, "企业微信拒绝分配该客户");
+                    }
+                }
+            } catch (BizException e) {
+                for (String ext : chunk) {
+                    failMap.put(ext, e.getMessage());
+                }
+            }
+            for (String ext : chunk) {
+                Map<String, Object> info = previewByExternal.get(ext);
+                WecomInheritItem item = new WecomInheritItem();
+                item.setOrgId(orgId);
+                item.setBatchId(batch.getId());
+                item.setItemType("CUSTOMER");
+                item.setTargetId(ext);
+                item.setTitle(info == null ? "客户 " + ext.substring(Math.max(0, ext.length() - 6))
+                        : safe(String.valueOf(info.get("title"))));
+                item.setLeadId(info == null ? null : longValue(info.get("leadId")));
+                item.setContactId(info == null ? null : longValue(info.get("contactId")));
+                item.setStatus(failMap.containsKey(ext) ? "FAILED" : "WAITING");
+                item.setFailReason(failMap.getOrDefault(ext, ""));
+                item.setCreatedAt(now);
+                item.setUpdatedAt(now);
+                inheritItemMapper.insert(item);
+            }
+        }
+        // 分配客户群（每批最多 100 个）
+        List<Map<String, Object>> groups = previewGroups;
+        List<String> chatIds = groups.stream()
+                .map(row -> safe(String.valueOf(row.get("chatId"))).trim())
+                .filter(id -> !id.isEmpty()).distinct().toList();
+        Map<String, String> groupTitleById = new LinkedHashMap<>();
+        for (Map<String, Object> row : groups) {
+            String chatId = safe(String.valueOf(row.get("chatId"))).trim();
+            if (!chatId.isEmpty()) {
+                groupTitleById.put(chatId, safe(String.valueOf(row.get("title"))));
+            }
+        }
+        for (int from = 0; from < chatIds.size(); from += GROUP_SEND_BATCH_LIMIT) {
+            List<String> chunk = chatIds.subList(from, Math.min(chatIds.size(), from + GROUP_SEND_BATCH_LIMIT));
+            ObjectNode req = objectMapper.createObjectNode();
+            ArrayNode list = req.putArray("chat_id_list");
+            chunk.forEach(list::add);
+            req.put("new_owner", takeoverUserId);
+            String path = INHERIT_RESIGNED.equals(inheritType)
+                    ? "/externalcontact/resigned/transfer_groupchat" : "/externalcontact/groupchat/onjob_transfer";
+            Map<String, String> failMap = new LinkedHashMap<>();
+            try {
+                JsonNode data = callPost(token, path, req);
+                for (JsonNode node : data.path("failed")) {
+                    String chatId = node.path("chat_id").asText("");
+                    if (!chatId.isEmpty()) {
+                        int errcode = node.path("errcode").asInt(0);
+                        failMap.put(chatId, "客户群继承失败" + (errcode != 0 ? "（错误码 " + errcode + "）" : ""));
+                    }
+                }
+            } catch (BizException e) {
+                for (String chatId : chunk) {
+                    failMap.put(chatId, e.getMessage());
+                }
+            }
+            for (String chatId : chunk) {
+                WecomInheritItem item = new WecomInheritItem();
+                item.setOrgId(orgId);
+                item.setBatchId(batch.getId());
+                item.setItemType("GROUP");
+                item.setTargetId(chatId);
+                String title = groupTitleById.getOrDefault(chatId, "");
+                item.setTitle(title.isBlank() ? "客户群 " + chatId.substring(Math.max(0, chatId.length() - 6)) : title);
+                item.setStatus(failMap.containsKey(chatId) ? "FAILED" : "SUCCESS");
+                item.setFailReason(failMap.getOrDefault(chatId, ""));
+                item.setTakeoverTime(failMap.containsKey(chatId) ? null : now);
+                item.setCreatedAt(now);
+                item.setUpdatedAt(now);
+                inheritItemMapper.insert(item);
+            }
+        }
+        recomputeInheritBatch(orgId, batch.getId());
+        Map<String, Object> detail = inheritBatchDetail(orgId, batch.getId());
+        detail.put("message", "已发起企微继承：客户 " + externalIds.size() + " 位、客户群 " + chatIds.size()
+                + " 个；客户需在微信确认或等待自动接替，可稍后同步结果");
+        return detail;
+    }
+
+    public List<Map<String, Object>> listInheritBatches(Long orgId) {
+        List<WecomInheritBatch> batches = inheritBatchMapper.selectList(new LambdaQueryWrapper<WecomInheritBatch>()
+                .eq(WecomInheritBatch::getOrgId, orgId)
+                .orderByDesc(WecomInheritBatch::getId)
+                .last("limit 50"));
+        return batches.stream().map(this::inheritBatchView).toList();
+    }
+
+    public Map<String, Object> inheritBatchDetail(Long orgId, Long batchId) {
+        WecomInheritBatch batch = requireInheritBatch(orgId, batchId);
+        Map<String, Object> view = inheritBatchView(batch);
+        List<WecomInheritItem> items = inheritItemMapper.selectList(new LambdaQueryWrapper<WecomInheritItem>()
+                .eq(WecomInheritItem::getOrgId, orgId)
+                .eq(WecomInheritItem::getBatchId, batchId)
+                .orderByAsc(WecomInheritItem::getId));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (WecomInheritItem item : items) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", item.getId());
+            row.put("itemType", safe(item.getItemType()));
+            row.put("targetId", safe(item.getTargetId()));
+            row.put("title", safe(item.getTitle()));
+            row.put("leadId", item.getLeadId());
+            row.put("contactId", item.getContactId());
+            row.put("status", safe(item.getStatus()));
+            row.put("takeoverTime", item.getTakeoverTime());
+            row.put("failReason", safe(item.getFailReason()));
+            row.put("updatedAt", item.getUpdatedAt());
+            rows.add(row);
+        }
+        view.put("items", rows);
+        return view;
+    }
+
+    public Map<String, Object> syncInheritBatch(Long orgId, Long batchId) {
+        WecomInheritBatch batch = requireInheritBatch(orgId, batchId);
+        WecomCustomerConfig config = requireApiConfig(orgId);
+        String token = customerToken(config);
+        List<WecomInheritItem> items = inheritItemMapper.selectList(new LambdaQueryWrapper<WecomInheritItem>()
+                .eq(WecomInheritItem::getOrgId, orgId)
+                .eq(WecomInheritItem::getBatchId, batchId));
+        boolean hasWaiting = items.stream().anyMatch(item -> "CUSTOMER".equals(item.getItemType())
+                && "WAITING".equals(item.getStatus()));
+        if (hasWaiting) {
+            Map<String, JsonNode> resultMap = fetchInheritTransferResult(token, batch);
+            for (WecomInheritItem item : items) {
+                if (!"CUSTOMER".equals(item.getItemType()) || !"WAITING".equals(item.getStatus())) {
+                    continue;
+                }
+                JsonNode node = resultMap.get(item.getTargetId());
+                if (node != null) {
+                    applyInheritTransferStatus(orgId, batch, item, node);
+                }
+            }
+        }
+        recomputeInheritBatch(orgId, batchId);
+        return inheritBatchDetail(orgId, batchId);
+    }
+
+    @Scheduled(fixedDelay = 600000, initialDelay = 180000)
+    public void scheduledSyncInheritBatches() {
+        List<WecomInheritBatch> batches = inheritBatchMapper.selectList(new LambdaQueryWrapper<WecomInheritBatch>()
+                .eq(WecomInheritBatch::getStatus, "PROCESSING")
+                .orderByAsc(WecomInheritBatch::getId)
+                .last("limit 50"));
+        for (WecomInheritBatch batch : batches) {
+            try {
+                syncInheritBatch(batch.getOrgId(), batch.getId());
+            } catch (Exception e) {
+                log.debug("scheduled wecom inherit sync skipped batch={} org={}: {}",
+                        batch.getId(), batch.getOrgId(), e.getMessage());
+            }
+        }
+    }
+
+    private Map<String, JsonNode> fetchInheritTransferResult(String token, WecomInheritBatch batch) {
+        Map<String, JsonNode> map = new LinkedHashMap<>();
+        String cursor = "";
+        String path = INHERIT_RESIGNED.equals(batch.getInheritType())
+                ? "/externalcontact/resigned/transfer_result" : "/externalcontact/transfer_result";
+        for (int page = 0; page < 20; page++) {
+            ObjectNode req = objectMapper.createObjectNode();
+            req.put("handover_userid", safe(batch.getHandoverUserid()));
+            req.put("takeover_userid", safe(batch.getTakeoverUserid()));
+            req.put("cursor", cursor);
+            JsonNode data = callPost(token, path, req);
+            for (JsonNode node : data.path("customer")) {
+                String ext = node.path("external_userid").asText("");
+                if (!ext.isEmpty()) {
+                    map.put(ext, node);
+                }
+            }
+            String next = data.path("next_cursor").asText("");
+            if (next.isEmpty() || next.equals(cursor)) {
+                break;
+            }
+            cursor = next;
+        }
+        return map;
+    }
+
+    private void applyInheritTransferStatus(Long orgId, WecomInheritBatch batch, WecomInheritItem item, JsonNode node) {
+        int status = node.path("status").asInt(0);
+        long takeoverSeconds = node.path("takeover_time").asLong(0);
+        LocalDateTime takeoverTime = takeoverSeconds > 0
+                ? LocalDateTime.ofInstant(Instant.ofEpochSecond(takeoverSeconds), ZoneId.systemDefault()) : null;
+        LocalDateTime now = LocalDateTime.now();
+        if (status == 1) {
+            applyInheritSuccess(orgId, batch, item);
+            item.setStatus("SUCCESS");
+            item.setTakeoverTime(takeoverTime == null ? now : takeoverTime);
+            item.setFailReason("");
+            item.setUpdatedAt(now);
+            inheritItemMapper.updateById(item);
+        } else if (status == 2) {
+            item.setTakeoverTime(takeoverTime);
+            item.setUpdatedAt(now);
+            inheritItemMapper.updateById(item);
+        } else if (status == 3) {
+            item.setStatus("REFUSED");
+            item.setFailReason("客户拒绝接替，请接替员工在企业微信重新添加");
+            item.setUpdatedAt(now);
+            inheritItemMapper.updateById(item);
+            createInheritReaddTodo(orgId, batch, item);
+        } else if (status == 4) {
+            item.setStatus("FAILED");
+            item.setFailReason("接替成员客户达到上限");
+            item.setUpdatedAt(now);
+            inheritItemMapper.updateById(item);
+        } else if (status == 5) {
+            item.setStatus("FAILED");
+            item.setFailReason("无接替记录（可能已不是好友或已转移）");
+            item.setUpdatedAt(now);
+            inheritItemMapper.updateById(item);
+        }
+    }
+
+    private void applyInheritSuccess(Long orgId, WecomInheritBatch batch, WecomInheritItem item) {
+        LocalDateTime now = LocalDateTime.now();
+        String externalId = item.getTargetId();
+        List<WecomCustomerContact> oldContacts = contactMapper.selectList(new LambdaQueryWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getOrgId, orgId)
+                .eq(WecomCustomerContact::getExternalUserId, externalId)
+                .eq(WecomCustomerContact::getStaffUserId, batch.getHandoverUserid()));
+        WecomCustomerContact source = oldContacts.stream()
+                .filter(c -> STATUS_ACTIVE.equals(c.getStatus())).findFirst()
+                .orElse(oldContacts.isEmpty() ? null : oldContacts.get(0));
+        for (WecomCustomerContact old : oldContacts) {
+            if (!"TRANSFERRED".equals(old.getStatus())) {
+                old.setStatus("TRANSFERRED");
+                old.setUpdatedAt(now);
+                contactMapper.updateById(old);
+            }
+        }
+        Long leadId = item.getLeadId() != null ? item.getLeadId() : (source == null ? null : source.getLeadId());
+        Lead lead = leadId == null ? null : leadMapper.selectById(leadId);
+        String accessMode = accessMode(orgId);
+        WecomCustomerContact target = contactMapper.selectOne(new LambdaQueryWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getOrgId, orgId)
+                .eq(WecomCustomerContact::getAccessMode, accessMode)
+                .eq(WecomCustomerContact::getExternalUserId, externalId)
+                .eq(WecomCustomerContact::getStaffUserId, batch.getTakeoverUserid())
+                .last("limit 1"));
+        if (target == null) {
+            target = new WecomCustomerContact();
+            target.setOrgId(orgId);
+            target.setAccessMode(accessMode);
+            target.setExternalUserId(externalId);
+            target.setStaffUserId(batch.getTakeoverUserid());
+            target.setStaffId(batch.getTakeoverStaffId());
+            target.setLeadId(leadId);
+            if (source != null) {
+                target.setChannelId(source.getChannelId());
+                target.setChannelCode(source.getChannelCode());
+                target.setState(source.getState());
+                target.setAddWay(source.getAddWay());
+                target.setName(notBlank(source.getName()) ? source.getName() : (lead == null ? "" : safe(lead.getParentName())));
+                target.setPhone(notBlank(source.getPhone()) ? source.getPhone() : (lead == null ? "" : safe(lead.getPhone())));
+                target.setPublicToken(notBlank(source.getPublicToken()) ? source.getPublicToken() : UUID.randomUUID().toString().replace("-", ""));
+                target.setAddTime(source.getAddTime() == null ? now : source.getAddTime());
+            } else {
+                target.setName(lead == null ? "" : safe(lead.getParentName()));
+                target.setPhone(lead == null ? "" : safe(lead.getPhone()));
+                target.setPublicToken(UUID.randomUUID().toString().replace("-", ""));
+                target.setAddTime(now);
+            }
+            target.setWelcomeStatus("SKIPPED");
+            target.setWelcomeError("客户继承转入");
+            target.setLastInteractionAt(now);
+            target.setStatus(STATUS_ACTIVE);
+            target.setCreatedAt(now);
+            target.setUpdatedAt(now);
+            contactMapper.insert(target);
+        } else {
+            target.setStatus(STATUS_ACTIVE);
+            target.setStaffId(batch.getTakeoverStaffId());
+            if (target.getLeadId() == null) {
+                target.setLeadId(leadId);
+            }
+            if (!notBlank(target.getPhone())) {
+                target.setPhone(source != null && notBlank(source.getPhone()) ? source.getPhone()
+                        : (lead == null ? "" : safe(lead.getPhone())));
+            }
+            target.setLastInteractionAt(now);
+            target.setUpdatedAt(now);
+            contactMapper.updateById(target);
+        }
+        item.setContactId(target.getId());
+        if (lead != null) {
+            lead.setOwnerId(batch.getTakeoverStaffId());
+            lead.setUpdatedAt(now);
+            leadMapper.updateById(lead);
+        }
+    }
+
+    private void transferLeadOwner(Long orgId, Long leadId, Long takeoverStaffId, LocalDateTime now) {
+        Lead lead = leadMapper.selectOne(new LambdaQueryWrapper<Lead>()
+                .eq(Lead::getOrgId, orgId)
+                .eq(Lead::getId, leadId)
+                .eq(Lead::getDeleted, 0)
+                .last("limit 1"));
+        if (lead == null) {
+            return;
+        }
+        lead.setOwnerId(takeoverStaffId);
+        lead.setUpdatedAt(now);
+        leadMapper.updateById(lead);
+    }
+
+    private void createInheritReaddTodo(Long orgId, WecomInheritBatch batch, WecomInheritItem item) {
+        if (batch.getTakeoverStaffId() == null) {
+            return;
+        }
+        try {
+            todoService.upsertPending(orgId, null, "WECOM_INHERIT_READD",
+                    "企微客户拒绝继承，请重新添加",
+                    "客户「" + safe(item.getTitle()) + "」拒绝了企微继承，请接替员工在企业微信中重新添加该客户。",
+                    "WECOM_INHERIT_ITEM", item.getId(), batch.getTakeoverStaffId(),
+                    LocalDateTime.now().plusDays(1));
+        } catch (Exception e) {
+            log.warn("wecom inherit readd todo failed org={} item={}: {}", orgId, item.getId(), e.getMessage());
+        }
+    }
+
+    private void recomputeInheritBatch(Long orgId, Long batchId) {
+        WecomInheritBatch batch = requireInheritBatch(orgId, batchId);
+        List<WecomInheritItem> items = inheritItemMapper.selectList(new LambdaQueryWrapper<WecomInheritItem>()
+                .eq(WecomInheritItem::getOrgId, orgId)
+                .eq(WecomInheritItem::getBatchId, batchId));
+        int cTotal = 0, cSuccess = 0, cWaiting = 0, cRefused = 0, cFailed = 0;
+        int gTotal = 0, gSuccess = 0, gFailed = 0;
+        for (WecomInheritItem item : items) {
+            String status = safe(item.getStatus());
+            if ("GROUP".equals(item.getItemType())) {
+                gTotal++;
+                if ("SUCCESS".equals(status)) {
+                    gSuccess++;
+                } else if ("FAILED".equals(status)) {
+                    gFailed++;
+                }
+                continue;
+            }
+            cTotal++;
+            switch (status) {
+                case "SUCCESS" -> cSuccess++;
+                case "REFUSED" -> cRefused++;
+                case "FAILED" -> cFailed++;
+                default -> cWaiting++;
+            }
+        }
+        batch.setCustomerTotal(cTotal);
+        batch.setCustomerSuccess(cSuccess);
+        batch.setCustomerWaiting(cWaiting);
+        batch.setCustomerRefused(cRefused);
+        batch.setCustomerFailed(cFailed);
+        batch.setGroupTotal(gTotal);
+        batch.setGroupSuccess(gSuccess);
+        batch.setGroupFailed(gFailed);
+        if (cWaiting > 0) {
+            batch.setStatus("PROCESSING");
+        } else if (cSuccess + gSuccess == 0) {
+            batch.setStatus("FAILED");
+        } else if (cRefused + cFailed + gFailed > 0) {
+            batch.setStatus("PARTIAL");
+        } else {
+            batch.setStatus("DONE");
+        }
+        batch.setUpdatedAt(LocalDateTime.now());
+        inheritBatchMapper.updateById(batch);
+    }
+
+    private Map<String, Object> inheritBatchView(WecomInheritBatch batch) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", batch.getId());
+        view.put("inheritType", notBlank(batch.getInheritType()) ? batch.getInheritType() : INHERIT_RESIGNED);
+        view.put("handoverStaffId", batch.getHandoverStaffId());
+        view.put("handoverName", safe(batch.getHandoverName()));
+        view.put("handoverUserid", safe(batch.getHandoverUserid()));
+        view.put("takeoverStaffId", batch.getTakeoverStaffId());
+        view.put("takeoverName", safe(batch.getTakeoverName()));
+        view.put("takeoverUserid", safe(batch.getTakeoverUserid()));
+        view.put("status", safe(batch.getStatus()));
+        view.put("customerTotal", nvl(batch.getCustomerTotal()));
+        view.put("customerSuccess", nvl(batch.getCustomerSuccess()));
+        view.put("customerWaiting", nvl(batch.getCustomerWaiting()));
+        view.put("customerRefused", nvl(batch.getCustomerRefused()));
+        view.put("customerFailed", nvl(batch.getCustomerFailed()));
+        view.put("groupTotal", nvl(batch.getGroupTotal()));
+        view.put("groupSuccess", nvl(batch.getGroupSuccess()));
+        view.put("groupFailed", nvl(batch.getGroupFailed()));
+        view.put("createdAt", batch.getCreatedAt());
+        view.put("updatedAt", batch.getUpdatedAt());
+        return view;
+    }
+
+    private WecomInheritBatch requireInheritBatch(Long orgId, Long batchId) {
+        WecomInheritBatch batch = inheritBatchMapper.selectOne(new LambdaQueryWrapper<WecomInheritBatch>()
+                .eq(WecomInheritBatch::getOrgId, orgId)
+                .eq(WecomInheritBatch::getId, batchId)
+                .last("limit 1"));
+        if (batch == null) {
+            throw new BizException("继承批次不存在");
+        }
+        return batch;
+    }
+
+    private SysUser requireInheritStaff(Long orgId, Long staffId, String label) {
+        if (staffId == null) {
+            throw new BizException("请选择" + label);
+        }
+        SysUser staff = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getId, staffId)
+                .last("limit 1"));
+        if (staff == null) {
+            throw new BizException(label + "不存在");
+        }
+        return staff;
+    }
+
+    private String normalizeInheritType(Object raw) {
+        String value = raw == null ? "" : String.valueOf(raw).trim().toUpperCase();
+        if (value.isEmpty() || INHERIT_RESIGNED.equals(value)) {
+            return INHERIT_RESIGNED;
+        }
+        if (INHERIT_ON_JOB.equals(value)) {
+            return INHERIT_ON_JOB;
+        }
+        throw new BizException("继承类型只支持离职继承或在职继承");
+    }
+
+    private Long longValue(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        String value = String.valueOf(raw).trim();
+        if (value.isEmpty() || "null".equals(value)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private int nvl(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private void collectUnassignedExternalIds(String token, String handoverUserId, Set<String> result) {
+        for (int page = 0; page < 20; page++) {
+            ObjectNode req = objectMapper.createObjectNode();
+            req.put("page_id", page);
+            req.put("page_size", 1000);
+            JsonNode data = callPost(token, "/externalcontact/get_unassigned_list", req);
+            JsonNode info = data.path("info");
+            boolean any = false;
+            for (JsonNode node : info) {
+                any = true;
+                if (handoverUserId.equals(node.path("handover_userid").asText(""))) {
+                    String ext = node.path("external_userid").asText("");
+                    if (!ext.isEmpty()) {
+                        result.add(ext);
+                    }
+                }
+            }
+            boolean isLast = data.path("is_last").asBoolean(false);
+            if (isLast || !any) {
+                break;
+            }
+        }
+    }
+
+    private void collectExternalIdsByUser(String token, String handoverUserId, Set<String> result) {
+        String url = API + "/externalcontact/list?access_token=" + encode(token) + "&userid=" + encode(handoverUserId);
+        JsonNode data = request(url, null);
+        for (JsonNode node : data.path("external_userid")) {
+            String ext = node.asText("");
+            if (!ext.isEmpty()) {
+                result.add(ext);
+            }
+        }
+    }
+
+    private void collectInheritGroupChats(String token, String handoverUserId, List<Map<String, Object>> groups) {
+        String cursor = "";
+        Set<String> seen = new LinkedHashSet<>();
+        for (int page = 0; page < 20; page++) {
+            ObjectNode req = objectMapper.createObjectNode();
+            ObjectNode ownerFilter = req.putObject("owner_filter");
+            ownerFilter.putArray("userid_list").add(handoverUserId);
+            req.put("cursor", cursor);
+            req.put("limit", 100);
+            JsonNode data = callPost(token, "/externalcontact/groupchat/list", req);
+            for (JsonNode node : data.path("group_chat_list")) {
+                String chatId = node.path("chat_id").asText("");
+                if (chatId.isEmpty() || !seen.add(chatId)) {
+                    continue;
+                }
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("chatId", chatId);
+                row.put("title", "客户群 " + chatId.substring(Math.max(0, chatId.length() - 6)));
+                row.put("status", node.path("status").asInt(0));
+                groups.add(row);
+            }
+            String next = data.path("next_cursor").asText("");
+            if (next.isEmpty() || next.equals(cursor)) {
+                break;
+            }
+            cursor = next;
+        }
     }
 
     private Map<String, Object> groupSendTaskView(WecomGroupSendTask task, Map<String, SysUser> staffMap) {

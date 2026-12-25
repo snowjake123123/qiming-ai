@@ -31,7 +31,7 @@
               {{ abnormalTag(s.id).label }}
             </span>
           </div>
-          <div class="seg">
+          <div class="seg stu-seg">
             <button v-for="opt in options" :key="opt.value" :class="{ on: state[s.id] === opt.value }"
                     :style="state[s.id] === opt.value ? { background: opt.color, borderColor: opt.color, color: '#fff' } : null"
                     @click="state[s.id] = opt.value">{{ opt.label }}</button>
@@ -50,16 +50,20 @@
       <div v-if="!students.length" class="empty">这个班级还没有学员</div>
     </div>
 
-    <div class="row" style="margin-top: 14px">
-      <button class="btn" :disabled="!students.length" @click="markAll('PRESENT')">全部到课</button>
-      <span class="spacer"></span>
-      <span class="small muted">到 {{ countOf('PRESENT') }} · 迟 {{ countOf('LATE') }} · 假 {{ countOf('LEAVE') }} · 旷 {{ countOf('ABSENT') }}</span>
+    <div class="attend-summary">
+      <button class="btn btn-sm" :disabled="!students.length" @click="markAll('PRESENT')">全部到课</button>
+      <div class="summary-counts">
+        <span><b>{{ countOf('PRESENT') }}</b> 到</span>
+        <span><b>{{ countOf('LATE') }}</b> 迟</span>
+        <span><b>{{ countOf('LEAVE') }}</b> 假</span>
+        <span><b>{{ countOf('ABSENT') }}</b> 旷</span>
+      </div>
     </div>
 
-    <button class="btn btn-pine btn-block" style="margin-top: 12px" :disabled="saving || !students.length" @click="save">
+    <button class="btn btn-primary btn-block" style="margin-top: 12px" :disabled="saving || !students.length" @click="save">
       {{ saving ? '保存中…' : '保存点名结果' }}
     </button>
-    <button v-if="lesson.status !== 'FINISHED'" class="btn btn-primary btn-block" style="margin-top: 8px" @click="finishOpen = true">
+    <button v-if="lesson.status !== 'FINISHED'" class="btn btn-block finish-btn" style="margin-top: 8px" @click="finishOpen = true">
       结束课程并扣课时
     </button>
     <div class="small muted" style="text-align: center; margin-top: 10px">
@@ -254,12 +258,22 @@ onMounted(load)
 </script>
 
 <style scoped>
-.stu { padding: 10px 12px; flex-direction: column; align-items: stretch; gap: 6px; }
-.stu-main { display: flex; align-items: center; gap: 8px; }
-.stu-extra { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.stu-photo { width: 30px; height: 30px; object-fit: cover; border-radius: var(--r-sm); border: 1px solid var(--line-2); }
-.mini-btn { border: 1px solid var(--line-2); background: #fff; border-radius: 8px; padding: 3px 9px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
-.seg { display: flex; gap: 4px; flex: none; }
-.seg button { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; font-size: 12px; color: var(--ink-2); padding: 0; }
-.seg button.on { font-weight: 600; }
+.stu { padding: 12px !important; flex-direction: column; align-items: stretch; gap: 10px; }
+.stu-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.stu-main .avatar { flex: none; }
+.stu-main .meta { flex: 1; min-width: 0; }
+.stu-main .meta b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stu-main .meta span { line-height: 1.45; }
+.stu-main .meta span.tag { display: inline-flex; width: fit-content; }
+.stu-main .seg.stu-seg { display: inline-flex !important; align-items: center; gap: 4px; width: auto !important; flex: none; overflow: visible !important; padding: 0 !important; background: transparent !important; border: 0 !important; border-radius: 0 !important; }
+.stu-main .seg.stu-seg button { width: 34px !important; min-width: 34px !important; height: 36px !important; min-height: 36px !important; padding: 0 !important; border: 1px solid var(--line-2); border-radius: 9px; background: #fff; font-size: 13px !important; color: var(--ink-2); box-shadow: none !important; }
+.stu-main .seg.stu-seg button.on { border-color: transparent; font-weight: 600; }
+.stu-extra { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.stu-photo { width: 36px; height: 36px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line-2); }
+.mini-btn { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line-2); background: #fff; border-radius: 9px; padding: 0 12px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+.attend-summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.summary-counts { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.summary-counts b { font-size: 13px; font-weight: 600; color: var(--ink); margin-right: 1px; }
+.finish-btn { background: #fff; border-color: var(--pine); color: var(--pine-deep); font-weight: 600; }
+.finish-btn:active { background: var(--pine-soft); }
 </style>

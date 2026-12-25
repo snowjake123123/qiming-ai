@@ -263,6 +263,8 @@ const typeName = (type) => ({
   PAYMENT_RECEIVED: '待分班',
   RENEWAL_SUPPORT: '续费跟进',
   DORMANT_WAKE: '沉睡唤醒',
+  WECOM_INHERIT_READD: '企微客户重新添加',
+  STAFF_LEAVE_HANDOVER: '企微离职交接',
   TRIAL_NO_SHOW: '试听未到',
   AI_HANDOFF: '转人工',
   QUALITY_RISK_ALERT: '质检风险',

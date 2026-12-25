@@ -40,6 +40,7 @@ const routes = [
       { path: 'courseware-review', component: () => import('../views/pc/CoursewareReview.vue'), meta: { title: '教研审核', sub: '并排对比改版 · 通过后设为基线', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'courseware-logs', component: () => import('../views/pc/CoursewareLogs.vue'), meta: { title: '课件访问日志', sub: '谁看过哪一版 · 看到第几页', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'campuses', component: () => import('../views/pc/Campuses.vue'), meta: { title: '校区管理', sub: '多校区、负责人与数据归属', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
+      { path: 'departments', component: () => import('../views/pc/Departments.vue'), meta: { title: '部门管理', sub: '校区下的部门树 · 企微组织自动同步', roles: ['BOSS', 'PLATFORM_ADMIN'] } },
       { path: 'classes', component: () => import('../views/pc/Classes.vue'), meta: { title: '班级与排课', sub: '班级、课表、点名与课时扣减', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'schedule-board', component: () => import('../views/pc/ScheduleBoard.vue'), meta: { title: '智能排课', sub: '固定时段批量排课 · 拖拽调课', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },
       { path: 'one-on-one', component: () => import('../views/pc/OneOnOne.vue'), meta: { title: '1 对 1 排课', sub: '教师可用时间 · 空档排课 · 跨校区调度', roles: ['BOSS', 'TEACHER', 'PLATFORM_ADMIN'] } },

@@ -78,7 +78,7 @@
           <input v-model.trim="customerForm.welcomeLink" class="input" placeholder="https://..." />
         </div>
         <div class="row">
-          <button class="btn btn-sm" @click="memberSyncOpen = true">同步企微成员账号</button>
+          <button class="btn btn-sm" @click="memberSyncOpen = true">同步企微组织与成员</button>
           <button class="btn btn-sm" :disabled="customerBusy" @click="testCustomerConfig">测试接口并刷新权限状态</button>
           <span class="spacer"></span>
           <button class="btn btn-primary btn-sm" :disabled="customerBusy" @click="saveCustomerConfig">
@@ -88,16 +88,16 @@
       </template>
 
       <template v-else-if="customerTab === 'contacts'">
-        <div class="row" style="gap: 8px; flex-wrap: wrap">
-          <input v-model.trim="contactFilter.keyword" class="input" style="flex: 1; min-width: 160px" placeholder="搜索客户 / 线索 / 手机号" @keyup.enter="searchCustomerContacts" />
-          <select v-model="contactFilter.status" class="select" style="width: 140px" @change="searchCustomerContacts">
+        <div class="contact-toolbar">
+          <input v-model.trim="contactFilter.keyword" class="input contact-search" placeholder="搜索客户 / 线索 / 手机号" @keyup.enter="searchCustomerContacts" />
+          <select v-model="contactFilter.status" class="select contact-status" @change="searchCustomerContacts">
             <option value="ACTIVE">已添加</option>
             <option value="PENDING_VERIFY">待验证</option>
             <option value="DELETED">已删除</option>
             <option value="">全部</option>
           </select>
-          <button class="btn btn-sm" @click="searchCustomerContacts">查询</button>
-          <button class="btn btn-sm btn-pine" :disabled="customerBusy" @click="syncCustomerContacts">从企微同步客户</button>
+          <button class="btn btn-sm contact-query" @click="searchCustomerContacts">查询</button>
+          <button class="btn btn-sm btn-pine contact-sync" :disabled="customerBusy" @click="syncCustomerContacts">从企微同步客户</button>
         </div>
         <div v-if="!customerContacts.length" class="empty" style="padding: 18px">
           暂无客户。客户扫「加企微好友」渠道码后会自动进入；也可点击「从企微同步客户」补拉历史客户。
@@ -582,6 +582,9 @@ const taskTagClass = (status) => ({
 <style scoped>
 .customer-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .customer-head .seg { flex-wrap: wrap; }
+.contact-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.contact-search { flex: 1; min-width: 160px; }
+.contact-status { width: 140px; }
 .customer-list { display: flex; flex-direction: column; gap: 8px; }
 .customer-row { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); transition: border-color .15s, box-shadow .15s; }
 .lead-row-actions { flex: none; max-width: 220px; justify-content: flex-end; }
@@ -597,4 +600,24 @@ const taskTagClass = (status) => ({
 .checkbox-item input { width: 15px; height: 15px; accent-color: var(--pine); cursor: pointer; }
 .field-hint { margin-top: 2px; font-size: 11.5px; line-height: 1.65; color: var(--ink-3); }
 .group-compose { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #FBFCFA; }
+
+@media (max-width: 860px) {
+  .customer-head .seg { flex-wrap: wrap; overflow-x: visible; width: 100%; }
+  .contact-toolbar { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .contact-search { grid-column: 1 / -1; width: 100%; min-width: 0; height: 42px; }
+  .contact-status { width: 100%; height: 42px; }
+  .contact-query { height: 42px !important; padding: 0 18px !important; }
+  .contact-sync { grid-column: 1 / -1; width: 100%; height: 44px !important; font-size: 14px !important; }
+  .customer-row { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px; border-radius: 12px; }
+  .customer-row > div:first-child { width: 100%; min-width: 0; }
+  .customer-row > .row { width: 100%; }
+  .customer-row b { font-size: 15px; }
+  .customer-row .small { font-size: 12px !important; line-height: 1.7; }
+  .lead-row-actions { max-width: none; width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 8px !important; }
+  .lead-row-actions .btn { height: 38px !important; font-size: 13px !important; padding: 0 12px !important; }
+  .lead-preview-btn { flex: 1 1 auto; max-width: 100%; min-width: 0; text-align: left; }
+  .contact-pager { gap: 6px; }
+  .contact-pager .btn { height: 38px !important; }
+  .pager-size { height: 38px !important; }
+}
 </style>

@@ -26,6 +26,7 @@ import com.qiming.ai.entity.TrialInvite;
 import com.qiming.ai.entity.WecomAiLink;
 import com.qiming.ai.entity.WecomConfig;
 import com.qiming.ai.entity.WecomConversation;
+import com.qiming.ai.entity.WecomDepartment;
 import com.qiming.ai.entity.WecomKf;
 import com.qiming.ai.entity.WecomMessage;
 import com.qiming.ai.mapper.CampusMapper;
@@ -42,14 +43,18 @@ import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.mapper.WecomAiLinkMapper;
 import com.qiming.ai.mapper.WecomConfigMapper;
 import com.qiming.ai.mapper.WecomConversationMapper;
+import com.qiming.ai.mapper.WecomDepartmentMapper;
 import com.qiming.ai.mapper.WecomKfMapper;
 import com.qiming.ai.mapper.WecomMessageMapper;
 import com.qiming.ai.service.SettingService;
 import com.qiming.ai.service.ShopService;
 import com.qiming.ai.service.TrialInviteService;
+import com.qiming.ai.service.WecomOrgSyncService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -126,6 +131,7 @@ public class WecomService {
 
     private final WecomConfigMapper configMapper;
     private final WecomConversationMapper conversationMapper;
+    private final WecomDepartmentMapper departmentMapper;
     private final WecomMessageMapper messageMapper;
     private final WecomKfMapper kfMapper;
     private final OrgMapper orgMapper;
@@ -149,6 +155,7 @@ public class WecomService {
     private final ScopeService scopeService;
     private final WecomReadService readService;
     private final WecomCustomerService wecomCustomerService;
+    private final ObjectProvider<WecomOrgSyncService> orgSyncServiceProvider;
     private final WecomProviderTokenService providerTokenService;
     private final ShopService shopService;
     private final TrialInviteService trialInviteService;
@@ -807,10 +814,28 @@ public class WecomService {
     // ---------------- 通讯录成员与平台员工账号同步 ----------------
 
     /** 企微通讯录成员（仅已激活成员），用于匹配平台员工 wecom_userid */
-    private record AddressMember(String userId, String name, String mobile) {
+    private record AddressMember(String userId, String name, String mobile, List<Long> departmentIds,
+                                 Long mainDepartmentId) {
     }
 
-    private List<AddressMember> addressBookMembers(WecomConfig config) {
+    private record CampusResolution(Long campusId, String campusName, String status, String reason) {
+        static CampusResolution none(String reason) {
+            return new CampusResolution(null, "", "NONE", reason);
+        }
+
+        static CampusResolution conflict(String reason) {
+            return new CampusResolution(null, "", "CONFLICT", reason);
+        }
+    }
+
+    private record AddressBookSnapshot(List<AddressMember> active, Map<String, Integer> statusByUserId,
+                                       Map<String, String> nameByUserId) {
+    }
+
+    private record MemberStatusInfo(Integer status, String name) {
+    }
+
+    private AddressBookSnapshot addressBookSnapshot(WecomConfig config) {
         String token = appToken(config);
         String url = API + "/user/list?access_token=" + encode(token) + "&department_id=1&fetch_child=1";
         JsonNode data;
@@ -823,20 +848,172 @@ public class WecomService {
                     + "服务商代管需企业已授权通讯录权限");
         }
         List<AddressMember> list = new ArrayList<>();
+        Map<String, Integer> statusByUserId = new LinkedHashMap<>();
+        Map<String, String> nameByUserId = new LinkedHashMap<>();
         for (JsonNode node : data.path("userlist")) {
             String userId = node.path("userid").asText("").trim();
             if (userId.isEmpty()) {
                 continue;
             }
-            // status：1 已激活；2 已禁用 / 4 未激活 / 5 退出企业不参与自动匹配
+            String name = node.path("name").asText("").trim();
+            // status：1 已激活；2 已禁用 / 4 未激活 / 5 退出企业
             int status = node.path("status").asInt(1);
+            statusByUserId.put(userId, status);
+            if (notBlank(name)) {
+                nameByUserId.put(userId, name);
+            }
             if (status != 1) {
                 continue;
             }
-            list.add(new AddressMember(userId, node.path("name").asText("").trim(),
-                    node.path("mobile").asText("").trim()));
+            List<Long> departmentIds = new ArrayList<>();
+            for (JsonNode dept : node.path("department")) {
+                long id = dept.asLong(0);
+                if (id > 0 && !departmentIds.contains(id)) {
+                    departmentIds.add(id);
+                }
+            }
+            long mainDepartmentId = node.path("main_department").asLong(0);
+            if (mainDepartmentId <= 0 && !departmentIds.isEmpty()) {
+                mainDepartmentId = departmentIds.get(0);
+            }
+            list.add(new AddressMember(userId, name,
+                    node.path("mobile").asText("").trim(), departmentIds, mainDepartmentId));
         }
-        return list;
+        return new AddressBookSnapshot(list, statusByUserId, nameByUserId);
+    }
+
+    private List<AddressMember> addressBookMembers(WecomConfig config) {
+        return addressBookSnapshot(config).active();
+    }
+
+    private String memberStatusLabel(int status) {
+        return switch (status) {
+            case 2 -> "已禁用";
+            case 4 -> "未激活";
+            case 5 -> "已退出企业";
+            default -> "状态异常(" + status + ")";
+        };
+    }
+
+    /** 对通讯录列表未返回的已绑定成员，尝试通过 user/get 查询禁用/退出状态 */
+    private MemberStatusInfo fetchMemberStatus(WecomConfig config, String userId) {
+        if (!notBlank(userId)) {
+            return null;
+        }
+        try {
+            String token = appToken(config);
+            String url = API + "/user/get?access_token=" + encode(token) + "&userid=" + encode(userId);
+            JsonNode data = request(url, null);
+            int status = data.path("status").asInt(1);
+            return new MemberStatusInfo(status, data.path("name").asText("").trim());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 判断已绑定成员是否已禁用/未激活/退出企业；返回 null 表示正常或无法确认 */
+    private MemberStatusInfo isInactiveMember(WecomConfig config, String userId, AddressBookSnapshot snapshot) {
+        if (!notBlank(userId) || snapshot == null) {
+            return null;
+        }
+        Integer status = snapshot.statusByUserId().get(userId);
+        String name = snapshot.nameByUserId().getOrDefault(userId, "");
+        if (status == null) {
+            MemberStatusInfo info = fetchMemberStatus(config, userId);
+            if (info != null) {
+                status = info.status();
+                if (notBlank(info.name())) {
+                    name = info.name();
+                }
+            }
+        }
+        if (status == null || status == 1) {
+            return null;
+        }
+        return new MemberStatusInfo(status, name);
+    }
+
+    /** 同名/同手机号多人命中时，用员工当前校区匹配候选成员的部门映射校区来消歧 */
+    private List<AddressMember> narrowByCampus(List<AddressMember> hits, Long staffCampusId,
+                                               Map<Long, WecomDepartment> deptMap, Map<Long, Campus> campusMap) {
+        if (staffCampusId == null || hits == null || hits.size() <= 1) {
+            return List.of();
+        }
+        List<AddressMember> matched = new ArrayList<>();
+        for (AddressMember member : hits) {
+            CampusResolution resolution = resolveMemberCampus(member, deptMap, campusMap);
+            if ("OK".equals(resolution.status()) && Objects.equals(staffCampusId, resolution.campusId())) {
+                matched.add(member);
+            }
+        }
+        return matched;
+    }
+
+    /**
+     * 按企微部门→校区映射推导成员所属校区：
+     * 1) 主部门已映射校区时优先用主部门；
+     * 2) 否则合并所有所属部门的映射，唯一校区才生效；
+     * 3) 多个部门映射到不同校区时返回冲突，需人工确认，不自动改员工校区。
+     */
+    private CampusResolution resolveMemberCampus(AddressMember member, Map<Long, WecomDepartment> deptMap,
+                                                 Map<Long, Campus> campusMap) {
+        if (member == null) {
+            return CampusResolution.none("未匹配企业微信成员");
+        }
+        List<Long> deptIds = member.departmentIds() == null ? List.of() : member.departmentIds();
+        Long mainDeptId = member.mainDepartmentId();
+        if (mainDeptId == null || mainDeptId <= 0) {
+            mainDeptId = deptIds.isEmpty() ? null : deptIds.get(0);
+        }
+        if (mainDeptId != null) {
+            WecomDepartment mainDept = deptMap.get(mainDeptId);
+            if (mainDept != null && mainDept.getCampusId() != null) {
+                Campus campus = campusMap.get(mainDept.getCampusId());
+                if (campus != null) {
+                    return new CampusResolution(campus.getId(), safe(campus.getName()), "OK",
+                            "按主部门「" + safe(mainDept.getName()) + "」映射到「" + safe(campus.getName()) + "」");
+                }
+            }
+        }
+        Map<Long, String> mappedCampuses = new LinkedHashMap<>();
+        for (Long deptId : deptIds) {
+            WecomDepartment department = deptMap.get(deptId);
+            if (department == null || department.getCampusId() == null) {
+                continue;
+            }
+            Campus campus = campusMap.get(department.getCampusId());
+            if (campus != null) {
+                mappedCampuses.putIfAbsent(campus.getId(), safe(campus.getName()));
+            }
+        }
+        if (mappedCampuses.isEmpty()) {
+            return CampusResolution.none("所属企微部门尚未映射校区");
+        }
+        if (mappedCampuses.size() == 1) {
+            Map.Entry<Long, String> entry = mappedCampuses.entrySet().iterator().next();
+            return new CampusResolution(entry.getKey(), entry.getValue(), "OK",
+                    "按所属部门映射到「" + entry.getValue() + "」");
+        }
+        return CampusResolution.conflict("所属多个企微部门映射到不同校区（"
+                + String.join("、", mappedCampuses.values()) + "），需人工确认校区");
+    }
+
+    private Map<Long, WecomDepartment> departmentMap(Long orgId) {
+        Map<Long, WecomDepartment> map = new LinkedHashMap<>();
+        for (WecomDepartment department : departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                .eq(WecomDepartment::getOrgId, orgId))) {
+            map.put(department.getDeptId(), department);
+        }
+        return map;
+    }
+
+    private Map<Long, Campus> campusMap(Long orgId) {
+        Map<Long, Campus> map = new LinkedHashMap<>();
+        for (Campus campus : campusMapper.selectList(new LambdaQueryWrapper<Campus>()
+                .eq(Campus::getOrgId, orgId))) {
+            map.put(campus.getId(), campus);
+        }
+        return map;
     }
 
     private static String normalizeMobileKey(String raw) {
@@ -852,6 +1029,310 @@ public class WecomService {
         return digits;
     }
 
+    // ==================== 企微部门树与校区映射 ====================
+
+    /** 读取本地已同步的企微部门树（按父子层级与排序展开） */
+    public Map<String, Object> departmentList(Long orgId) {
+        return departmentView(orgId);
+    }
+
+    /** 每天凌晨自动同步已启用过部门同步的机构部门树（保留已有校区映射） */
+    @Scheduled(cron = "0 30 3 * * ?")
+    public void scheduledDepartmentSync() {
+        List<WecomDepartment> rows = departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                .select(WecomDepartment::getOrgId));
+        Set<Long> orgIds = rows.stream().map(WecomDepartment::getOrgId)
+                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        for (Long orgId : orgIds) {
+            try {
+                Map<String, Object> result = syncDepartments(orgId);
+                log.info("scheduled wecom department sync org={} message={}", orgId, result.get("message"));
+            } catch (Exception e) {
+                log.debug("scheduled wecom department sync skipped org={}: {}", orgId, e.getMessage());
+            }
+        }
+    }
+
+    /** 每天凌晨在部门同步后，对已启用过组织同步的机构自动执行安全的成员匹配与校区同步 */
+    @Scheduled(cron = "0 40 3 * * ?")
+    public void scheduledMemberSync() {
+        List<WecomDepartment> rows = departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                .select(WecomDepartment::getOrgId));
+        Set<Long> orgIds = rows.stream().map(WecomDepartment::getOrgId)
+                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        for (Long orgId : orgIds) {
+            try {
+                Map<String, Object> result = syncMembers(orgId, List.of());
+                log.info("scheduled wecom member sync org={} message={}", orgId, result.get("message"));
+            } catch (Exception e) {
+                log.debug("scheduled wecom member sync skipped org={}: {}", orgId, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * 拉取企微部门树（同步到 wecom_department）与已激活成员（带所属部门/主部门），供平台组织自动同步使用
+     */
+    public Map<String, Object> orgAddressBook(Long orgId) {
+        WecomConfig config = requireConfig(orgId);
+        if (standalone(config) && !providerManaged(config) && !notBlank(config.getAppSecret())) {
+            throw new BizException(502, "当前为微信客服独立版，无法直接用独立版 Secret 读取企业微信通讯录；"
+                    + "请在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」，或使用服务商代管同步");
+        }
+        syncDepartments(orgId);
+        AddressBookSnapshot snapshot = addressBookSnapshot(config);
+        List<Map<String, Object>> departments = new ArrayList<>();
+        for (WecomDepartment dept : departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                .eq(WecomDepartment::getOrgId, orgId)
+                .orderByAsc(WecomDepartment::getOrderNo).orderByAsc(WecomDepartment::getDeptId))) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("deptId", dept.getDeptId());
+            row.put("name", safe(dept.getName()));
+            row.put("parentId", dept.getParentId() == null ? 0L : dept.getParentId());
+            row.put("orderNo", dept.getOrderNo() == null ? 0 : dept.getOrderNo());
+            row.put("campusId", dept.getCampusId());
+            departments.add(row);
+        }
+        List<Map<String, Object>> members = new ArrayList<>();
+        for (AddressMember member : snapshot.active()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("userId", member.userId());
+            row.put("name", safe(member.name()));
+            row.put("mobile", safe(member.mobile()));
+            row.put("departmentIds", member.departmentIds() == null ? List.of() : member.departmentIds());
+            row.put("mainDepartmentId", member.mainDepartmentId());
+            members.add(row);
+        }
+        Map<String, Integer> inactiveStatus = new LinkedHashMap<>();
+        for (Map.Entry<String, Integer> entry : snapshot.statusByUserId().entrySet()) {
+            if (entry.getValue() != null && entry.getValue() != 1) {
+                inactiveStatus.put(entry.getKey(), entry.getValue());
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("departments", departments);
+        result.put("members", members);
+        result.put("inactiveStatus", inactiveStatus);
+        result.put("inactiveNames", snapshot.nameByUserId());
+        return result;
+    }
+
+    /** 从企业微信同步部门树：只更新部门名称/父级/排序，保留已配置的校区映射 */
+    public Map<String, Object> syncDepartments(Long orgId) {
+        WecomConfig config = requireConfig(orgId);
+        if (standalone(config) && !providerManaged(config) && !notBlank(config.getAppSecret())) {
+            throw new BizException(502, "当前为微信客服独立版，无法直接用独立版 Secret 读取企业微信部门；"
+                    + "请在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」，或使用服务商代管同步");
+        }
+        String token = appToken(config);
+        JsonNode data;
+        try {
+            data = request(API + "/department/list?access_token=" + encode(token), null);
+        } catch (BizException e) {
+            throw new BizException(502, "读取企业微信部门失败：" + safe(e.getMessage())
+                    + "。请确认企微应用具备通讯录权限且可见范围包含对应部门；服务商代管需企业已授权通讯录权限");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        Set<Long> seen = new LinkedHashSet<>();
+        int created = 0;
+        int updated = 0;
+        for (JsonNode node : data.path("department")) {
+            long deptId = node.path("id").asLong(0);
+            if (deptId <= 0) {
+                continue;
+            }
+            seen.add(deptId);
+            String name = node.path("name").asText("").trim();
+            long parentId = node.path("parentid").asLong(0);
+            int orderNo = node.path("order").asInt(0);
+            WecomDepartment row = departmentMapper.selectOne(new LambdaQueryWrapper<WecomDepartment>()
+                    .eq(WecomDepartment::getOrgId, orgId)
+                    .eq(WecomDepartment::getDeptId, deptId)
+                    .last("limit 1"));
+            if (row == null) {
+                row = new WecomDepartment();
+                row.setOrgId(orgId);
+                row.setDeptId(deptId);
+                row.setName(name);
+                row.setParentId(parentId);
+                row.setOrderNo(orderNo);
+                row.setSyncedAt(now);
+                row.setCreatedAt(now);
+                row.setUpdatedAt(now);
+                departmentMapper.insert(row);
+                created++;
+            } else {
+                row.setName(name);
+                row.setParentId(parentId);
+                row.setOrderNo(orderNo);
+                row.setSyncedAt(now);
+                row.setUpdatedAt(now);
+                departmentMapper.updateById(row);
+                updated++;
+            }
+        }
+        int removed = 0;
+        if (!seen.isEmpty()) {
+            List<WecomDepartment> stale = departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                            .eq(WecomDepartment::getOrgId, orgId)).stream()
+                    .filter(item -> !seen.contains(item.getDeptId())).toList();
+            for (WecomDepartment item : stale) {
+                departmentMapper.deleteById(item.getId());
+                removed++;
+            }
+        }
+        Map<String, Object> view = departmentView(orgId);
+        view.put("created", created);
+        view.put("updated", updated);
+        view.put("removed", removed);
+        view.put("message", "部门同步完成：共 " + seen.size() + " 个部门（新增 " + created + "，更新 " + updated
+                + (removed > 0 ? "，移除 " + removed : "") + "）");
+        return view;
+    }
+
+    /** 把企微部门映射到平台校区；campusId 为空表示取消映射 */
+    public Map<String, Object> mapDepartmentCampus(Long orgId, Long id, Long campusId) {
+        WecomDepartment row = departmentMapper.selectOne(new LambdaQueryWrapper<WecomDepartment>()
+                .eq(WecomDepartment::getOrgId, orgId)
+                .eq(WecomDepartment::getId, id).last("limit 1"));
+        if (row == null) {
+            throw new BizException("企微部门不存在，请先同步部门");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        Long targetCampusId = null;
+        if (campusId != null && campusId > 0) {
+            Campus campus = campusMapper.selectOne(new LambdaQueryWrapper<Campus>()
+                    .eq(Campus::getOrgId, orgId)
+                    .eq(Campus::getId, campusId).last("limit 1"));
+            if (campus == null) {
+                throw new BizException("校区不存在或不属于当前机构");
+            }
+            targetCampusId = campusId;
+        }
+        // 用 UpdateWrapper 显式 set null，避免 MyBatis-Plus 默认忽略 null 字段导致无法取消映射
+        departmentMapper.update(null, new LambdaUpdateWrapper<WecomDepartment>()
+                .eq(WecomDepartment::getOrgId, orgId)
+                .eq(WecomDepartment::getId, row.getId())
+                .set(WecomDepartment::getCampusId, targetCampusId)
+                .set(WecomDepartment::getMappedAt, targetCampusId == null ? null : now)
+                .set(WecomDepartment::getUpdatedAt, now));
+        return departmentView(orgId);
+    }
+
+    private Map<String, Object> departmentView(Long orgId) {
+        List<WecomDepartment> rows = departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                .eq(WecomDepartment::getOrgId, orgId));
+        List<Campus> campuses = campusMapper.selectList(new LambdaQueryWrapper<Campus>()
+                .eq(Campus::getOrgId, orgId));
+        Map<Long, Campus> campusMap = new LinkedHashMap<>();
+        for (Campus campus : campuses) {
+            campusMap.put(campus.getId(), campus);
+        }
+        List<Map<String, Object>> items = departmentRows(rows, campusMap);
+        long mappedCount = rows.stream().filter(row -> row.getCampusId() != null).count();
+        LocalDateTime lastSyncedAt = rows.stream().map(WecomDepartment::getSyncedAt)
+                .filter(Objects::nonNull).max(LocalDateTime::compareTo).orElse(null);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", rows.size());
+        summary.put("mappedCount", mappedCount);
+        summary.put("unmappedCount", rows.size() - mappedCount);
+        summary.put("lastSyncedAt", lastSyncedAt);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", items);
+        result.put("summary", summary);
+        result.put("synced", !rows.isEmpty());
+        return result;
+    }
+
+    private List<Map<String, Object>> departmentRows(List<WecomDepartment> rows, Map<Long, Campus> campusMap) {
+        Map<Long, WecomDepartment> byId = new LinkedHashMap<>();
+        for (WecomDepartment row : rows) {
+            byId.put(row.getDeptId(), row);
+        }
+        Comparator<WecomDepartment> comparator = Comparator
+                .comparingInt((WecomDepartment d) -> d.getOrderNo() == null ? 0 : d.getOrderNo())
+                .thenComparingLong(d -> d.getDeptId() == null ? 0L : d.getDeptId());
+        Map<Long, List<WecomDepartment>> children = new LinkedHashMap<>();
+        List<WecomDepartment> roots = new ArrayList<>();
+        for (WecomDepartment row : rows) {
+            long parentId = row.getParentId() == null ? 0L : row.getParentId();
+            if (parentId <= 0 || !byId.containsKey(parentId) || parentId == row.getDeptId()) {
+                roots.add(row);
+            } else {
+                children.computeIfAbsent(parentId, key -> new ArrayList<>()).add(row);
+            }
+        }
+        roots.sort(comparator);
+        children.values().forEach(list -> list.sort(comparator));
+        List<Map<String, Object>> result = new ArrayList<>();
+        Set<Long> visited = new HashSet<>();
+        for (WecomDepartment root : roots) {
+            appendDepartmentRow(result, root, 0, "", children, campusMap, visited);
+        }
+        for (WecomDepartment row : rows) {
+            if (!visited.contains(row.getDeptId())) {
+                appendDepartmentRow(result, row, 0, "", children, campusMap, visited);
+            }
+        }
+        return result;
+    }
+
+    private void appendDepartmentRow(List<Map<String, Object>> result, WecomDepartment row, int depth,
+                                     String parentPath, Map<Long, List<WecomDepartment>> children,
+                                     Map<Long, Campus> campusMap, Set<Long> visited) {
+        if (row == null || row.getDeptId() == null || !visited.add(row.getDeptId())) {
+            return;
+        }
+        String name = safe(row.getName());
+        String path = parentPath.isEmpty() ? name : parentPath + " / " + name;
+        Campus campus = row.getCampusId() == null ? null : campusMap.get(row.getCampusId());
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("id", row.getId());
+        view.put("deptId", row.getDeptId());
+        view.put("name", name);
+        view.put("parentId", row.getParentId() == null ? 0L : row.getParentId());
+        view.put("orderNo", row.getOrderNo() == null ? 0 : row.getOrderNo());
+        view.put("depth", depth);
+        view.put("path", path);
+        view.put("campusId", row.getCampusId());
+        view.put("campusName", campus == null ? "" : safe(campus.getName()));
+        view.put("mappedAt", row.getMappedAt());
+        view.put("syncedAt", row.getSyncedAt());
+        result.add(view);
+        for (WecomDepartment child : children.getOrDefault(row.getDeptId(), List.of())) {
+            appendDepartmentRow(result, child, depth + 1, path, children, campusMap, visited);
+        }
+    }
+
+    private String memberDepartmentText(AddressMember member, Map<Long, WecomDepartment> departments,
+                                        Map<Long, Campus> campusMap) {
+        if (member.departmentIds() == null || member.departmentIds().isEmpty()) {
+            return "";
+        }
+        List<String> names = new ArrayList<>();
+        String campusName = "";
+        for (Long deptId : member.departmentIds()) {
+            WecomDepartment department = departments.get(deptId);
+            if (department == null) {
+                continue;
+            }
+            if (notBlank(department.getName()) && !names.contains(department.getName())) {
+                names.add(department.getName());
+            }
+            if (campusName.isEmpty() && department.getCampusId() != null) {
+                Campus campus = campusMap.get(department.getCampusId());
+                if (campus != null && notBlank(campus.getName())) {
+                    campusName = campus.getName();
+                }
+            }
+        }
+        if (names.isEmpty()) {
+            return "";
+        }
+        String text = String.join("、", names);
+        return campusName.isEmpty() ? text : text + " · " + campusName;
+    }
+
     /**
      * 通讯录成员同步预览：手机号优先、姓名唯一兜底；仅自动建议未填写账号的员工，
      * 冲突 / 多员工命中同一成员 / 已填写但不一致均不自动覆盖。
@@ -862,7 +1343,18 @@ public class WecomService {
             throw new BizException(502, "当前为微信客服独立版，无法直接用独立版 Secret 读取企业微信通讯录；"
                     + "请在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」，或使用服务商代管同步");
         }
-        List<AddressMember> members = addressBookMembers(config);
+        AddressBookSnapshot snapshot = addressBookSnapshot(config);
+        List<AddressMember> members = snapshot.active();
+        Map<Long, WecomDepartment> deptMap = new LinkedHashMap<>();
+        for (WecomDepartment department : departmentMapper.selectList(new LambdaQueryWrapper<WecomDepartment>()
+                .eq(WecomDepartment::getOrgId, orgId))) {
+            deptMap.put(department.getDeptId(), department);
+        }
+        Map<Long, Campus> campusMap = new LinkedHashMap<>();
+        for (Campus campus : campusMapper.selectList(new LambdaQueryWrapper<Campus>()
+                .eq(Campus::getOrgId, orgId))) {
+            campusMap.put(campus.getId(), campus);
+        }
         List<SysUser> staff = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getOrgId, orgId)
                 .eq(SysUser::getStatus, "ACTIVE")
@@ -904,12 +1396,24 @@ public class WecomService {
                 suggestion = mobileHits.get(0);
                 suggestedBy = "MOBILE";
             } else if (mobileHits.size() > 1) {
-                ambiguous = mobileHits;
+                List<AddressMember> narrowed = narrowByCampus(mobileHits, user.getCampusId(), deptMap, campusMap);
+                if (narrowed.size() == 1) {
+                    suggestion = narrowed.get(0);
+                    suggestedBy = "MOBILE_CAMPUS";
+                } else {
+                    ambiguous = mobileHits;
+                }
             } else if (nameHits.size() == 1) {
                 suggestion = nameHits.get(0);
                 suggestedBy = "NAME";
             } else if (nameHits.size() > 1) {
-                ambiguous = nameHits;
+                List<AddressMember> narrowed = narrowByCampus(nameHits, user.getCampusId(), deptMap, campusMap);
+                if (narrowed.size() == 1) {
+                    suggestion = narrowed.get(0);
+                    suggestedBy = "NAME_CAMPUS";
+                } else {
+                    ambiguous = nameHits;
+                }
             }
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("staffId", user.getId());
@@ -926,21 +1430,32 @@ public class WecomService {
             String reason;
             if (!current.isEmpty()) {
                 AddressMember existing = memberById.get(current);
+                MemberStatusInfo inactive = existing == null ? isInactiveMember(config, current, snapshot) : null;
                 if (existing != null) {
                     status = "SAME";
                     reason = "与通讯录成员一致";
                     suggestion = existing;
                     suggestedBy = "CURRENT";
+                } else if (inactive != null) {
+                    status = "INACTIVE";
+                    reason = "已绑定企微成员" + memberStatusLabel(inactive.status()) + "（" + current + "）"
+                            + (notBlank(inactive.name()) ? " · " + inactive.name() : "")
+                            + "，请到「角色与员工」执行离职交接，并重新绑定或解绑企微账号";
+                    suggestion = null;
+                    item.put("inactive", true);
+                    item.put("wecomStatus", inactive.status());
+                    item.put("wecomStatusName", memberStatusLabel(inactive.status()));
+                    item.put("inactiveName", inactive.name());
                 } else if (suggestion != null && !suggestion.userId().equals(current)) {
                     status = "CONFLICT";
                     reason = "已填写账号与通讯录不一致（建议 " + suggestion.name() + " / " + suggestion.userId()
                             + "），未自动覆盖";
-                    candidates.add(memberCandidate(suggestion, boundByUserId));
+                    candidates.add(memberCandidate(suggestion, boundByUserId, deptMap, campusMap));
                 } else if (!ambiguous.isEmpty()) {
                     status = "CONFLICT";
                     reason = "已填写账号且手机号/姓名匹配到多位成员，请人工确认";
                     for (AddressMember m : ambiguous) {
-                        candidates.add(memberCandidate(m, boundByUserId));
+                        candidates.add(memberCandidate(m, boundByUserId, deptMap, campusMap));
                     }
                     suggestion = null;
                 } else {
@@ -953,16 +1468,21 @@ public class WecomService {
                 if (owner != null && !Objects.equals(owner.getId(), user.getId())) {
                     status = "CONFLICT";
                     reason = "匹配到的企微成员已被员工「" + safe(owner.getName()) + "」绑定";
-                    candidates.add(memberCandidate(suggestion, boundByUserId));
+                    candidates.add(memberCandidate(suggestion, boundByUserId, deptMap, campusMap));
                 } else {
                     status = "AUTO";
-                    reason = "MOBILE".equals(suggestedBy) ? "手机号匹配" : "姓名唯一匹配";
+                    reason = switch (suggestedBy) {
+                        case "MOBILE" -> "手机号匹配";
+                        case "MOBILE_CAMPUS" -> "手机号+校区匹配";
+                        case "NAME_CAMPUS" -> "姓名+校区匹配";
+                        default -> "姓名唯一匹配";
+                    };
                 }
             } else if (!ambiguous.isEmpty()) {
                 status = "CONFLICT";
                 reason = (mobileHits.size() > 1 ? "手机号" : "姓名") + "匹配到多位企微成员，请人工选择";
                 for (AddressMember m : ambiguous) {
-                    candidates.add(memberCandidate(m, boundByUserId));
+                    candidates.add(memberCandidate(m, boundByUserId, deptMap, campusMap));
                 }
                 suggestion = null;
             } else {
@@ -977,10 +1497,24 @@ public class WecomService {
                 item.put("suggestedMobile", suggestion.mobile());
                 item.put("suggestedBy", suggestedBy);
                 if (candidates.isEmpty()) {
-                    candidates.add(memberCandidate(suggestion, boundByUserId));
+                    candidates.add(memberCandidate(suggestion, boundByUserId, deptMap, campusMap));
                 }
             }
             item.put("candidates", candidates);
+            AddressMember campusMember = null;
+            if (!current.isEmpty() && memberById.containsKey(current)) {
+                campusMember = memberById.get(current);
+            } else if (suggestion != null) {
+                campusMember = suggestion;
+            }
+            CampusResolution campusResolution = resolveMemberCampus(campusMember, deptMap, campusMap);
+            Campus currentCampus = user.getCampusId() == null ? null : campusMap.get(user.getCampusId());
+            item.put("currentCampusId", user.getCampusId());
+            item.put("currentCampusName", currentCampus == null ? "" : safe(currentCampus.getName()));
+            item.put("suggestedCampusId", campusResolution.campusId());
+            item.put("suggestedCampusName", campusResolution.campusName());
+            item.put("campusStatus", campusResolution.status());
+            item.put("campusReason", campusResolution.reason());
             items.add(item);
         }
         // 同一企微成员同时被多位员工填写时标记冲突，提醒人工处理
@@ -1028,6 +1562,12 @@ public class WecomService {
             view.put("userId", member.userId());
             view.put("name", member.name());
             view.put("mobile", member.mobile());
+            view.put("departmentText", memberDepartmentText(member, deptMap, campusMap));
+            CampusResolution campusResolution = resolveMemberCampus(member, deptMap, campusMap);
+            view.put("campusId", campusResolution.campusId());
+            view.put("campusName", campusResolution.campusName());
+            view.put("campusStatus", campusResolution.status());
+            view.put("campusReason", campusResolution.reason());
             SysUser bound = boundByUserId.get(member.userId());
             view.put("boundStaffId", bound == null ? null : bound.getId());
             view.put("boundStaffName", bound == null ? "" : safe(bound.getName()));
@@ -1041,6 +1581,7 @@ public class WecomService {
         counts.put("conflictCount", countMemberSyncStatus(items, "CONFLICT"));
         counts.put("unmatchedCount", countMemberSyncStatus(items, "UNMATCHED"));
         counts.put("keepCount", countMemberSyncStatus(items, "KEEP"));
+        counts.put("inactiveCount", countMemberSyncStatus(items, "INACTIVE"));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("items", items);
         result.put("members", memberViews);
@@ -1049,11 +1590,18 @@ public class WecomService {
         return result;
     }
 
-    private Map<String, Object> memberCandidate(AddressMember member, Map<String, SysUser> boundByUserId) {
+    private Map<String, Object> memberCandidate(AddressMember member, Map<String, SysUser> boundByUserId,
+                                                Map<Long, WecomDepartment> deptMap, Map<Long, Campus> campusMap) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("userId", member.userId());
         row.put("name", member.name());
         row.put("mobile", member.mobile());
+        row.put("departmentText", memberDepartmentText(member, deptMap, campusMap));
+        CampusResolution campusResolution = resolveMemberCampus(member, deptMap, campusMap);
+        row.put("campusId", campusResolution.campusId());
+        row.put("campusName", campusResolution.campusName());
+        row.put("campusStatus", campusResolution.status());
+        row.put("campusReason", campusResolution.reason());
         SysUser bound = boundByUserId.get(member.userId());
         row.put("boundStaffId", bound == null ? null : bound.getId());
         row.put("boundStaffName", bound == null ? "" : safe(bound.getName()));
@@ -1186,14 +1734,162 @@ public class WecomService {
             autoUpdated++;
         }
         int updated = overrideUpdated + autoUpdated;
-        log.info("wecom member sync org={} operator={} autoUpdated={} overrideUpdated={}",
-                orgId, UserContext.userId(), autoUpdated, overrideUpdated);
+        // 按最终企微成员绑定的部门→校区映射，同步员工校区；冲突/未映射不改动
+        Map<String, Map<String, Object>> memberViewById = new LinkedHashMap<>();
+        for (Map<String, Object> member : memberViews) {
+            memberViewById.put(String.valueOf(member.get("userId")), member);
+        }
+        int campusUpdated = 0;
+        int campusUnchanged = 0;
+        int campusSkipped = 0;
+        int campusConflict = 0;
+        for (Map.Entry<Long, String> entry : finalMapping.entrySet()) {
+            String wecomUserId = entry.getValue();
+            if (!notBlank(wecomUserId)) {
+                continue;
+            }
+            Map<String, Object> memberView = memberViewById.get(wecomUserId);
+            if (memberView == null) {
+                campusSkipped++;
+                continue;
+            }
+            String campusStatus = String.valueOf(memberView.get("campusStatus"));
+            if ("CONFLICT".equals(campusStatus)) {
+                campusConflict++;
+                continue;
+            }
+            Object rawCampusId = memberView.get("campusId");
+            if (!"OK".equals(campusStatus) || !(rawCampusId instanceof Number campusNumber)) {
+                campusSkipped++;
+                continue;
+            }
+            long targetCampusId = campusNumber.longValue();
+            Map<String, Object> item = itemByStaff.get(entry.getKey());
+            Object rawCurrent = item == null ? null : item.get("currentCampusId");
+            Long currentCampusId = rawCurrent instanceof Number currentNumber ? currentNumber.longValue() : null;
+            if (currentCampusId != null && currentCampusId == targetCampusId) {
+                campusUnchanged++;
+                continue;
+            }
+            userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                    .eq(SysUser::getOrgId, orgId)
+                    .eq(SysUser::getId, entry.getKey())
+                    .set(SysUser::getCampusId, targetCampusId));
+            campusUpdated++;
+        }
+        LoginUser operator = UserContext.current();
+        Long operatorId = operator == null ? null : operator.id();
+        log.info("wecom member sync org={} operator={} autoUpdated={} overrideUpdated={} campusUpdated={} campusConflict={}",
+                orgId, operatorId, autoUpdated, overrideUpdated, campusUpdated, campusConflict);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("autoUpdated", autoUpdated);
         result.put("overrideUpdated", overrideUpdated);
         result.put("updated", updated);
-        result.put("message", updated == 0 ? "没有需要更新的企业微信成员账号"
-                : "同步完成：自动匹配 " + autoUpdated + " 人，手动指定 " + overrideUpdated + " 人");
+        result.put("campusUpdated", campusUpdated);
+        result.put("campusUnchanged", campusUnchanged);
+        result.put("campusSkipped", campusSkipped);
+        result.put("campusConflict", campusConflict);
+        StringBuilder message = new StringBuilder();
+        if (updated == 0) {
+            message.append("没有需要更新的企业微信成员账号");
+        } else {
+            message.append("同步完成：自动匹配 ").append(autoUpdated).append(" 人，手动指定 ").append(overrideUpdated).append(" 人");
+        }
+        if (campusUpdated > 0) {
+            message.append("，按部门映射更新校区 ").append(campusUpdated).append(" 人");
+        }
+        if (campusConflict > 0) {
+            message.append("，").append(campusConflict).append(" 人所属部门映射到多个校区未自动修改");
+        }
+        result.put("message", message.toString());
+        return result;
+    }
+
+    /**
+     * 按已配置的部门→校区映射，批量更新已绑定企微成员的平台员工校区；
+     * 主部门映射优先，多部门映射冲突或未映射时不改动并返回明细。
+     */
+    public Map<String, Object> applyStaffCampus(Long orgId) {
+        WecomConfig config = requireConfig(orgId);
+        if (standalone(config) && !providerManaged(config) && !notBlank(config.getAppSecret())) {
+            throw new BizException(502, "当前为微信客服独立版，无法直接用独立版 Secret 读取企业微信部门；"
+                    + "请在「渠道设置 → 对接配置」填写具备通讯录权限的「企业应用 Secret（用于读通讯录）」，或使用服务商代管同步");
+        }
+        List<AddressMember> members = addressBookMembers(config);
+        Map<String, AddressMember> memberById = new LinkedHashMap<>();
+        for (AddressMember member : members) {
+            memberById.put(member.userId(), member);
+        }
+        Map<Long, WecomDepartment> deptMap = departmentMap(orgId);
+        Map<Long, Campus> campusMap = campusMap(orgId);
+        List<SysUser> staff = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .eq(SysUser::getStatus, "ACTIVE")
+                .ne(SysUser::getRole, "PARENT")
+                .ne(SysUser::getRole, "PLATFORM_ADMIN")
+                .orderByAsc(SysUser::getId));
+        int updated = 0;
+        int unchanged = 0;
+        int skipped = 0;
+        int conflict = 0;
+        List<Map<String, Object>> changed = new ArrayList<>();
+        List<Map<String, Object>> conflicts = new ArrayList<>();
+        for (SysUser user : staff) {
+            String wecomUserId = safe(user.getWecomUserId()).trim();
+            if (wecomUserId.isEmpty()) {
+                continue;
+            }
+            AddressMember member = memberById.get(wecomUserId);
+            if (member == null) {
+                skipped++;
+                continue;
+            }
+            CampusResolution resolution = resolveMemberCampus(member, deptMap, campusMap);
+            if ("CONFLICT".equals(resolution.status())) {
+                conflict++;
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("staffId", user.getId());
+                row.put("staffName", safe(user.getName()));
+                row.put("wecomUserId", wecomUserId);
+                row.put("reason", resolution.reason());
+                conflicts.add(row);
+                continue;
+            }
+            if (!"OK".equals(resolution.status()) || resolution.campusId() == null) {
+                skipped++;
+                continue;
+            }
+            if (Objects.equals(user.getCampusId(), resolution.campusId())) {
+                unchanged++;
+                continue;
+            }
+            Campus oldCampus = user.getCampusId() == null ? null : campusMap.get(user.getCampusId());
+            userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                    .eq(SysUser::getOrgId, orgId)
+                    .eq(SysUser::getId, user.getId())
+                    .set(SysUser::getCampusId, resolution.campusId()));
+            updated++;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("staffId", user.getId());
+            row.put("staffName", safe(user.getName()));
+            row.put("wecomUserId", wecomUserId);
+            row.put("oldCampusId", user.getCampusId());
+            row.put("oldCampusName", oldCampus == null ? "" : safe(oldCampus.getName()));
+            row.put("newCampusId", resolution.campusId());
+            row.put("newCampusName", resolution.campusName());
+            row.put("reason", resolution.reason());
+            changed.add(row);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("updated", updated);
+        result.put("unchanged", unchanged);
+        result.put("skipped", skipped);
+        result.put("conflict", conflict);
+        result.put("changed", changed);
+        result.put("conflicts", conflicts);
+        result.put("message", "员工校区同步完成：更新 " + updated + " 人，已一致 " + unchanged
+                + " 人，未映射/未匹配跳过 " + skipped + " 人"
+                + (conflict > 0 ? "，多校区冲突 " + conflict + " 人（未修改）" : ""));
         return result;
     }
 
@@ -5978,6 +6674,26 @@ public class WecomService {
         if (customerEvent) {
             String toUser = WecomCrypto.extract(plain, "ToUserName");
             return wecomCustomerService.handleSharedCallbackEvent(plain, toUser, receiveId);
+        }
+        // 通讯录变更回调：实时触发一次安全组织同步（新增/修改/离职成员、部门变更）
+        boolean orgChangeEvent = "change_contact".equalsIgnoreCase(event) || "change_contact".equalsIgnoreCase(infoType);
+        if (orgChangeEvent) {
+            final Long tenantId = config.getOrgId();
+            try {
+                WecomOrgSyncService orgSync = orgSyncServiceProvider.getIfAvailable();
+                if (orgSync != null) {
+                    callbackExecutor.submit(() -> {
+                        try {
+                            orgSync.apply(tenantId, null, "CALLBACK");
+                        } catch (Exception e) {
+                            log.debug("wecom org callback sync skipped org={}: {}", tenantId, e.getMessage());
+                        }
+                    });
+                }
+            } catch (Exception e) {
+                log.warn("wecom org callback dispatch failed org={}: {}", tenantId, e.getMessage());
+            }
+            return "success";
         }
         return "success";
     }

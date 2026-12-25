@@ -108,6 +108,7 @@ public class PermissionService {
         MENU_CATALOG.put("/pc/inventory", "教具库存");
         MENU_CATALOG.put("/pc/purchase", "采购单");
         MENU_CATALOG.put("/pc/campuses", "校区管理");
+        MENU_CATALOG.put("/pc/departments", "部门管理");
         MENU_CATALOG.put("/pc/staff", "角色与员工");
         MENU_CATALOG.put("/pc/wechat-mp", "家校触达");
         MENU_CATALOG.put("/pc/knowledge", "机构知识库");

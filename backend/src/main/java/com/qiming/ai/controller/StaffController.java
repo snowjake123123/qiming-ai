@@ -1,6 +1,7 @@
 package com.qiming.ai.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.qiming.ai.auth.PasswordUtil;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.CampusContext;
@@ -11,7 +12,9 @@ import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.ActionPermissionService;
 import com.qiming.ai.service.PermissionService;
 import com.qiming.ai.entity.Campus;
+import com.qiming.ai.entity.SysDepartment;
 import com.qiming.ai.entity.SysUser;
+import com.qiming.ai.mapper.SysDepartmentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
 import com.qiming.ai.service.CampusService;
 import com.qiming.ai.service.HandoverService;
@@ -39,6 +42,7 @@ public class StaffController {
     private static final List<String> ROLES = List.of("BOSS", "SALES", "TEACHER", "FINANCE");
 
     private final SysUserMapper userMapper;
+    private final SysDepartmentMapper departmentMapper;
     private final CampusService campusService;
     private final ScopeService scopeService;
     private final ActionPermissionService actionPermissionService;
@@ -46,13 +50,14 @@ public class StaffController {
     private final HandoverService handoverService;
 
     public record StaffRequest(String name, String username, String password, String role, String title,
-                               String phone, Long campusId, String status,
+                               String phone, Long campusId, Long departmentId, String status,
                                String wecomUserId, String wecomQrUrl) {
     }
 
     @GetMapping("/staff")
     public Result<Map<String, Object>> list(@RequestParam(required = false) Long campusId,
                                             @RequestParam(required = false) String role,
+                                            @RequestParam(required = false) Long departmentId,
                                             @RequestParam(required = false) String keyword) {
         requireManager();
         Long orgId = UserContext.orgId();
@@ -73,6 +78,9 @@ public class StaffController {
         }
         if (role != null && !role.isBlank() && !"ALL".equalsIgnoreCase(role)) {
             query.eq(SysUser::getRole, role.trim().toUpperCase());
+        }
+        if (departmentId != null && departmentId > 0) {
+            query.eq(SysUser::getDepartmentId, departmentId);
         }
         if (keyword != null && !keyword.isBlank()) {
             query.and(w -> w.like(SysUser::getName, keyword)
@@ -137,6 +145,7 @@ public class StaffController {
         user.setPhone(request.phone());
         user.setWecomUserId(request.wecomUserId() == null ? "" : request.wecomUserId().trim());
         user.setWecomQrUrl(request.wecomQrUrl() == null ? "" : request.wecomQrUrl().trim());
+        user.setDepartmentId(resolveDepartmentId(orgId, request.departmentId()));
         user.setStatus("ACTIVE");
         user.setCreatedAt(LocalDateTime.now());
         userMapper.insert(user);
@@ -199,10 +208,19 @@ public class StaffController {
             }
             user.setCampusId(resolveCampus(orgId, request.campusId(), user.getCampusId()));
         }
+        if (request.departmentId() != null) {
+            user.setDepartmentId(resolveDepartmentId(orgId, request.departmentId()));
+        }
         if (request.password() != null && !request.password().isBlank()) {
             user.setPassword(PasswordUtil.encode(request.password(), user.getUsername() + "-salt"));
         }
         userMapper.updateById(user);
+        // updateById 默认忽略 null，清空部门归属时需显式置空
+        if (request.departmentId() != null && user.getDepartmentId() == null) {
+            userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                    .eq(SysUser::getId, user.getId())
+                    .set(SysUser::getDepartmentId, null));
+        }
         return Result.ok(view(user, campusNames(orgId)));
     }
 
@@ -319,11 +337,28 @@ public class StaffController {
         view.put("campusId", user.getCampusId());
         view.put("campusName", user.getCampusId() == null ? "总部"
                 : campusNames.getOrDefault(user.getCampusId(), "总部"));
+        view.put("departmentId", user.getDepartmentId());
+        SysDepartment dept = user.getDepartmentId() == null ? null : departmentMapper.selectById(user.getDepartmentId());
+        view.put("departmentName", dept == null ? "" : dept.getName());
         view.put("lastLoginAt", user.getLastLoginAt());
         view.put("handoverToId", user.getHandoverToId());
         view.put("handoverAt", user.getHandoverAt());
         view.put("createdAt", user.getCreatedAt());
         return view;
+    }
+
+    private Long resolveDepartmentId(Long orgId, Long departmentId) {
+        if (departmentId == null || departmentId <= 0) {
+            return null;
+        }
+        SysDepartment dept = departmentMapper.selectOne(new LambdaQueryWrapper<SysDepartment>()
+                .eq(SysDepartment::getOrgId, orgId)
+                .eq(SysDepartment::getId, departmentId)
+                .last("limit 1"));
+        if (dept == null) {
+            throw new BizException("部门不存在或不属于当前机构");
+        }
+        return dept.getId();
     }
 
     private Map<Long, String> campusNames(Long orgId) {

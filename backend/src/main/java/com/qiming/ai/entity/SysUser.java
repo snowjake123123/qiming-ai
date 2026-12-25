@@ -16,6 +16,8 @@ public class SysUser {
     private Long orgId;
     /** 员工所属校区：非校长角色只能看到本校区的数据 */
     private Long campusId;
+    /** 员工主部门 id（sys_department.id） */
+    private Long departmentId;
     private String name;
     private String username;
     private String password;

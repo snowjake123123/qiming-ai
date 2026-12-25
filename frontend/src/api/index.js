@@ -512,6 +512,15 @@ export const api = {
   wecomMembers: () => http.get('/wecom/members'),
   wecomMembersPreview: () => http.get('/wecom/members/preview'),
   syncWecomMembers: (payload) => http.post('/wecom/members/sync', payload || {}),
+  wecomDepartments: () => http.get('/wecom/departments'),
+  syncWecomDepartments: () => http.post('/wecom/departments/sync'),
+  mapWecomDepartmentCampus: (id, campusId) => http.put(`/wecom/departments/${id}/campus`, { campusId: campusId || null }),
+  applyWecomStaffCampus: () => http.post('/wecom/members/apply-campus'),
+  wecomInheritPreview: (payload) => http.post('/wecom/inherit/preview', payload || {}),
+  createWecomInherit: (payload) => http.post('/wecom/inherit/batches', payload || {}),
+  wecomInheritBatches: () => http.get('/wecom/inherit/batches'),
+  wecomInheritBatchDetail: (id) => http.get(`/wecom/inherit/batches/${id}`),
+  syncWecomInheritBatch: (id) => http.post(`/wecom/inherit/batches/${id}/sync`),
   wecomServiceState: (payload) => http.post('/wecom/service-state', payload),
   wecomTransfer: (payload) => http.post('/wecom/transfer', payload),
   // 独立版：平台内转人工（坐席认领 / 分配转交 / 结束人工 / 交回 AI）
@@ -581,6 +590,17 @@ export const api = {
   createCampus: (payload) => http.post('/campuses', payload),
   updateCampus: (id, payload) => http.put(`/campuses/${id}`, payload),
   deleteCampus: (id) => http.delete(`/campuses/${id}`),
+  // 平台部门管理：校区下的部门树，支持本地维护与企微自动同步
+  departments: (params) => http.get('/departments', { params }),
+  createDepartment: (payload) => http.post('/departments', payload),
+  updateDepartment: (id, payload) => http.put(`/departments/${id}`, payload),
+  deleteDepartment: (id) => http.delete(`/departments/${id}`),
+  // 企微组织自动同步：策略配置 / 差异预览 / 一键应用 / 日志
+  wecomOrgSyncConfig: () => http.get('/wecom/org-sync/config'),
+  saveWecomOrgSyncConfig: (payload) => http.put('/wecom/org-sync/config', payload),
+  wecomOrgSyncPreview: () => http.post('/wecom/org-sync/preview'),
+  wecomOrgSyncApply: (payload) => http.post('/wecom/org-sync/apply', payload || {}),
+  wecomOrgSyncLogs: () => http.get('/wecom/org-sync/logs'),
   // 角色与员工：按校区维护员工账号与角色（内置角色 + 自定义角色）
   staff: (params) => http.get('/staff', { params }),
   createStaff: (payload) => http.post('/staff', payload),

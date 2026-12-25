@@ -207,9 +207,47 @@ public class WecomController {
         return Result.ok(service.syncMembers(UserContext.orgId(), overrides));
     }
 
+    /** 按已配置的企微部门→校区映射，批量更新平台员工校区 */
+    @PostMapping("/members/apply-campus")
+    public Result<Map<String, Object>> applyStaffCampus() {
+        requireMemberSyncManager();
+        return Result.ok(service.applyStaffCampus(UserContext.orgId()));
+    }
+
+    /** 已同步的企业微信部门树与校区映射 */
+    @GetMapping("/departments")
+    public Result<Map<String, Object>> departments() {
+        requireMemberSyncManager();
+        return Result.ok(service.departmentList(UserContext.orgId()));
+    }
+
+    /** 从企业微信同步部门树（保留已配置的校区映射） */
+    @PostMapping("/departments/sync")
+    public Result<Map<String, Object>> syncDepartments() {
+        requireMemberSyncManager();
+        return Result.ok(service.syncDepartments(UserContext.orgId()));
+    }
+
+    /** 设置企微部门映射的平台校区；campusId 为空表示取消映射 */
+    @PutMapping("/departments/{id}/campus")
+    public Result<Map<String, Object>> mapDepartmentCampus(@PathVariable Long id,
+                                                           @RequestBody(required = false) Map<String, Object> body) {
+        requireMemberSyncManager();
+        Long campusId = null;
+        Object raw = body == null ? null : body.get("campusId");
+        if (raw != null && !String.valueOf(raw).isBlank() && !"null".equals(String.valueOf(raw))) {
+            try {
+                campusId = Long.valueOf(String.valueOf(raw).trim());
+            } catch (NumberFormatException e) {
+                throw new BizException("校区参数不合法");
+            }
+        }
+        return Result.ok(service.mapDepartmentCampus(UserContext.orgId(), id, campusId));
+    }
+
     private void requireMemberSyncManager() {
         if (!scopeService.canManageWecom()) {
-            throw new BizException(403, "仅校长、平台管理员可同步企业微信成员");
+            throw new BizException(403, "仅校长、平台管理员可同步企业微信组织架构与成员");
         }
     }
 
