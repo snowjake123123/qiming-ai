@@ -9,7 +9,7 @@
         <select v-model="campusFilter" class="select" style="width: 150px" @change="onCampusChange">
           <option value="">全部校区</option>
           <option v-for="c in campuses" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
-          <option value="0">总部</option>
+          <option v-if="!campuses.length" value="0">总部（未分校区）</option>
         </select>
         <select v-model="billType" class="select" style="width: 130px">
           <option value="ALL">微信账单</option>
@@ -169,7 +169,7 @@ const statusFilter = ref('')
 const summary = ref({ openDiffs: 0 })
 const mockEnabled = ref(false)
 
-// 空字符串 = 全部校区；"0" = 总部
+// 空字符串 = 全部校区；数字为真实校区 ID（机构还没建校区时才用 0 表示未分校区）
 const campusParam = () => (campusFilter.value === '' ? undefined : Number(campusFilter.value))
 
 const notify = (text) => {

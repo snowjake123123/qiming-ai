@@ -38,7 +38,8 @@ import java.util.Map;
  * 校区级微信支付 APIv3 配置（规格 1.2，共 14 项）。
  *
  * <p>每个校区独立一套商户号 / 证书 / 密钥，落在 {@code pay_campus_config}，
- * 唯一键 {@code (org_id, campus_id)}；{@code campus_id = 0} 为总部配置。
+ * 唯一键 {@code (org_id, campus_id)}；每个真实校区一套，{@code campus_id = 0} 仅作机构级兜底（未分校区），
+ * 启动迁移会把历史 0 配置搬到名为「总部」的真实校区。
  * 私钥与 APIv3 密钥「只写不读」：入库前用 AES-GCM 加密（主密钥来自环境变量
  * {@code APP_SECRET_KEY}），接口只回显掩码与是否已配置。</p>
  *
@@ -92,10 +93,10 @@ public class PayConfigService {
                             boolean mockEnabled, boolean privateKeyFromEnv, boolean apiV3KeyFromEnv,
                             boolean platformCertFromEnv, boolean secretKeyMissing) {
 
-        /** 下单 / 退款 / 回调验签所需的最小配置 */
+        /** 下单 / 退款 / 回调验签所需的最小配置；回调地址是微信下单必填项（本地 mock 除外） */
         public boolean ready() {
             return enabled && notBlank(mchId) && notBlank(serialNo) && notBlank(privateKey)
-                    && notBlank(apiV3Key) && !secretKeyMissing;
+                    && notBlank(apiV3Key) && (notBlank(notifyUrl) || mockEnabled) && !secretKeyMissing;
         }
 
         public boolean wechatReady() {
@@ -428,11 +429,11 @@ public class PayConfigService {
                 .orderByAsc(PayCampusConfig::getCampusId));
     }
 
-    /** 校区展示名：0 → 总部，其它查 sys_campus，查不到回退 id */
+    /** 校区展示名：0 是机构级兜底（未分校区），真实校区查 sys_campus，查不到回退 id */
     public String campusLabel(Long orgId, Long campusId) {
         Long cid = normalizeCampus(campusId);
         if (cid == HQ_CAMPUS_ID) {
-            return "总部";
+            return "未分校区";
         }
         try {
             Campus campus = campusMapper.selectById(cid);
@@ -443,6 +444,32 @@ public class PayConfigService {
             log.debug("campus label lookup failed: {}", e.getMessage());
         }
         return "校区#" + cid;
+    }
+
+    /**
+     * 机构真实总部校区：优先名为「总部」的启用校区，否则取默认启用校区（排序最靠前）；
+     * 机构还没有真实校区时返回 null（由调用方退回 campus_id=0 的机构级兜底配置）。
+     */
+    public Long headquartersCampusId(Long orgId) {
+        try {
+            List<Campus> campuses = campusMapper.selectList(new LambdaQueryWrapper<Campus>()
+                    .eq(Campus::getOrgId, orgId)
+                    .eq(Campus::getStatus, "ACTIVE")
+                    .orderByAsc(Campus::getSortNo)
+                    .orderByAsc(Campus::getId));
+            if (campuses.isEmpty()) {
+                return null;
+            }
+            for (Campus campus : campuses) {
+                if (campus.getName() != null && "总部".equals(campus.getName().trim())) {
+                    return campus.getId();
+                }
+            }
+            return campuses.get(0).getId();
+        } catch (Exception e) {
+            log.debug("headquarters campus lookup failed: {}", e.getMessage());
+            return null;
+        }
     }
 
     // ==================== 保存与自检 ====================
@@ -572,10 +599,15 @@ public class PayConfigService {
      */
     public Map<String, Object> copyFromHq(Long orgId, Long campusId) {
         Long cid = normalizeCampus(campusId);
-        if (cid == HQ_CAMPUS_ID) {
-            throw new BizException(400, "总部配置无需复制");
+        Long hqCampusId = headquartersCampusId(orgId);
+        if (cid == HQ_CAMPUS_ID || (hqCampusId != null && hqCampusId.equals(cid))) {
+            throw new BizException(400, "总部校区配置无需复制");
         }
-        PayCampusConfig hq = row(orgId, HQ_CAMPUS_ID);
+        // 复制源：优先真实总部校区的配置；还没有真实校区时退回机构级（campus_id=0）兜底配置
+        PayCampusConfig hq = hqCampusId == null ? null : row(orgId, hqCampusId);
+        if (hq == null) {
+            hq = row(orgId, HQ_CAMPUS_ID);
+        }
         if (hq == null) {
             throw new BizException(400, "总部尚未配置支付参数，无法复制");
         }
@@ -685,6 +717,12 @@ public class PayConfigService {
         }
         if (!notBlank(cfg.serialNo())) {
             return new CheckResult(false, "商户证书序列号未填写");
+        }
+        if (!cfg.mockEnabled() && !notBlank(cfg.notifyUrl())) {
+            return new CheckResult(false, "支付回调地址未填写（微信支付下单必填）");
+        }
+        if (notBlank(cfg.notifyUrl()) && !cfg.notifyUrl().trim().startsWith("http")) {
+            return new CheckResult(false, "支付回调地址必须是 http(s) 开头的完整公网地址");
         }
         return new CheckResult(true, cfg.mockEnabled()
                 ? "模拟模式：格式校验通过（不发起真实请求）" : "格式校验通过");

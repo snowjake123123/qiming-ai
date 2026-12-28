@@ -153,9 +153,11 @@ public class PayCampusConfigMigration implements ApplicationRunner {
     }
 
     private boolean hasHqConfig(Long orgId) {
+        // 机构已经配置过任一校区（含校区级配置与后续从 0 迁到真实总部校区的记录）就不再重复导入，
+        // 否则迁移把 0 搬到真实总部校区后，下次启动又会在 0 生成一条旧配置
         try {
             List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT id FROM pay_campus_config WHERE org_id = ? AND campus_id = 0 LIMIT 1", orgId);
+                    "SELECT id FROM pay_campus_config WHERE org_id = ? LIMIT 1", orgId);
             return !rows.isEmpty();
         } catch (Exception e) {
             return false;

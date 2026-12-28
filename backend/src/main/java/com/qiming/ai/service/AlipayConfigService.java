@@ -30,7 +30,8 @@ import java.util.Map;
 /**
  * 校区级支付宝配置（新版校区级支付体系）：
  * 每个校区独立一套支付宝应用（AppID / 应用私钥 / 支付宝公钥 / 回调地址），
- * {@code campus_id = 0} 为总部；私钥以 AES-GCM 密文保存（主密钥与微信一致，来自 {@code APP_SECRET_KEY}），
+ * 每个真实校区一套，{@code campus_id = 0} 仅作机构级兜底（未分校区，启动迁移会搬到真实「总部」校区）；
+ * 私钥以 AES-GCM 密文保存（主密钥与微信一致，来自 {@code APP_SECRET_KEY}），
  * 接口只回显掩码，支付宝公钥明文可读。
  */
 @Slf4j
@@ -315,10 +316,15 @@ public class AlipayConfigService {
 
     public Map<String, Object> copyFromHq(Long orgId, Long campusId) {
         Long cid = normalizeCampus(campusId);
-        if (cid == HQ_CAMPUS_ID) {
-            throw new BizException(400, "总部配置无需复制");
+        Long hqCampusId = headquartersCampusId(orgId);
+        if (cid == HQ_CAMPUS_ID || (hqCampusId != null && hqCampusId.equals(cid))) {
+            throw new BizException(400, "总部校区配置无需复制");
         }
-        PayAlipayConfig hq = row(orgId, HQ_CAMPUS_ID);
+        // 复制源：优先真实总部校区的配置；还没有真实校区时退回机构级（campus_id=0）兜底配置
+        PayAlipayConfig hq = hqCampusId == null ? null : row(orgId, hqCampusId);
+        if (hq == null) {
+            hq = row(orgId, HQ_CAMPUS_ID);
+        }
         if (hq == null) {
             throw new BizException(400, "总部尚未配置支付宝参数，无法复制");
         }
@@ -501,10 +507,11 @@ public class AlipayConfigService {
         }
     }
 
+    /** 校区展示名：0 是机构级兜底（未分校区），真实校区查 sys_campus，查不到回退 id */
     public String campusLabel(Long orgId, Long campusId) {
         Long cid = normalizeCampus(campusId);
         if (cid == HQ_CAMPUS_ID) {
-            return "总部";
+            return "未分校区";
         }
         try {
             Campus campus = campusMapper.selectById(cid);
@@ -515,6 +522,32 @@ public class AlipayConfigService {
             log.debug("alipay campus label lookup failed: {}", e.getMessage());
         }
         return "校区#" + cid;
+    }
+
+    /**
+     * 机构真实总部校区：优先名为「总部」的启用校区，否则取默认启用校区（排序最靠前）；
+     * 机构还没有真实校区时返回 null（由调用方退回 campus_id=0 的机构级兜底配置）。
+     */
+    public Long headquartersCampusId(Long orgId) {
+        try {
+            List<Campus> campuses = campusMapper.selectList(new LambdaQueryWrapper<Campus>()
+                    .eq(Campus::getOrgId, orgId)
+                    .eq(Campus::getStatus, "ACTIVE")
+                    .orderByAsc(Campus::getSortNo)
+                    .orderByAsc(Campus::getId));
+            if (campuses.isEmpty()) {
+                return null;
+            }
+            for (Campus campus : campuses) {
+                if (campus.getName() != null && "总部".equals(campus.getName().trim())) {
+                    return campus.getId();
+                }
+            }
+            return campuses.get(0).getId();
+        } catch (Exception e) {
+            log.debug("alipay headquarters campus lookup failed: {}", e.getMessage());
+            return null;
+        }
     }
 
     public static long normalizeCampus(Long campusId) {

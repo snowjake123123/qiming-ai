@@ -630,181 +630,10 @@
         </div>
         <div v-show="activeTab === 'pay'" class="tab-panel" role="tabpanel" aria-label="收款与支付" data-tab-panel="pay">
     <div class="card" style="margin-top: 16px" id="set-pay-overview">
-      <div class="card-title">两套收款配置，别改错地方</div>
-      <div class="pay-compare">
-        <div class="info-tile">
-          <b>家长端在线支付</b>
-          <p>家长在 H5、报名商城自助付款；机构级一套，微信 v2 与支付宝各自启停。</p>
-          <p class="small muted">常见缺口：启用后未填 AppID、商户号、API 密钥，或支付宝公钥缺失导致无法验签。</p>
-        </div>
-        <div class="info-tile">
-          <b>前台扫码收款</b>
-          <p>前台老师在 PC 收款、线下扫码与日结对账；按校区各一套，支持微信支付 APIv3 与支付宝（校区支付宝配置）。</p>
-          <p class="small muted">常见缺口：微信 AppID / 商户号 / 商户证书序列号 / 商户私钥 / APIv3 密钥 / 微信支付公钥（+公钥 ID）；支付宝 AppID / 应用私钥 / 支付宝公钥。</p>
-        </div>
-      </div>
-      <div class="small muted" style="margin-top: 10px">
-        两套配置互不覆盖：家长端改的是机构级商户凭证，前台扫码改的是当前选中校区；保存与自检也分别进行。
-      </div>
-    </div>
-
-    <div class="card" style="margin-top: 16px" id="set-pay">
-      <div class="row">
-        <div>
-          <div class="card-title">
-            家长端在线支付
-            <span v-if="unitDirtyCount('payment-v2')" class="dirty-badge">已修改 {{ unitDirtyCount('payment-v2') }} 项</span>
-            <span class="scope-tag">家长端 H5 / 报名商城 · 机构级</span>
-          </div>
-          <div class="small muted" style="margin-top: 4px">
-            谁在用：家长在 H5 与报名商城自助下单付款（微信 v2 / 支付宝）；机构所有校区共用这一套凭证。
-            AppID / 商户号 / 回调地址留空保存即清除（启用渠道时必填）；密钥留空表示不修改，勾选「清除」才会删除。
-          </div>
-        </div>
-        <span class="spacer"></span>
-        <span v-if="paymentLoaded" class="tag" :class="paymentStatusTone">{{ paymentStatusText }}</span>
-        <button class="btn btn-sm" :disabled="paymentLoading" @click="reloadUnit('payment-v2')">
-          {{ paymentLoading ? '读取中…' : '重新读取' }}
-        </button>
-      </div>
-      <div class="info-line" style="margin-top: 10px">
-        {{ paymentMissingText }}
-      </div>
-
-      <div v-if="unitStatus['payment-v2'] === 'error'" class="unit-error">
-        读取失败：{{ unitLoadError['payment-v2'] }}。保存已禁用，避免用空表单覆盖线上凭证。
-        <button class="btn btn-sm" type="button" @click="reloadUnit('payment-v2')">重试读取</button>
-      </div>
-      <div v-if="paymentError" class="pay-error">{{ paymentError }}</div>
-
-      <div class="pay-grid" style="margin-top: 14px">
-        <section class="pay-channel">
-          <button type="button" class="switch-row" :class="{ on: paymentForm.wechat.enabled }"
-                  @click="paymentForm.wechat.enabled = !paymentForm.wechat.enabled">
-            <span class="switch" :class="{ on: paymentForm.wechat.enabled }"><i></i></span>
-            <span class="switch-text">
-              <b>微信支付</b>
-              <em class="small muted">{{ wechatStatusText }}</em>
-            </span>
-          </button>
-          <div class="field-row" style="margin-top: 12px">
-            <div class="field">
-              <label>微信 AppID</label>
-              <input id="f-wechatAppId" v-model.trim="paymentForm.wechat.appId" class="input"
-                     :class="{ 'input-invalid': paymentErrors.wechatAppId }"
-                     @blur="validatePaymentField('wechatAppId')"
-                     placeholder="公众号 / 开放平台 AppID" />
-              <div v-if="paymentErrors.wechatAppId" class="field-error">{{ paymentErrors.wechatAppId }}</div>
-              <div v-else class="small muted">可留空（保存即清除）；启用微信支付时必须填写</div>
-            </div>
-            <div class="field">
-              <label>微信商户号（mchId）</label>
-              <input id="f-wechatMchId" v-model.trim="paymentForm.wechat.mchId" class="input"
-                     :class="{ 'input-invalid': paymentErrors.wechatMchId }"
-                     @blur="validatePaymentField('wechatMchId')"
-                     placeholder="如 1600000000" />
-              <div v-if="paymentErrors.wechatMchId" class="field-error">{{ paymentErrors.wechatMchId }}</div>
-              <div v-else class="small muted">可留空（保存即清除）；启用时必须填写，6–32 位数字</div>
-            </div>
-          </div>
-          <div class="field" style="margin-top: 10px">
-            <label>API 密钥（v2）</label>
-            <input id="f-wechatApiKey" v-model="paymentForm.wechat.apiKey" type="password" class="input secret-input"
-                   :class="{ 'input-invalid': paymentErrors.wechatApiKey }"
-                   autocomplete="new-password" spellcheck="false"
-                   :placeholder="paymentForm.wechat.apiKeyFilled ? '已配置，留空不修改' : '请输入微信支付 API 密钥'" />
-            <div v-if="paymentErrors.wechatApiKey" class="field-error">{{ paymentErrors.wechatApiKey }}</div>
-            <div class="small muted">
-              {{ paymentForm.wechat.apiKeyFilled ? '服务端已保存 API 密钥；留空不修改，输入新值则覆盖。' : '尚未保存 API 密钥。' }}
-            </div>
-            <label v-if="paymentForm.wechat.apiKeyFilled" class="clear-flag">
-              <input v-model="paymentForm.wechat.clearApiKey" type="checkbox" />
-              清除已保存的 API 密钥（保存后需重新填写才能收款）
-            </label>
-          </div>
-          <div class="field" style="margin-top: 10px">
-            <label>自定义回调地址（可选）</label>
-            <input id="f-wechatNotifyUrl" v-model.trim="paymentForm.wechat.notifyUrl" class="input mono"
-                   :class="{ 'input-invalid': paymentErrors.wechatNotifyUrl }"
-                   @blur="validatePaymentField('wechatNotifyUrl')"
-                   placeholder="留空使用内置默认地址" />
-            <div v-if="paymentErrors.wechatNotifyUrl" class="field-error">{{ paymentErrors.wechatNotifyUrl }}</div>
-            <div class="small muted">
-              留空保存即清除自定义回调，改用内置地址；需为 http(s) 开头的公网地址，生产环境请使用 HTTPS。
-            </div>
-          </div>
-          <div class="callback-box">
-            <div class="small"><b>回调路径：</b><span class="mono">/api/payments/notify/WECHAT</span></div>
-            <div class="callback-url">{{ callbackUrl('wechat') }}</div>
-          </div>
-        </section>
-
-        <section class="pay-channel">
-          <button type="button" class="switch-row" :class="{ on: paymentForm.alipay.enabled }"
-                  @click="paymentForm.alipay.enabled = !paymentForm.alipay.enabled">
-            <span class="switch" :class="{ on: paymentForm.alipay.enabled }"><i></i></span>
-            <span class="switch-text">
-              <b>支付宝</b>
-              <em class="small muted">{{ alipayStatusText }}</em>
-            </span>
-          </button>
-          <div class="field" style="margin-top: 12px">
-            <label>支付宝应用 AppID</label>
-            <input id="f-alipayAppId" v-model.trim="paymentForm.alipay.appId" class="input"
-                   :class="{ 'input-invalid': paymentErrors.alipayAppId }"
-                   @blur="validatePaymentField('alipayAppId')"
-                   placeholder="如 2021000000000000" />
-            <div v-if="paymentErrors.alipayAppId" class="field-error">{{ paymentErrors.alipayAppId }}</div>
-            <div v-else class="small muted">可留空（保存即清除）；启用支付宝时必须填写</div>
-          </div>
-          <div class="field" style="margin-top: 10px">
-            <label>应用私钥</label>
-            <textarea id="f-alipayPrivateKey" v-model="paymentForm.alipay.privateKey" rows="2" class="textarea secret-input"
-                      :class="{ 'input-invalid': paymentErrors.alipayPrivateKey }"
-                      autocomplete="new-password" spellcheck="false"
-                      :placeholder="paymentForm.alipay.privateKeyFilled ? '已配置，留空不修改' : '请输入应用私钥（RSA2）'"></textarea>
-            <div v-if="paymentErrors.alipayPrivateKey" class="field-error">{{ paymentErrors.alipayPrivateKey }}</div>
-            <div class="small muted">
-              {{ paymentForm.alipay.privateKeyFilled ? '服务端已保存应用私钥；留空不修改。' : '尚未保存应用私钥。' }}
-            </div>
-            <label v-if="paymentForm.alipay.privateKeyFilled" class="clear-flag">
-              <input v-model="paymentForm.alipay.clearPrivateKey" type="checkbox" />
-              清除已保存的应用私钥（保存后需重新填写才能收款）
-            </label>
-          </div>
-          <div class="field" style="margin-top: 10px">
-            <label>支付宝公钥</label>
-            <textarea v-model="paymentForm.alipay.publicKey" rows="2" class="textarea secret-input"
-                      autocomplete="new-password" spellcheck="false"
-                      :placeholder="paymentForm.alipay.publicKeyFilled ? '已配置，留空不修改' : '请输入支付宝公钥（用于回调验签）'"></textarea>
-            <div class="small muted">
-              {{ paymentForm.alipay.publicKeyFilled ? '服务端已保存支付宝公钥；留空不修改。' : '未配置支付宝公钥时，支付回调无法验签入账。' }}
-            </div>
-            <label v-if="paymentForm.alipay.publicKeyFilled" class="clear-flag">
-              <input v-model="paymentForm.alipay.clearPublicKey" type="checkbox" />
-              清除已保存的支付宝公钥
-            </label>
-          </div>
-          <div class="field" style="margin-top: 10px">
-            <label>自定义回调地址（可选）</label>
-            <input id="f-alipayNotifyUrl" v-model.trim="paymentForm.alipay.notifyUrl" class="input mono"
-                   :class="{ 'input-invalid': paymentErrors.alipayNotifyUrl }"
-                   @blur="validatePaymentField('alipayNotifyUrl')"
-                   placeholder="留空使用内置默认地址" />
-            <div v-if="paymentErrors.alipayNotifyUrl" class="field-error">{{ paymentErrors.alipayNotifyUrl }}</div>
-            <div class="small muted">
-              留空保存即清除自定义回调，改用内置地址；需为 http(s) 开头的公网地址，生产环境请使用 HTTPS。
-            </div>
-          </div>
-          <div class="callback-box">
-            <div class="small"><b>回调路径：</b><span class="mono">/api/payments/notify/ALIPAY</span></div>
-            <div class="callback-url">{{ callbackUrl('alipay') }}</div>
-          </div>
-        </section>
-      </div>
-
-      <div class="info-line" style="margin-top: 10px">
-        状态仅表示开关与凭证是否完整，不等于已完成真实渠道联网交易；保存后可用一笔小额订单验证下单与回调。
+      <div class="card-title">一套配置，前台收银台与家长端共用</div>
+      <div class="small muted" style="margin-top: 6px; line-height: 1.8">
+        前台收银台扫码收款和家长端 H5 / 报名商城共用下面这套<b>校区级</b>配置：微信支付（APIv3，新商户号用「微信支付公钥 + 公钥 ID」，平台证书仅老系统兼容）与支付宝（应用私钥 + 支付宝公钥）。
+        每个校区独立使用自己的直连商户 / 支付宝应用，总部与各校区互不影响；保存时自动做格式与连通性自检，失败会强制关闭该校区入口并提示原因。
       </div>
     </div>
 
@@ -812,19 +641,18 @@
       <div class="row">
         <div>
           <div class="card-title">
-            前台扫码收款（微信支付）
+            微信支付
             <span v-if="unitDirtyCount('pay-v3')" class="dirty-badge">已修改 {{ unitDirtyCount('pay-v3') }} 项</span>
-            <span class="scope-tag">前台收款 / 线下扫码 · 按校区</span>
+            <span class="scope-tag">前台收银台 + 家长端 H5 · 按校区</span>
           </div>
           <div class="small muted" style="margin-top: 4px">
-            谁在用：前台老师在 PC 收款、线下扫码与 T+1 对账；按校区独立一套商户号，共 14 项配置，总部与各校区互不影响。
-            接口使用微信支付 APIv3；私钥与 APIv3 密钥只写不读，页面仅回显掩码。
+            谁在用：前台老师在 PC 收银台生成收款码，家长在 H5 / 报名商城自助付款，T+1 微信账单对账与退款；按校区独立一套直连商户号，总部与各校区互不影响。
+            接口使用微信支付 APIv3 + 微信支付公钥模式（新商户号默认）；商户私钥与 APIv3 密钥只写不读，页面仅回显掩码。
           </div>
         </div>
         <span class="spacer"></span>
         <select :value="v3CampusId" class="select" style="width: 150px" @change="onV3CampusChange">
-          <option :value="0">总部</option>
-          <option v-for="c in campuses" :key="c.id" :value="c.id">{{ c.name }}</option>
+          <option v-for="c in payCampusOptions" :key="c.id" :value="c.id">{{ c.name }}</option>
         </select>
         <span v-if="v3Loaded" class="tag" :class="v3Form.ready ? 'tag-jade' : 'tag-plain'">
           {{ v3Form.configured ? (v3Form.ready ? '可下单' : '未就绪') : '未配置' }}
@@ -835,7 +663,7 @@
         <button class="btn btn-sm" :disabled="v3Checking" @click="checkV3Config">
           {{ v3Checking ? '自检中…' : '逐校区自检' }}
         </button>
-        <button v-if="v3CampusId !== 0" class="btn btn-sm" :disabled="v3Copying" @click="copyV3FromHq">
+        <button v-if="v3CampusId !== hqCampusId" class="btn btn-sm" :disabled="v3Copying" @click="copyV3FromHq">
           {{ v3Copying ? '复制中…' : '从总部复制' }}
         </button>
         <button class="btn btn-sm btn-ghost" type="button" :aria-expanded="!v3Collapsed"
@@ -849,7 +677,7 @@
       </div>
 
       <div v-if="v3Collapsed" class="small muted" style="margin-top: 8px">
-        已折叠 · {{ v3CampusId === 0 ? '总部' : (v3Form.campusName || '当前校区') }} · 14 项商户配置{{ v3Form.enabled ? ' · 已启用' : ' · 未启用' }}
+        已折叠 · {{ payCampusName(v3CampusId) }} · 14 项商户配置{{ v3Form.enabled ? ' · 已启用' : ' · 未启用' }}
       </div>
       <div v-show="!v3Collapsed">
 
@@ -948,11 +776,12 @@
 
       <div class="field-row" style="margin-top: 10px">
         <div class="field">
-          <label>H5 支付授权域名</label>
+          <label>H5 支付授权域名（家长端手机支付需要）</label>
           <input id="f-v3-h5Domain" v-model.trim="v3Form.h5Domain" class="input"
                  :class="{ 'input-invalid': v3Errors.h5Domain }" @blur="validateV3Field('h5Domain')"
-                 placeholder="如 pay.example.com" />
+                 placeholder="只填域名，如 www.doudouteng.com" />
           <div v-if="v3Errors.h5Domain" class="field-error">{{ v3Errors.h5Domain }}</div>
+          <div v-else class="small muted">家长在手机浏览器 / H5 自助付款时需要；需在商户平台开通手机网站支付并配置同一 H5 授权域名。</div>
         </div>
         <div class="field">
           <label>收银台商户简称</label>
@@ -999,19 +828,18 @@
       <div class="row">
         <div>
           <div class="card-title">
-            前台扫码收款（支付宝）
+            支付宝
             <span v-if="unitDirtyCount('pay-alipay')" class="dirty-badge">已修改 {{ unitDirtyCount('pay-alipay') }} 项</span>
-            <span class="scope-tag">前台收款 / 手机网站 · 按校区</span>
+            <span class="scope-tag">前台收银台 + 家长端 H5 · 按校区</span>
           </div>
           <div class="small muted" style="margin-top: 4px">
-            谁在用：前台老师在 PC 用支付宝收款码收款，家长手机浏览器走支付宝手机网站支付，T+1 支付宝账单对账与退款；按校区独立一套支付宝应用，总部与各校区互不影响。
+            谁在用：前台老师 PC 收款码，家长手机浏览器 / 报名商城自助付款，T+1 支付宝账单对账与退款；按校区独立一套支付宝应用（直连商户），总部与各校区互不影响。
             应用私钥只写不读，页面仅回显掩码；支付宝公钥用于回调验签。
           </div>
         </div>
         <span class="spacer"></span>
         <select :value="alipayCampusId" class="select" style="width: 150px" @change="onAlipayCampusChange">
-          <option :value="0">总部</option>
-          <option v-for="c in campuses" :key="c.id" :value="c.id">{{ c.name }}</option>
+          <option v-for="c in payCampusOptions" :key="c.id" :value="c.id">{{ c.name }}</option>
         </select>
         <span v-if="alipayLoaded" class="tag" :class="alipayForm.ready ? 'tag-jade' : 'tag-plain'">
           {{ alipayForm.configured ? (alipayForm.ready ? '可下单' : '未就绪') : '未配置' }}
@@ -1022,7 +850,7 @@
         <button class="btn btn-sm" :disabled="alipayChecking" @click="checkAlipayConfig">
           {{ alipayChecking ? '自检中…' : '逐校区自检' }}
         </button>
-        <button v-if="alipayCampusId !== 0" class="btn btn-sm" :disabled="alipayCopying" @click="copyAlipayFromHq">
+        <button v-if="alipayCampusId !== hqCampusId" class="btn btn-sm" :disabled="alipayCopying" @click="copyAlipayFromHq">
           {{ alipayCopying ? '复制中…' : '从总部复制' }}
         </button>
         <button class="btn btn-sm btn-ghost" type="button" :aria-expanded="!alipayCollapsed"
@@ -1036,7 +864,7 @@
       </div>
 
       <div v-if="alipayCollapsed" class="small muted" style="margin-top: 8px">
-        已折叠 · {{ alipayCampusId === 0 ? '总部' : (alipayForm.campusName || '当前校区') }} · 支付宝应用配置{{ alipayForm.enabled ? ' · 已启用' : ' · 未启用' }}
+        已折叠 · {{ payCampusName(alipayCampusId) }} · 支付宝应用配置{{ alipayForm.enabled ? ' · 已启用' : ' · 未启用' }}
       </div>
       <div v-show="!alipayCollapsed">
 
@@ -1712,6 +1540,35 @@ const executeGiftBackfill = async () => {
 const asr = ref(null)
 const asrLoading = ref(false)
 const campuses = ref([])
+const campusDefaultId = ref(0)
+// 支付配置的校区下拉：只列真实校区，避免再拼一个虚拟的「总部」（campusId=0）与真实「总部」重名；
+// 只有机构还没建任何校区时才退回虚拟「总部（机构默认）」。
+const payCampusOptions = computed(() => {
+  const rows = campuses.value || []
+  if (rows.length) return rows.map((c) => ({ id: Number(c.id), name: c.name }))
+  return [{ id: 0, name: '总部（机构默认）' }]
+})
+// 真实总部校区：优先名为「总部」的校区，否则机构默认校区；与后端 copy-hq 的口径一致
+const hqCampusId = computed(() => {
+  const options = payCampusOptions.value
+  const named = options.find((c) => String(c.name || '').trim() === '总部')
+  if (named) return named.id
+  if (campusDefaultId.value && options.some((c) => c.id === campusDefaultId.value)) return campusDefaultId.value
+  return options[0]?.id ?? 0
+})
+// 支付配置默认选中：当前登录人所属校区 → 机构默认校区 → 第一个真实校区
+const pickDefaultPayCampus = () => {
+  const options = payCampusOptions.value
+  const own = Number(auth.user?.campusId) || 0
+  if (options.some((c) => c.id === own)) return own
+  if (campusDefaultId.value && options.some((c) => c.id === campusDefaultId.value)) return campusDefaultId.value
+  return options[0]?.id ?? 0
+}
+const payCampusName = (id) => {
+  const found = payCampusOptions.value.find((c) => c.id === Number(id))
+  if (found) return found.name
+  return Number(id) === 0 ? '总部（机构默认）' : `校区#${id}`
+}
 const members = ref([])
 const campusOpen = ref(false)
 const campusSaving = ref(false)
@@ -1863,7 +1720,7 @@ const paymentMissingText = computed(() => {
 // 前台扫码按校区判断缺口，密钥类字段只认已保存标记
 const v3MissingText = computed(() => {
   if (!v3Loaded.value) return '配置未读取，暂不能判断缺口'
-  if (!v3Form.enabled) return '当前校区未启用前台扫码收款；启用前需先补齐商户参数。'
+  if (!v3Form.enabled) return '当前校区未启用微信支付；启用前需先补齐商户参数。'
   const items = []
   if (!v3Form.appId) items.push('AppID')
   if (!v3Form.mchId) items.push('商户号')
@@ -2006,7 +1863,7 @@ const themeName = computed(() => THEMES.find((item) => item.id === theme.value)?
 // ===== 页签与深链：?tab=&section=，旧 #set-xxx 自动重定向（P1-1）=====
 const TABS = [
   { id: 'rules', label: '业务规则', desc: '维护公海认领、转介绍、沉睡唤醒、考勤与学员积分的判定口径；保存后对后续业务生效，不影响已产生的记录。' },
-  { id: 'pay', label: '收款与支付', desc: '维护家长端在线支付、前台扫码收款与合同模板；只改凭证和文本，不改动已生成的订单与合同。' },
+  { id: 'pay', label: '收款与支付', desc: '维护微信支付、支付宝与合同模板；前台收银台与家长端 H5 / 商城共用一套校区级配置，只改凭证和文本，不改动已生成的订单与合同。' },
   { id: 'access', label: '权限与角色', desc: '同一角色在一个页面维护菜单、字段与动作；菜单与字段下次登录生效，动作灰度单独保存。' },
   { id: 'display', label: '外观与集成', desc: '主题只影响当前浏览器，投屏链接在数据大屏页管理；这里只保留入口说明。' },
   { id: 'advanced', label: '高级与维护', desc: '低频诊断与一次性写库操作；执行前需二次确认。' }
@@ -2020,9 +1877,8 @@ const TAB_SECTIONS = {
     { id: 'attendance-rules', label: '考勤' }
   ],
   pay: [
-    { id: 'pay', label: '家长端在线支付' },
-    { id: 'v3', label: '前台扫码收款' },
-    { id: 'alipay', label: '校区支付宝' },
+    { id: 'v3', label: '微信支付' },
+    { id: 'alipay', label: '支付宝' },
     { id: 'contract', label: '合同模板' }
   ],
   access: [
@@ -2046,7 +1902,7 @@ const TAB_SECTIONS = {
 const SECTION_ELEMENT = {
   lead: 'set-lead', referral: 'set-referral', points: 'set-points',
   attendance: 'set-attendance', 'attendance-rules': 'set-attendance-rules',
-  pay: 'set-pay', v3: 'set-v3', alipay: 'set-alipay', contract: 'set-contract',
+  pay: 'set-v3', v3: 'set-v3', alipay: 'set-alipay', contract: 'set-contract',
   perm: 'set-perm', 'action-perm': 'set-action-perm',
   menus: 'set-perm', actions: 'set-action-perm', enforce: 'set-action-enforce',
   appearance: 'set-appearance', tv: 'set-tv', login: 'set-login',
@@ -2062,7 +1918,7 @@ const LEGACY_HASH = {
   'set-points': ['rules', 'points'],
   'set-attendance': ['rules', 'attendance'],
   'set-attendance-rules': ['rules', 'attendance-rules'],
-  'set-pay': ['pay', 'pay'],
+  'set-pay': ['pay', 'v3'],
   'set-v3': ['pay', 'v3'],
   'set-alipay': ['pay', 'alipay'],
   'set-contract': ['pay', 'contract'],
@@ -2264,7 +2120,7 @@ const applyV3Config = (data) => {
     ready: Boolean(data?.ready),
     selfCheck: data?.selfCheck || { ok: true, message: '' }
   })
-  v3Info.value = data?.tip || (v3CampusId.value !== 0 && data?.configured === false
+  v3Info.value = data?.tip || (v3CampusId.value !== hqCampusId.value && data?.configured === false
     ? '该校区尚未配置商户号，在线支付默认关闭；可点「从总部复制」后再改为本校区的商户号。' : '')
   v3Loaded.value = true
 }
@@ -2319,10 +2175,10 @@ const checkV3Config = async () => {
 
 // 从总部复制 14 项参数到当前校区（密钥只复制密文，不回显）
 const copyV3FromHq = async () => {
-  if (!v3CampusId.value) return
+  if (v3CampusId.value === hqCampusId.value) return
   const confirmed = await openDialog({
     title: '从总部复制 APIv3 配置',
-    message: `将用总部的商户号、密钥与回调地址覆盖校区「${v3Form.campusName || v3CampusId.value}」当前已保存的 14 项配置。复制后请核对商户号是否为本校区独立商户号，再启用。`,
+    message: `将用总部校区的商户号、密钥与回调地址覆盖校区「${v3Form.campusName || v3CampusId.value}」当前已保存的 14 项配置。复制后请核对商户号是否为本校区独立商户号，再启用。`,
     confirmText: '覆盖并复制',
     danger: true
   })
@@ -2410,7 +2266,7 @@ const applyAlipayConfig = (data) => {
     ready: Boolean(data?.ready),
     selfCheck: data?.selfCheck || { ok: true, message: '' }
   })
-  alipayInfo.value = data?.tip || (alipayCampusId.value !== 0 && data?.configured === false
+  alipayInfo.value = data?.tip || (alipayCampusId.value !== hqCampusId.value && data?.configured === false
     ? '该校区尚未配置支付宝，可点「从总部复制」后再改为本校区应用。' : '')
   alipayLoaded.value = true
 }
@@ -2454,10 +2310,10 @@ const checkAlipayConfig = async () => {
 }
 
 const copyAlipayFromHq = async () => {
-  if (!alipayCampusId.value) return
+  if (alipayCampusId.value === hqCampusId.value) return
   const confirmed = await openDialog({
     title: '从总部复制支付宝配置',
-    message: `将用总部的支付宝应用、密钥与回调地址覆盖校区「${alipayForm.campusName || alipayCampusId.value}」当前已保存的支付宝配置。复制后请核对 AppID 是否为本校区独立应用，再启用。`,
+    message: `将用总部校区的支付宝应用、密钥与回调地址覆盖校区「${alipayForm.campusName || alipayCampusId.value}」当前已保存的支付宝配置。复制后请核对 AppID 是否为本校区独立应用，再启用。`,
     confirmText: '覆盖并复制',
     danger: true
   })
@@ -2860,13 +2716,27 @@ const load = async () => {
   try {
     stats.value = await api.leadStats()
   } catch (e) { /* 无权限时忽略 */ }
-  await loadCampuses()
+}
+
+// 校区列表就绪后校正支付配置的选中项：初始的 0（虚拟总部）会被换成真实校区
+const ensurePayCampusSelection = () => {
+  const valid = payCampusOptions.value.map((c) => c.id)
+  const fallback = pickDefaultPayCampus()
+  if (!valid.includes(v3CampusId.value)) v3CampusId.value = fallback
+  if (!valid.includes(alipayCampusId.value)) alipayCampusId.value = fallback
 }
 
 const loadCampuses = async () => {
   try {
     const data = await api.campuses()
     campuses.value = data.items || []
+    campusDefaultId.value = Number(data.defaultId) || 0
+    const prevV3 = v3CampusId.value
+    const prevAlipay = alipayCampusId.value
+    ensurePayCampusSelection()
+    // 首次读取晚于支付单元或校区被删除时，选中校区变了要重读对应单元
+    if (v3Loaded.value && v3CampusId.value !== prevV3) await reloadUnit('pay-v3', { force: true })
+    if (alipayLoaded.value && alipayCampusId.value !== prevAlipay) await reloadUnit('pay-alipay', { force: true })
   } catch (e) { /* 校区未配置时忽略 */ }
 }
 
@@ -2948,11 +2818,12 @@ onMounted(async () => {
   window.addEventListener('wheel', markUserScrolled, { passive: true, once: true })
   window.addEventListener('touchstart', markUserScrolled, { passive: true, once: true })
   window.addEventListener('resize', measureSticky)
+  // 先取校区列表：支付配置默认落到真实校区（避免默认 0 与真实「总部」重名 / 配置错位）
+  await loadCampuses()
   // 每个保存单元独立读取：任一失败只影响该单元，且该单元保存会被禁用
   await Promise.all([
     reloadUnit('org-rules', { force: true }),
     reloadUnit('points-rules', { force: true }),
-    reloadUnit('payment-v2', { force: true }),
     reloadUnit('pay-v3', { force: true }),
     reloadUnit('pay-alipay', { force: true }),
     reloadUnit('contract', { force: true }),
@@ -3238,9 +3109,8 @@ const loadActionLogs = async () => {
 const unitMeta = {
   'org-rules': { label: '业务规则', scope: '认领上限 / 释放冷却 / 转介绍 / 沉睡 / 考勤', card: 'set-lead' },
   'points-rules': { label: '积分规则', scope: '打卡 / 作业 / 活动分值', card: 'set-points' },
-  'payment-v2': { label: '家长端支付', scope: '微信 / 支付宝凭证与回调', card: 'set-pay' },
-  'pay-v3': { label: '校区 APIv3', scope: '当前校区 14 项商户配置', card: 'set-v3' },
-  'pay-alipay': { label: '校区支付宝', scope: '当前校区支付宝应用与密钥', card: 'set-alipay' },
+  'pay-v3': { label: '微信支付', scope: '当前校区微信 APIv3 商户配置', card: 'set-v3' },
+  'pay-alipay': { label: '支付宝', scope: '当前校区支付宝应用与密钥', card: 'set-alipay' },
   'contract': { label: '合同模板', scope: '未签合同模板内容', card: 'set-contract' },
   'role-perm': { label: '角色菜单与字段', scope: '当前角色菜单 / 导出 / 手机号', card: 'set-perm' },
   'action-perms': { label: '角色动作权限', scope: '当前角色动作矩阵', card: 'set-action-perm' },

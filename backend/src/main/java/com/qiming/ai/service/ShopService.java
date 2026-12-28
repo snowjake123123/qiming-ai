@@ -103,6 +103,7 @@ public class ShopService {
     private final PaymentService paymentService;
     private final PayConfigService payConfigService;
     private final PayOrderService payOrderService;
+    private final AlipayConfigService alipayConfigService;
     private final ShopSeatService shopSeatService;
     private final ParentAccountService parentAccountService;
     private final ObjectMapper objectMapper;
@@ -1722,8 +1723,8 @@ public class ShopService {
     }
 
     /**
-     * 统一发起支付：优先微信 APIv3（JSAPI / H5 / Native），未配置或发起失败时降级线下收款登记。
-     * 返回的 view 供前端渲染二维码 / 跳转按钮 / 线下指引。
+     * 统一发起支付：按所选渠道走校区级微信 APIv3（JSAPI / H5 / Native）或支付宝（H5 / Native），
+     * 未配置或发起失败时降级线下收款登记。返回的 view 供前端渲染二维码 / 跳转按钮 / 线下指引。
      */
     private PaymentAttempt startPayment(Long orgId, Long orderId, String channel, String clientType,
                                         String openid, BigDecimal payable) {
@@ -1733,17 +1734,27 @@ public class ShopService {
         String payError = null;
         // 商城下单也按订单所属校区取商户配置，避免家长付款落到总部商户形成二清
         Long campusId = payOrderService.resolveCampusId(orgId, orderMapper.selectById(orderId));
-        if (payOrderService.onlineReady(orgId, campusId)) {
+        boolean alipay = PaymentService.CHANNEL_ALIPAY.equalsIgnoreCase(channel);
+        boolean onlineReady = alipay ? alipayConfigService.onlineReady(orgId, campusId)
+                : payOrderService.onlineReady(orgId, campusId);
+        if (onlineReady) {
             try {
-                Map<String, Object> online = asSystem(orgId, () -> payOrderService.prepayForShop(
-                        orgId, orderId, clientType, openid, null));
+                Map<String, Object> online = asSystem(orgId, () -> {
+                    if (alipay) {
+                        boolean mobile = "H5".equalsIgnoreCase(clientType);
+                        return payOrderService.prepay(orgId, orderId,
+                                mobile ? PayOrderService.CHANNEL_H5 : PayOrderService.CHANNEL_NATIVE,
+                                mobile ? "H5" : "PC", null, null, PayOrderService.PROVIDER_ALIPAY);
+                    }
+                    return payOrderService.prepayForShop(orgId, orderId, clientType, openid, null);
+                });
                 return new PaymentAttempt(online, null);
             } catch (BizException e) {
                 payError = e.getMessage();
-                log.warn("shop online pay failed order={} reason={}", orderId, e.getMessage());
+                log.warn("shop online pay failed order={} channel={} reason={}", orderId, channel, e.getMessage());
             }
         } else {
-            payError = "在线支付未开通";
+            payError = alipay ? "支付宝在线支付未开通" : "在线支付未开通";
         }
         Map<String, Object> offline = null;
         try {
