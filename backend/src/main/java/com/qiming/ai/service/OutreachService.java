@@ -414,6 +414,8 @@ public class OutreachService {
         row.put("blacklist", nvl(contact.getBlacklist(), 0) == 1);
         row.put("blacklistReason", safe(contact.getBlacklistReason()));
         row.put("wecomFriend", relation != null);
+        row.put("wecomContactId", relation == null ? null : relation.getId());
+        row.put("wecomExternalUserId", relation == null ? "" : safe(relation.getExternalUserId()));
         row.put("lastContactAt", contact.getLastContactAt());
         row.put("dormantType", lead == null ? "" : safe(lead.getDormantType()));
         row.put("stage", lead == null ? "" : safe(lead.getStage()));
@@ -918,6 +920,137 @@ public class OutreachService {
     private boolean wecomReady(Long orgId) {
         Map<String, Object> view = wecomCustomerService.configView(orgId, "");
         return Boolean.TRUE.equals(view.get("ready")) && "1".equals(String.valueOf(view.get("enabled")));
+    }
+
+    // ==================== 手动绑定企微好友（客户联系关系） ====================
+
+    /**
+     * 可绑定到线索的企微好友：来自客户联系（WecomCustomerContact，状态 ACTIVE）。
+     * 注意：线索详情里「绑定微信客户」绑定的是微信客服会话（wmr...），不能用于企业群发，主动触达必须绑定客户联系好友。
+     */
+    public List<Map<String, Object>> wecomFriendCandidates(Long orgId, Long leadId, String keyword) {
+        String kw = safe(keyword).trim();
+        LambdaQueryWrapper<WecomCustomerContact> query = new LambdaQueryWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getOrgId, orgId)
+                .eq(WecomCustomerContact::getStatus, "ACTIVE");
+        if (!kw.isEmpty()) {
+            query.and(w -> w.like(WecomCustomerContact::getName, kw)
+                    .or().like(WecomCustomerContact::getPhone, kw)
+                    .or().like(WecomCustomerContact::getExternalUserId, kw));
+        }
+        query.orderByDesc(WecomCustomerContact::getLastInteractionAt)
+                .orderByDesc(WecomCustomerContact::getId)
+                .last("limit 500");
+        List<WecomCustomerContact> rows = wecomCustomerContactMapper.selectList(query);
+        Set<Long> leadIds = rows.stream().map(WecomCustomerContact::getLeadId)
+                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, Lead> leads = new LinkedHashMap<>();
+        if (!leadIds.isEmpty()) {
+            for (Lead lead : leadMapper.selectBatchIds(leadIds)) {
+                leads.put(lead.getId(), lead);
+            }
+        }
+        Set<Long> staffIds = rows.stream().map(WecomCustomerContact::getStaffId)
+                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, SysUser> staffs = new LinkedHashMap<>();
+        if (!staffIds.isEmpty()) {
+            for (SysUser user : userMapper.selectBatchIds(staffIds)) {
+                staffs.put(user.getId(), user);
+            }
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (WecomCustomerContact contact : rows) {
+            String name = safe(contact.getName()).trim();
+            if (name.isEmpty()) {
+                name = "微信客户" + tail(contact.getExternalUserId());
+            }
+            String phone = safe(contact.getPhone()).trim();
+            Lead bound = contact.getLeadId() == null ? null : leads.get(contact.getLeadId());
+            String leadName = bound == null ? "" : leadLabel(bound);
+            SysUser staff = contact.getStaffId() == null ? null : staffs.get(contact.getStaffId());
+            String staffName = staff != null ? safe(staff.getName()) : safe(contact.getStaffUserId());
+            boolean boundToCurrent = leadId != null && Objects.equals(contact.getLeadId(), leadId);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", contact.getId());
+            row.put("externalUserId", safe(contact.getExternalUserId()));
+            row.put("name", name);
+            row.put("phone", phone);
+            row.put("staffName", staffName);
+            row.put("leadId", contact.getLeadId());
+            row.put("leadName", leadName);
+            row.put("boundToCurrent", boundToCurrent);
+            row.put("available", contact.getLeadId() == null || boundToCurrent);
+            row.put("lastInteractionAt", contact.getLastInteractionAt());
+            row.put("addTime", contact.getAddTime());
+            result.add(row);
+        }
+        return result;
+    }
+
+    public Map<String, Object> bindWecomFriend(Long orgId, Long leadId, Long contactId, boolean force) {
+        Lead lead = leadId == null ? null : leadMapper.selectById(leadId);
+        if (lead == null || !Objects.equals(lead.getOrgId(), orgId) || nvl(lead.getDeleted(), 0) == 1) {
+            throw new BizException("线索不存在或已删除");
+        }
+        WecomCustomerContact contact = contactId == null ? null : wecomCustomerContactMapper.selectById(contactId);
+        if (contact == null || !Objects.equals(contact.getOrgId(), orgId)) {
+            throw new BizException("企微好友不存在");
+        }
+        if (!"ACTIVE".equalsIgnoreCase(safe(contact.getStatus()))) {
+            throw new BizException("该客户当前不是有效企微好友（待验证或已删除），无法用于企微群发");
+        }
+        Long oldLeadId = contact.getLeadId();
+        if (oldLeadId != null && !Objects.equals(oldLeadId, leadId) && !force) {
+            Lead bound = leadMapper.selectById(oldLeadId);
+            throw new BizException("该企微好友已绑定线索「" + leadLabel(bound) + "」，请确认后转移到当前线索");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        wecomCustomerContactMapper.update(null, new LambdaUpdateWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getId, contact.getId())
+                .set(WecomCustomerContact::getLeadId, leadId)
+                .set(WecomCustomerContact::getUpdatedAt, now));
+        log.info("outreach bind wecom friend org={} lead={} contact={} external={} oldLead={} force={}",
+                orgId, leadId, contact.getId(), contact.getExternalUserId(), oldLeadId, force);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("leadId", leadId);
+        result.put("contactId", contact.getId());
+        result.put("message", (force && oldLeadId != null && !Objects.equals(oldLeadId, leadId) ? "已转移绑定企微好友「" : "已绑定企微好友「")
+                + (notBlank(contact.getName()) ? contact.getName() : leadLabel(lead)) + "」");
+        return result;
+    }
+
+    public Map<String, Object> unbindWecomFriend(Long orgId, Long leadId, Long contactId) {
+        WecomCustomerContact contact = contactId == null ? null : wecomCustomerContactMapper.selectById(contactId);
+        if (contact == null || !Objects.equals(contact.getOrgId(), orgId)) {
+            throw new BizException("企微好友不存在");
+        }
+        if (!Objects.equals(contact.getLeadId(), leadId)) {
+            throw new BizException("该企微好友未绑定到当前线索");
+        }
+        wecomCustomerContactMapper.update(null, new LambdaUpdateWrapper<WecomCustomerContact>()
+                .eq(WecomCustomerContact::getId, contact.getId())
+                .set(WecomCustomerContact::getLeadId, null)
+                .set(WecomCustomerContact::getUpdatedAt, LocalDateTime.now()));
+        log.info("outreach unbind wecom friend org={} lead={} contact={}", orgId, leadId, contact.getId());
+        return Map.of("message", "已解绑企微好友");
+    }
+
+    private String leadLabel(Lead lead) {
+        if (lead == null) {
+            return "";
+        }
+        if (notBlank(lead.getChildName())) {
+            return lead.getChildName().trim();
+        }
+        if (notBlank(lead.getParentName())) {
+            return lead.getParentName().trim();
+        }
+        return "线索#" + lead.getId();
+    }
+
+    private String tail(String value) {
+        String text = safe(value);
+        return text.length() <= 6 ? text : text.substring(text.length() - 6);
     }
 
     // ==================== 活动查询 / 同步 / 回复 ====================

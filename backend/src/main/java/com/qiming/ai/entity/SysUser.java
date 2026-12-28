@@ -35,6 +35,8 @@ public class SysUser {
     /** 企业微信名片二维码图片地址（/api/files/... 或 https://...），名片不可用时兜底发送 */
     private String wecomQrUrl;
     private String status;
+    /** 令牌版本：改密 / 解绑 / 停用时递增，使旧 JWT 立即失效 */
+    private Integer tokenVersion;
     /** 离职交接去向：交接后账号停用，数据归接收人 */
     private Long handoverToId;
     private LocalDateTime handoverAt;

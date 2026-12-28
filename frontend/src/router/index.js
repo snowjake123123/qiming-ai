@@ -9,6 +9,8 @@ const FINANCE_ROLES = ['BOSS', 'PLATFORM_ADMIN']
 const routes = [
   { path: '/', redirect: '/login' },
   { path: '/login', name: 'login', component: () => import('../views/Login.vue') },
+  // 账号绑定：员工与家长通用；不声明 auth 避免家长守卫直接跳回孩子首页，未登录时由接口 401 引导登录
+  { path: '/account/bind', name: 'account-bind', component: () => import('../views/AccountBind.vue'), meta: { title: '账号绑定' } },
   { path: '/share/:type/:token', name: 'share', component: () => import('../views/Share.vue') },
   { path: '/trial/:token', name: 'trial-invite', component: () => import('../views/TrialInvite.vue') },
   { path: '/c/:code', name: 'channel-landing', component: () => import('../views/ChannelLanding.vue') },

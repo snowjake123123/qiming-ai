@@ -18,6 +18,43 @@
         <h1>登录工作台</h1>
         <p class="muted small">初始账号由平台管理员创建，初始密码 123456</p>
 
+        <div class="org-line">
+          <span>当前机构：<b>{{ loginConfig?.orgName || orgCode || '默认机构' }}</b></span>
+          <button type="button" class="btn-link" @click="toggleOrgEdit">
+            {{ orgEditing ? '取消' : '切换机构' }}
+          </button>
+        </div>
+        <div v-if="orgEditing" class="org-edit">
+          <input v-model.trim="orgInput" class="input" maxlength="32" placeholder="输入机构编码，如 QM001"
+                 @keyup.enter="applyOrg" />
+          <button type="button" class="btn btn-sm btn-primary" :disabled="configLoading" @click="applyOrg">确定</button>
+        </div>
+        <div v-if="configError" class="warn-line" role="alert" style="margin-top: 8px">{{ configError }}</div>
+
+        <div v-if="inviteInfo" class="invite-panel">
+          <div class="invite-head">
+            <div>
+              <div class="invite-title">家长微信绑定邀请</div>
+              <div class="small" style="margin-top: 4px">
+                <b>{{ inviteInfo.orgName }}</b> · 学员 <b>{{ inviteInfo.studentName }}</b>
+              </div>
+              <div class="small muted" style="margin-top: 4px">
+                微信授权后自动绑定家长账号并登录，无需短信验证码。
+              </div>
+            </div>
+            <img v-if="isDesktop && inviteInfo.qrDataUrl" :src="inviteInfo.qrDataUrl"
+                 class="invite-qr" alt="微信扫码继续绑定" />
+          </div>
+          <div v-if="isDesktop && inviteInfo.qrDataUrl" class="small muted" style="margin-top: 6px">
+            可用手机微信扫码打开本页继续，或直接点击下方按钮授权。
+          </div>
+          <button type="button" class="btn btn-primary btn-block" style="margin-top: 10px"
+                  :disabled="oauthBusy || !inviteInfo.wechatLoginEnabled"
+                  @click="bindByInviteToken">
+            {{ inviteInfo.wechatLoginEnabled ? (isDesktop && loginConfig?.wechatPcQrEnabled ? '微信扫码绑定并登录' : '微信授权绑定并登录') : '该机构未开启微信登录' }}
+          </button>
+        </div>
+
         <div class="accounts" role="radiogroup" aria-label="演示角色快速填充">
           <button v-for="acc in accounts" :key="acc.username" class="acc" role="radio"
                   :aria-checked="form.username === acc.username"
@@ -55,6 +92,26 @@
           </button>
         </form>
 
+        <div v-if="loginConfig && (loginConfig.wecomLoginEnabled || loginConfig.wechatLoginEnabled)" class="oauth-block">
+          <div class="oauth-divider"><span>其他登录方式</span></div>
+          <button v-if="loginConfig.wecomLoginEnabled" type="button" class="btn btn-block oauth-btn"
+                  :disabled="oauthBusy" @click="loginWecom">
+            企业微信登录
+          </button>
+          <button v-if="loginConfig.wechatLoginEnabled" type="button" class="btn btn-block oauth-btn oauth-wechat"
+                  :disabled="oauthBusy" @click="loginWechat">
+            {{ wechatLoginLabel }}
+          </button>
+          <div v-if="loginConfig.wechatLoginEnabled" class="invite-code-row">
+            <input v-model.trim="inviteCodeInput" class="input" maxlength="6" inputmode="numeric"
+                   placeholder="家长有 6 位绑定码？输入后绑定微信" @keyup.enter="bindByInviteCode" />
+            <button type="button" class="btn btn-sm btn-pine"
+                    :disabled="oauthBusy || inviteCodeInput.length !== 6" @click="bindByInviteCode">
+              绑定并登录
+            </button>
+          </div>
+        </div>
+
         <div class="tip">
           <span>家长请用「手机号」登录，初始密码为手机号后 6 位；忘记密码请联系校区重置</span>
         </div>
@@ -67,6 +124,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { api } from '../api'
 
 const router = useRouter()
 const route = useRoute()
@@ -80,6 +138,22 @@ const showPassword = ref(false)
 // 登录失效提示：由 http 拦截器暂存，展示一次后清除
 const notice = ref('')
 
+// 登录方式开关与机构识别
+const loginConfig = ref(null)
+const configLoading = ref(false)
+const configError = ref('')
+const orgCode = ref(String(route.query.org || localStorage.getItem('qm_login_org') || '').trim())
+const orgEditing = ref(false)
+const orgInput = ref(orgCode.value)
+const oauthBusy = ref(false)
+const inviteCodeInput = ref('')
+const inviteToken = ref(String(route.query.invite || '').trim())
+const signedBindToken = ref(String(route.query.bind || '').trim())
+const inviteInfo = ref(null)
+const isDesktop = ref(typeof window !== 'undefined' && window.innerWidth >= 860)
+const wechatLoginLabel = computed(() => (isDesktop.value && loginConfig.value?.wechatPcQrEnabled
+  ? '微信扫码登录' : '微信登录'))
+
 // 输入变化即清空校验/登录错误，避免旧提示一直停留
 const clearError = () => {
   if (error.value) error.value = ''
@@ -89,11 +163,75 @@ const togglePassword = () => {
   showPassword.value = !showPassword.value
 }
 
-onMounted(() => {
+const toggleOrgEdit = () => {
+  orgEditing.value = !orgEditing.value
+  orgInput.value = orgCode.value
+}
+
+const applyOrg = async () => {
+  const code = orgInput.value.trim()
+  orgCode.value = code
+  if (code) localStorage.setItem('qm_login_org', code)
+  else localStorage.removeItem('qm_login_org')
+  orgEditing.value = false
+  await loadConfig()
+}
+
+const loadConfig = async () => {
+  configLoading.value = true
+  configError.value = ''
+  try {
+    const data = await api.loginConfig(orgCode.value)
+    loginConfig.value = data
+    if (data?.orgCode) {
+      orgCode.value = data.orgCode
+      localStorage.setItem('qm_login_org', data.orgCode)
+      orgInput.value = data.orgCode
+    }
+  } catch (e) {
+    loginConfig.value = null
+    configError.value = e.message || '读取机构登录配置失败'
+  } finally {
+    configLoading.value = false
+  }
+}
+
+const clearQueryKeys = async (keys) => {
+  const query = { ...route.query }
+  keys.forEach((key) => delete query[key])
+  await router.replace({ path: '/login', query })
+}
+
+onMounted(async () => {
   const saved = localStorage.getItem('qm_login_notice')
   if (saved) {
     notice.value = saved
     localStorage.removeItem('qm_login_notice')
+  }
+  if (route.query.oauthError) {
+    error.value = String(route.query.oauthError)
+    await clearQueryKeys(['oauthError'])
+  }
+  await loadConfig()
+  if (inviteToken.value || signedBindToken.value) {
+    try {
+      inviteInfo.value = inviteToken.value
+        ? await api.oauthWechatInviteInfo(inviteToken.value)
+        : await api.oauthWechatSignedBindInfo(signedBindToken.value)
+      if (inviteInfo.value?.orgCode && !route.query.org) {
+        orgCode.value = inviteInfo.value.orgCode
+        orgInput.value = inviteInfo.value.orgCode
+        localStorage.setItem('qm_login_org', inviteInfo.value.orgCode)
+        await loadConfig()
+      }
+    } catch (e) {
+      error.value = e.message || '邀请链接无效或已失效'
+      inviteToken.value = ''
+      signedBindToken.value = ''
+    }
+  }
+  if (route.query.ticket) {
+    await handleTicket(String(route.query.ticket))
   }
 })
 
@@ -142,6 +280,30 @@ const redirectNotice = computed(() => {
   return safeRedirect(route.query.redirect) ? '请先登录后继续访问' : ''
 })
 
+const goAfterLogin = (user, redirect) => {
+  if (redirect) {
+    router.replace(redirect)
+  } else if (user.role === 'PARENT') {
+    router.replace('/m/child')
+  } else {
+    router.replace(window.innerWidth < 860 ? '/m/home' : '/pc/dashboard')
+  }
+}
+
+const handleTicket = async (ticket) => {
+  loading.value = true
+  error.value = ''
+  try {
+    const user = await auth.exchangeTicket(ticket)
+    goAfterLogin(user, safeRedirect(route.query.redirect))
+  } catch (e) {
+    error.value = e.message || '登录票据已失效，请重新登录'
+    await clearQueryKeys(['ticket'])
+  } finally {
+    loading.value = false
+  }
+}
+
 const submit = async () => {
   if (!form.username || !form.password) {
     error.value = '请输入账号和密码'
@@ -156,19 +318,74 @@ const submit = async () => {
   notice.value = ''
   try {
     const user = await auth.login(form.username, form.password)
-    const redirect = safeRedirect(route.query.redirect)
-    if (redirect) {
-      router.replace(redirect)
-    } else if (user.role === 'PARENT') {
-      router.replace('/m/child')
-    } else {
-      router.replace(window.innerWidth < 860 ? '/m/home' : '/pc/dashboard')
-    }
+    goAfterLogin(user, safeRedirect(route.query.redirect))
   } catch (e) {
     error.value = e.message || '登录失败'
   } finally {
     loading.value = false
   }
+}
+
+const baseUrl = () => (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
+
+const oauthUrl = (provider, params) => {
+  const query = new URLSearchParams()
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') query.set(key, value)
+  })
+  const suffix = query.toString()
+  return `${baseUrl()}/api/auth/oauth/${provider}?${suffix}`
+}
+
+const currentOrgCode = () => loginConfig.value?.orgCode || orgCode.value
+
+const loginWecom = () => {
+  oauthBusy.value = true
+  error.value = ''
+  window.location.href = oauthUrl('wecom/authorize', {
+    orgCode: currentOrgCode(),
+    redirect: safeRedirect(route.query.redirect)
+  })
+}
+
+const loginWechat = () => {
+  oauthBusy.value = true
+  error.value = ''
+  window.location.href = oauthUrl('wechat/authorize', {
+    orgCode: currentOrgCode(),
+    redirect: safeRedirect(route.query.redirect)
+  })
+}
+
+const bindByInviteCode = () => {
+  const code = inviteCodeInput.value.trim()
+  if (!/^\d{6}$/.test(code)) {
+    error.value = '请输入 6 位数字绑定码'
+    return
+  }
+  oauthBusy.value = true
+  error.value = ''
+  window.location.href = oauthUrl('wechat/authorize', {
+    orgCode: currentOrgCode(),
+    scene: 'invite',
+    inviteCode: code
+  })
+}
+
+const bindByInviteToken = () => {
+  if (!inviteInfo.value?.wechatLoginEnabled) {
+    error.value = '该机构未开启微信登录，请联系校区管理员'
+    return
+  }
+  oauthBusy.value = true
+  error.value = ''
+  window.location.href = oauthUrl('wechat/authorize', {
+    orgCode: inviteInfo.value.orgCode || currentOrgCode(),
+    scene: 'invite',
+    inviteToken: inviteToken.value || undefined,
+    bindToken: signedBindToken.value || undefined,
+    redirect: safeRedirect(route.query.redirect) || undefined
+  })
 }
 </script>
 
@@ -187,6 +404,15 @@ const submit = async () => {
 .panel { display: grid; place-items: center; padding: 40px 24px; }
 .form { width: min(400px, 100%); padding: 30px 28px; }
 .form h1 { font-family: var(--kai); font-size: 25px; color: var(--pine-deep); letter-spacing: 2px; margin-bottom: 4px; }
+.org-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-3); }
+.org-line b { color: var(--pine-deep); }
+.org-edit { display: flex; gap: 8px; margin-top: 8px; }
+.org-edit .input { flex: 1; min-width: 0; }
+.invite-panel { margin-top: 14px; padding: 12px 14px; border-radius: var(--r-sm); border: 1px solid #B9D4C5; background: var(--jade-soft); }
+.invite-head { display: flex; gap: 12px; align-items: flex-start; }
+.invite-head > div { flex: 1; min-width: 0; }
+.invite-qr { width: 92px; height: 92px; flex: none; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+.invite-title { font-size: 13px; font-weight: 700; color: var(--pine-deep); }
 .accounts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 18px 0 18px; }
 .acc { position: relative; border: 1px solid var(--line); background: var(--card); border-radius: var(--r-sm); padding: 9px 6px; text-align: center; transition: .16s; }
 .acc b { display: block; font-size: 12.5px; color: var(--ink); }
@@ -201,6 +427,13 @@ const submit = async () => {
 .acc.wide:hover { border-color: var(--pine); }
 .tip { margin-top: 18px; font-size: 11.5px; color: var(--ink-3); text-align: center; }
 .notice-line { background: var(--jade-soft); border: 1px solid #B9D4C5; color: var(--pine-deep); border-radius: var(--r-sm); padding: 10px 13px; font-size: 12.5px; }
+.oauth-block { margin-top: 16px; }
+.oauth-divider { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px; margin-bottom: 10px; }
+.oauth-divider::before, .oauth-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.oauth-btn { margin-bottom: 8px; }
+.oauth-wechat { border-color: #B9D4C5; color: var(--pine-deep); }
+.invite-code-row { display: flex; gap: 8px; margin-top: 6px; }
+.invite-code-row .input { flex: 1; min-width: 0; }
 /* 密码框：容器只做定位锚点，输入框仍为 100% 宽，避免撑宽卡片 */
 .input-wrap { position: relative; display: flex; }
 .pwd-input { padding-right: 56px; }

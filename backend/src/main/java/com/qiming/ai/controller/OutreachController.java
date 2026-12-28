@@ -49,6 +49,46 @@ public class OutreachController {
         return Result.ok(outreachService.updateContact(UserContext.orgId(), id, body == null ? Map.of() : body));
     }
 
+    /** 可绑定到线索的企微好友（客户联系关系，仅 ACTIVE） */
+    @GetMapping("/wecom-friends")
+    public Result<List<Map<String, Object>>> wecomFriends(@RequestParam(required = false) String keyword,
+                                                          @RequestParam(required = false) Long leadId) {
+        requireAccess();
+        return Result.ok(outreachService.wecomFriendCandidates(UserContext.orgId(), leadId, keyword));
+    }
+
+    @PostMapping("/contacts/{leadId}/wecom-bind")
+    public Result<Map<String, Object>> bindWecomFriend(@PathVariable Long leadId,
+                                                       @RequestBody Map<String, Object> body) {
+        requireAccess();
+        return Result.ok(outreachService.bindWecomFriend(UserContext.orgId(), leadId,
+                longValue(body == null ? null : body.get("contactId")),
+                body != null && (Boolean.TRUE.equals(body.get("force"))
+                        || "true".equalsIgnoreCase(String.valueOf(body.get("force")))
+                        || "1".equals(String.valueOf(body.get("force"))))));
+    }
+
+    @DeleteMapping("/contacts/{leadId}/wecom-bind/{contactId}")
+    public Result<Map<String, Object>> unbindWecomFriend(@PathVariable Long leadId, @PathVariable Long contactId) {
+        requireAccess();
+        return Result.ok(outreachService.unbindWecomFriend(UserContext.orgId(), leadId, contactId));
+    }
+
+    private Long longValue(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty() || "null".equals(text)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     @PostMapping("/campaigns/preview")
     public Result<Map<String, Object>> preview(@RequestBody(required = false) Map<String, Object> body) {
         requireAccess();

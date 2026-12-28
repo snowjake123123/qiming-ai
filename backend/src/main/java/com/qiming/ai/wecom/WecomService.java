@@ -26,6 +26,7 @@ import com.qiming.ai.entity.TrialInvite;
 import com.qiming.ai.entity.WecomAiLink;
 import com.qiming.ai.entity.WecomConfig;
 import com.qiming.ai.entity.WecomConversation;
+import com.qiming.ai.entity.WecomConversationUserState;
 import com.qiming.ai.entity.WecomDepartment;
 import com.qiming.ai.entity.WecomKf;
 import com.qiming.ai.entity.WecomMessage;
@@ -124,6 +125,8 @@ public class WecomService {
     /** 机构接入方式：SELF 自营凭证 / PROVIDER 服务商代管（微信客服独立版服务商） */
     public static final String ACCESS_SELF = "SELF";
     public static final String ACCESS_PROVIDER = "PROVIDER";
+    /** 历史企业主体数据标记（换主体/迁移前的旧会话） */
+    public static final String SUBJECT_LEGACY = "LEGACY";
     /** 名片引导语默认模板：{staffName} 会替换为员工姓名 */
     private static final String DEFAULT_CARD_GUIDE_TEXT = "这边安排 {staffName} 老师的企业微信跟您对接，点下面名片或扫码添加就行～";
     /** 多坐席自动分配的串行锁：保证轮询游标与最少接待中统计在并发回调下不重复分配 */
@@ -162,6 +165,7 @@ public class WecomService {
     private final TrialInviteService trialInviteService;
     private final WecomAiLinkMapper aiLinkMapper;
     private final com.qiming.ai.mapper.WecomConversationReadMapper conversationReadMapper;
+    private final com.qiming.ai.mapper.WecomConversationUserStateMapper conversationStateMapper;
     private final SysUserMapper userMapper;
     private final com.qiming.ai.mapper.WecomCustomerConfigMapper customerConfigMapper;
     private final MaterialMapper materialMapper;
@@ -3729,7 +3733,7 @@ public class WecomService {
         return result;
     }
 
-    public List<Map<String, Object>> conversations(Long orgId) {
+    private List<Map<String, Object>> conversationsLegacy(Long orgId) {
         WecomConfig config = config(orgId);
         boolean canRefreshNickname = config != null
                 && (providerManaged(config) ? providerTokenService.hasActiveAuth(orgId)
@@ -3822,8 +3826,321 @@ public class WecomService {
         }).toList();
     }
 
+    /** 当前机构生效的企业主体 CorpID：服务商代管优先取授权企业，其次自营配置 */
+    public String currentCorpId(Long orgId) {
+        WecomConfig config = config(orgId);
+        if (config == null) {
+            return "";
+        }
+        if (providerManaged(config)) {
+            com.qiming.ai.entity.WecomProviderAuth auth = providerTokenService.activeAuthByOrg(orgId);
+            if (auth != null && notBlank(auth.getAuthorizedCorpId())) {
+                return auth.getAuthorizedCorpId().trim();
+            }
+        }
+        return safe(config.getCorpId()).trim();
+    }
+
+    public String currentAccessMode(Long orgId) {
+        WecomConfig config = config(orgId);
+        return config == null ? ACCESS_SELF : accessMode(config);
+    }
+
+    /** 登录用：机构当前企微主体 CorpID */
+    public String loginCorpId(Long orgId) {
+        return currentCorpId(orgId);
+    }
+
+    /** 登录用：自建应用 AgentId */
+    public String loginAgentId(Long orgId) {
+        WecomConfig config = config(orgId);
+        return config == null ? "" : safe(config.getAgentId()).trim();
+    }
+
+    /** 登录用：换取 OAuth code 对应的企微 access_token（优先自建应用 Secret，服务商模式用被授权企业 token） */
+    public String loginAccessToken(Long orgId) {
+        WecomConfig config = config(orgId);
+        if (config == null) {
+            throw new BizException("企业微信尚未接入，请先在「企业微信接入」完成配置");
+        }
+        return appToken(config);
+    }
+
+    /** 更换企业主体时：停用旧主体客服账号并清空同步游标，保留 AI 配置与历史会话 */
+    public void archiveOldSubjectKf(Long orgId) {
+        kfMapper.update(null, new LambdaUpdateWrapper<WecomKf>()
+                .eq(WecomKf::getOrgId, orgId)
+                .set(WecomKf::getDisabled, 1)
+                .set(WecomKf::getSyncCursor, null));
+    }
+
+    private String conversationStateKey(String corpId, String externalUserId, String openKfId) {
+        return safe(corpId) + "|" + safe(externalUserId) + "|" + safe(openKfId);
+    }
+
+    public List<Map<String, Object>> conversations(Long orgId) {
+        return conversations(orgId, "current");
+    }
+
+    /**
+     * 会话列表：按企业主体隔离。scope=current 当前主体，history 历史主体只读，deleted 当前主体下当前登录人删除的会话。
+     */
+    public List<Map<String, Object>> conversations(Long orgId, String scope) {
+        WecomConfig config = config(orgId);
+        boolean canRefreshNickname = config != null
+                && (providerManaged(config) ? providerTokenService.hasActiveAuth(orgId)
+                : (notBlank(config.getCorpId()) && notBlank(effectiveSecret(config))));
+        if (canRefreshNickname) {
+            try {
+                fillNicknames(config, accessToken(config), orgId);
+            } catch (Exception e) {
+                log.debug("nickname refresh skipped: {}", e.getMessage());
+            }
+        }
+        String currentCorp = currentCorpId(orgId);
+        String normalizedScope = safe(scope).trim().toLowerCase(Locale.ROOT);
+        boolean historyScope = "history".equals(normalizedScope);
+        boolean deletedScope = "deleted".equals(normalizedScope);
+        Long userId = UserContext.userId();
+        Map<String, com.qiming.ai.entity.WecomConversationUserState> states = new LinkedHashMap<>();
+        if (userId != null) {
+            for (com.qiming.ai.entity.WecomConversationUserState st : conversationStateMapper.selectList(
+                    new LambdaQueryWrapper<com.qiming.ai.entity.WecomConversationUserState>()
+                            .eq(com.qiming.ai.entity.WecomConversationUserState::getOrgId, orgId)
+                            .eq(com.qiming.ai.entity.WecomConversationUserState::getUserId, userId))) {
+                states.put(conversationStateKey(st.getCorpId(), st.getExternalUserId(), st.getOpenKfId()), st);
+            }
+        }
+        Set<String> visible = scopeService.visibleWecomExternalUserIds();
+        LambdaQueryWrapper<WecomConversation> query = new LambdaQueryWrapper<WecomConversation>()
+                .eq(WecomConversation::getOrgId, orgId)
+                .isNotNull(WecomConversation::getExternalUserId)
+                .ne(WecomConversation::getExternalUserId, "");
+        if (historyScope) {
+            if (notBlank(currentCorp)) {
+                query.and(w -> w.ne(WecomConversation::getCorpId, currentCorp)
+                        .or().isNull(WecomConversation::getCorpId)
+                        .or().eq(WecomConversation::getCorpId, SUBJECT_LEGACY));
+            }
+        } else {
+            query.eq(WecomConversation::getCorpId, currentCorp);
+        }
+        query.orderByDesc(WecomConversation::getLastMessageTime)
+                .orderByDesc(WecomConversation::getId)
+                .last("limit 200");
+        List<WecomConversation> raw = conversationMapper.selectList(query).stream()
+                .filter(conversation -> visible == null || visible.contains(conversation.getExternalUserId()))
+                .toList();
+        List<WecomConversation> list = new ArrayList<>();
+        for (WecomConversation c : raw) {
+            com.qiming.ai.entity.WecomConversationUserState st = states.get(
+                    conversationStateKey(c.getCorpId(), c.getExternalUserId(), c.getOpenKfId()));
+            boolean hidden = st != null && st.getHiddenAt() != null;
+            if (deletedScope) {
+                if (!historyScope && hidden) {
+                    list.add(c);
+                }
+            } else if (historyScope) {
+                list.add(c);
+            } else if (!hidden) {
+                list.add(c);
+            }
+        }
+        if (!historyScope && !deletedScope) {
+            list.sort((a, b) -> {
+                com.qiming.ai.entity.WecomConversationUserState sa = states.get(
+                        conversationStateKey(a.getCorpId(), a.getExternalUserId(), a.getOpenKfId()));
+                com.qiming.ai.entity.WecomConversationUserState sb = states.get(
+                        conversationStateKey(b.getCorpId(), b.getExternalUserId(), b.getOpenKfId()));
+                boolean pa = sa != null && nvl(sa.getPinned()) == 1;
+                boolean pb = sb != null && nvl(sb.getPinned()) == 1;
+                if (pa != pb) {
+                    return pa ? -1 : 1;
+                }
+                if (pa) {
+                    LocalDateTime ta = sa.getPinnedAt() == null ? LocalDateTime.MIN : sa.getPinnedAt();
+                    LocalDateTime tb = sb.getPinnedAt() == null ? LocalDateTime.MIN : sb.getPinnedAt();
+                    int cmp = tb.compareTo(ta);
+                    if (cmp != 0) {
+                        return cmp;
+                    }
+                }
+                LocalDateTime la = a.getLastMessageTime() == null ? LocalDateTime.MIN : a.getLastMessageTime();
+                LocalDateTime lb = b.getLastMessageTime() == null ? LocalDateTime.MIN : b.getLastMessageTime();
+                int cmp = lb.compareTo(la);
+                if (cmp != 0) {
+                    return cmp;
+                }
+                long ia = a.getId() == null ? 0L : a.getId();
+                long ib = b.getId() == null ? 0L : b.getId();
+                return Long.compare(ib, ia);
+            });
+        }
+        boolean standaloneMode = standalone(config);
+        String configMode = mode(config);
+        Set<Long> agentIds = list.stream().map(WecomConversation::getAssignedAgentId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> agentNames = new HashMap<>();
+        if (!agentIds.isEmpty()) {
+            userMapper.selectBatchIds(agentIds)
+                    .forEach(user -> agentNames.put(user.getId(), safe(user.getName())));
+        }
+        Map<String, Lead> boundLeads = leadMapper.selectList(new LambdaQueryWrapper<Lead>()
+                        .eq(Lead::getOrgId, orgId)
+                        .eq(Lead::getDeleted, 0)
+                        .isNotNull(Lead::getExternalUserId)
+                        .ne(Lead::getExternalUserId, "")).stream()
+                .collect(Collectors.toMap(Lead::getExternalUserId, l -> l, (a, b) -> a));
+        Set<String> externalIds = list.stream().map(WecomConversation::getExternalUserId)
+                .filter(id -> id != null && !id.isBlank()).collect(Collectors.toSet());
+        Map<String, com.qiming.ai.entity.Student> boundStudents = externalIds.isEmpty() ? Map.of()
+                : studentMapper.selectList(new LambdaQueryWrapper<com.qiming.ai.entity.Student>()
+                        .eq(com.qiming.ai.entity.Student::getOrgId, orgId)
+                        .in(com.qiming.ai.entity.Student::getWecomExternalUserId, externalIds))
+                .stream().collect(Collectors.toMap(com.qiming.ai.entity.Student::getWecomExternalUserId,
+                        s -> s, (a, b) -> a));
+        readService.ensureBaseline(orgId, userId, externalIds);
+        Map<String, Integer> unread = readService.unreadByConversation(orgId, userId, externalIds);
+        Map<String, LocalDateTime> lastInbound = lastInboundTimes(orgId, externalIds);
+        LocalDateTime now = LocalDateTime.now();
+        return list.stream().map(c -> {
+            boolean isHistory = historyScope || !Objects.equals(safe(c.getCorpId()), safe(currentCorp))
+                    || SUBJECT_LEGACY.equalsIgnoreCase(safe(c.getCorpId()));
+            com.qiming.ai.entity.WecomConversationUserState st = states.get(
+                    conversationStateKey(c.getCorpId(), c.getExternalUserId(), c.getOpenKfId()));
+            String inboundKey = WecomReadService.conversationKey(c.getExternalUserId(), c.getOpenKfId());
+            LocalDateTime lastIn = lastInbound.get(inboundKey);
+            LocalDateTime replyDeadline = lastIn == null ? null : lastIn.plusHours(48);
+            boolean canReply = !isHistory && replyDeadline != null && replyDeadline.isAfter(now);
+            int unreadCount = isHistory ? 0 : unread.getOrDefault(inboundKey, 0);
+            if (!isHistory && st != null && nvl(st.getMarkedUnread()) == 1) {
+                unreadCount = Math.max(unreadCount, 1);
+            }
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("id", c.getId());
+            view.put("externalUserId", c.getExternalUserId());
+            view.put("openKfId", c.getOpenKfId());
+            view.put("kfName", notBlank(c.getOpenKfId()) ? kfName(orgId, c.getOpenKfId()) : "未知客服");
+            view.put("nickname", notBlank(c.getNickname()) ? c.getNickname() : "微信客户 " + tail(c.getExternalUserId()));
+            view.put("lastMessage", c.getLastMessage());
+            view.put("lastMessageTime", c.getLastMessageTime());
+            view.put("unread", unreadCount);
+            view.put("replyStatus", c.getReplyStatus());
+            view.put("mode", configMode);
+            view.put("corpId", safe(c.getCorpId()));
+            view.put("accessMode", safe(c.getAccessMode()));
+            view.put("history", isHistory);
+            view.put("pinned", st != null && nvl(st.getPinned()) == 1);
+            view.put("pinnedAt", st == null ? null : st.getPinnedAt());
+            view.put("muted", st != null && nvl(st.getMuted()) == 1);
+            view.put("important", st != null && nvl(st.getImportant()) == 1);
+            view.put("markedUnread", st != null && nvl(st.getMarkedUnread()) == 1);
+            view.put("hidden", st != null && st.getHiddenAt() != null);
+            view.put("hiddenAt", st == null ? null : st.getHiddenAt());
+            view.put("remark", st == null ? "" : safe(st.getRemark()));
+            view.put("canReply", canReply);
+            view.put("replyDeadline", replyDeadline);
+            view.put("lastInboundAt", lastIn);
+            view.put("platformHandoff", !isHistory && (standaloneMode || isPlatformManagedHandoff(c)));
+            view.put("handoffStatus", currentHandoff(c));
+            view.put("handoffServicerUserId", safe(c.getHandoffServicerUserId()));
+            view.put("assignedAgentId", c.getAssignedAgentId());
+            view.put("assignedAgentName", c.getAssignedAgentId() == null
+                    ? "" : agentNames.getOrDefault(c.getAssignedAgentId(), ""));
+            view.put("handoffAt", c.getHandoffAt());
+            view.put("claimedAt", c.getClaimedAt());
+            view.put("handoffNote", safe(c.getHandoffNote()));
+            view.put("aiStage", safe(c.getAiStage()));
+            view.put("aiTags", safe(c.getAiTags()));
+            view.put("aiSummary", safe(c.getAiSummary()));
+            view.put("aiNextAction", safe(c.getAiNextAction()));
+            view.put("aiMemoryAt", c.getAiMemoryAt());
+            Lead lead = boundLeads.get(c.getExternalUserId());
+            view.put("leadId", lead == null ? null : lead.getId());
+            view.put("leadName", lead == null ? "" : (notBlank(lead.getChildName()) ? lead.getChildName() : "未命名线索"));
+            com.qiming.ai.entity.Student student = boundStudents.get(c.getExternalUserId());
+            view.put("studentId", student == null ? null : student.getId());
+            view.put("studentName", student == null ? "" : safe(student.getName()));
+            return view;
+        }).toList();
+    }
+
+    private Map<String, LocalDateTime> lastInboundTimes(Long orgId, Collection<String> externalIds) {
+        Map<String, LocalDateTime> result = new LinkedHashMap<>();
+        if (externalIds == null || externalIds.isEmpty()) {
+            return result;
+        }
+        try {
+            com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<WecomMessage> query =
+                    new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<>();
+            query.select("external_user_id", "open_kf_id", "MAX(COALESCE(send_time, created_at)) AS last_time")
+                    .eq("org_id", orgId)
+                    .eq("direction", "IN")
+                    .in("external_user_id", externalIds)
+                    .groupBy("external_user_id", "open_kf_id");
+            for (Map<String, Object> row : messageMapper.selectMaps(query)) {
+                String key = WecomReadService.conversationKey(mapText(row, "external_user_id"), mapText(row, "open_kf_id"));
+                LocalDateTime time = toDateTime(mapValue(row, "last_time"));
+                if (time != null) {
+                    result.put(key, time);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("last inbound times skipped: {}", e.getMessage());
+        }
+        return result;
+    }
+
+    private Object mapValue(Map<String, Object> row, String key) {
+        if (row == null) {
+            return null;
+        }
+        if (row.containsKey(key)) {
+            return row.get(key);
+        }
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key)) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    private String mapText(Map<String, Object> row, String key) {
+        Object value = mapValue(row, key);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private LocalDateTime toDateTime(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof LocalDateTime ldt) {
+            return ldt;
+        }
+        if (value instanceof java.sql.Timestamp ts) {
+            return ts.toLocalDateTime();
+        }
+        if (value instanceof java.util.Date date) {
+            return new java.sql.Timestamp(date.getTime()).toLocalDateTime();
+        }
+        String text = String.valueOf(value).trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(text.replace(' ', 'T'));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId) {
-        return messages(orgId, externalUserId, openKfId, null);
+        return messages(orgId, externalUserId, openKfId, null, null);
+    }
+
+    public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId, Long beforeId) {
+        return messages(orgId, externalUserId, openKfId, beforeId, null);
     }
 
     /**
@@ -3831,12 +4148,15 @@ public class WecomService {
      * 需要往前翻历史时把当前最早一条的 id 作为 beforeId 再取一页。
      * 同一客户可能咨询多个客服账号，这里必须按 openKfId 隔离，避免 cece / ceshi1 / ceshi2 的消息串在一起。
      */
-    public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId, Long beforeId) {
+    public List<WecomMessage> messages(Long orgId, String externalUserId, String openKfId, Long beforeId, String corpId) {
         LambdaQueryWrapper<WecomMessage> query = new LambdaQueryWrapper<WecomMessage>()
                 .eq(WecomMessage::getOrgId, orgId)
                 .eq(WecomMessage::getExternalUserId, externalUserId);
         if (notBlank(openKfId)) {
             query.eq(WecomMessage::getOpenKfId, openKfId);
+        }
+        if (notBlank(corpId)) {
+            query.eq(WecomMessage::getCorpId, corpId.trim());
         }
         if (beforeId != null && beforeId > 0) {
             query.lt(WecomMessage::getId, beforeId);
@@ -3845,6 +4165,162 @@ public class WecomService {
                 query.orderByDesc(WecomMessage::getId).last("limit 200"));
         Collections.reverse(list);
         return list;
+    }
+
+    /** 会话个人状态：置顶 / 免打扰 / 重要 / 标记未读 / 软删除 / 备注 */
+    public Map<String, Object> updateConversationState(Long orgId, Long userId, Map<String, Object> body) {
+        if (userId == null) {
+            throw new BizException(401, "请先登录");
+        }
+        Map<String, Object> payload = body == null ? Map.of() : body;
+        String externalUserId = Objects.toString(payload.get("externalUserId"), "").trim();
+        String openKfId = Objects.toString(payload.get("openKfId"), "").trim();
+        if (!notBlank(externalUserId)) {
+            throw new BizException("缺少会话客户");
+        }
+        WecomConversation conv = findConversation(orgId, externalUserId, openKfId);
+        if (conv == null) {
+            throw new BizException("会话不存在");
+        }
+        String corpId = notBlank(conv.getCorpId()) ? conv.getCorpId() : currentCorpId(orgId);
+        WecomConversationUserState st = conversationStateMapper.selectOne(
+                new LambdaQueryWrapper<WecomConversationUserState>()
+                        .eq(WecomConversationUserState::getOrgId, orgId)
+                        .eq(WecomConversationUserState::getUserId, userId)
+                        .eq(WecomConversationUserState::getCorpId, corpId)
+                        .eq(WecomConversationUserState::getExternalUserId, externalUserId)
+                        .eq(WecomConversationUserState::getOpenKfId, openKfId)
+                        .last("limit 1"));
+        LocalDateTime now = LocalDateTime.now();
+        boolean isNew = st == null;
+        if (isNew) {
+            st = new WecomConversationUserState();
+            st.setOrgId(orgId);
+            st.setUserId(userId);
+            st.setCorpId(corpId);
+            st.setExternalUserId(externalUserId);
+            st.setOpenKfId(openKfId);
+            st.setPinned(0);
+            st.setMuted(0);
+            st.setImportant(0);
+            st.setMarkedUnread(0);
+            st.setCreatedAt(now);
+        }
+        if (payload.containsKey("pinned")) {
+            boolean value = boolValue(payload.get("pinned"));
+            st.setPinned(value ? 1 : 0);
+            st.setPinnedAt(value ? now : null);
+        }
+        if (payload.containsKey("muted")) {
+            st.setMuted(boolValue(payload.get("muted")) ? 1 : 0);
+        }
+        if (payload.containsKey("important")) {
+            st.setImportant(boolValue(payload.get("important")) ? 1 : 0);
+        }
+        if (payload.containsKey("markedUnread")) {
+            st.setMarkedUnread(boolValue(payload.get("markedUnread")) ? 1 : 0);
+        }
+        if (payload.containsKey("hidden")) {
+            boolean hidden = boolValue(payload.get("hidden"));
+            st.setHiddenAt(hidden ? now : null);
+        }
+        if (payload.containsKey("remark")) {
+            String remark = Objects.toString(payload.get("remark"), "").trim();
+            if (remark.length() > 200) {
+                remark = remark.substring(0, 200);
+            }
+            st.setRemark(remark);
+        }
+        st.setUpdatedAt(now);
+        if (isNew) {
+            conversationStateMapper.insert(st);
+        } else {
+            conversationStateMapper.updateById(st);
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("externalUserId", externalUserId);
+        view.put("openKfId", openKfId);
+        view.put("corpId", corpId);
+        view.put("pinned", nvl(st.getPinned()) == 1);
+        view.put("muted", nvl(st.getMuted()) == 1);
+        view.put("important", nvl(st.getImportant()) == 1);
+        view.put("markedUnread", nvl(st.getMarkedUnread()) == 1);
+        view.put("hidden", st.getHiddenAt() != null);
+        view.put("remark", safe(st.getRemark()));
+        return view;
+    }
+
+    public void clearMarkedUnread(Long orgId, Long userId, String externalUserId, String openKfId) {
+        if (userId == null || !notBlank(externalUserId)) {
+            return;
+        }
+        LambdaUpdateWrapper<WecomConversationUserState> update = new LambdaUpdateWrapper<WecomConversationUserState>()
+                .eq(WecomConversationUserState::getOrgId, orgId)
+                .eq(WecomConversationUserState::getUserId, userId)
+                .eq(WecomConversationUserState::getExternalUserId, externalUserId)
+                .set(WecomConversationUserState::getMarkedUnread, 0)
+                .set(WecomConversationUserState::getUpdatedAt, LocalDateTime.now());
+        if (notBlank(openKfId)) {
+            update.eq(WecomConversationUserState::getOpenKfId, openKfId);
+        }
+        conversationStateMapper.update(null, update);
+    }
+
+    public void clearAllMarkedUnread(Long orgId, Long userId) {
+        if (userId == null) {
+            return;
+        }
+        conversationStateMapper.update(null, new LambdaUpdateWrapper<WecomConversationUserState>()
+                .eq(WecomConversationUserState::getOrgId, orgId)
+                .eq(WecomConversationUserState::getUserId, userId)
+                .set(WecomConversationUserState::getMarkedUnread, 0)
+                .set(WecomConversationUserState::getUpdatedAt, LocalDateTime.now()));
+    }
+
+    private boolean boolValue(Object value) {
+        if (value == null) {
+            return false;
+        }
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        String text = String.valueOf(value).trim();
+        return "true".equalsIgnoreCase(text) || "1".equals(text) || "yes".equalsIgnoreCase(text);
+    }
+
+    /** 聊天内容全文搜索（当前企业主体，最多 50 条） */
+    public List<Map<String, Object>> searchMessages(Long orgId, String keyword, int limit) {
+        String kw = safe(keyword).trim();
+        if (kw.isEmpty()) {
+            return List.of();
+        }
+        int max = Math.min(Math.max(limit, 1), 50);
+        String currentCorp = currentCorpId(orgId);
+        LambdaQueryWrapper<WecomMessage> query = new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .like(WecomMessage::getContent, kw)
+                .orderByDesc(WecomMessage::getId)
+                .last("limit " + max);
+        if (notBlank(currentCorp)) {
+            query.eq(WecomMessage::getCorpId, currentCorp);
+        }
+        List<WecomMessage> rows = messageMapper.selectList(query);
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (WecomMessage msg : rows) {
+            WecomConversation conv = findConversation(orgId, msg.getExternalUserId(), msg.getOpenKfId());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", msg.getId());
+            row.put("externalUserId", msg.getExternalUserId());
+            row.put("openKfId", safe(msg.getOpenKfId()));
+            row.put("corpId", safe(msg.getCorpId()));
+            row.put("nickname", conv != null && notBlank(conv.getNickname()) ? conv.getNickname()
+                    : "微信客户 " + tail(safe(msg.getExternalUserId())));
+            row.put("direction", safe(msg.getDirection()));
+            row.put("content", safe(msg.getContent()));
+            row.put("sendTime", msg.getSendTime());
+            result.add(row);
+        }
+        return result;
     }
 
     public Map<String, Object> syncAll(Long orgId) {
@@ -4225,9 +4701,11 @@ public class WecomService {
     private void refreshKfAccounts(WecomConfig config, String token, Long orgId) {
         JsonNode data = callPost(token, "/kf/account/list", objectMapper.createObjectNode()
                 .put("offset", 0).put("limit", 100));
+        String currentCorp = currentCorpId(orgId);
+        String currentMode = currentAccessMode(orgId);
         Set<String> seen = new LinkedHashSet<>();
         for (JsonNode node : data.path("account_list")) {
-            String openKfId = node.path("open_kfid").asText();
+            String openKfId = node.path("openkfid").asText();
             String name = node.path("name").asText("");
             if (!notBlank(openKfId)) {
                 continue;
@@ -4238,6 +4716,8 @@ public class WecomService {
             if (kf == null) {
                 kf = new WecomKf();
                 kf.setOrgId(orgId);
+                kf.setCorpId(currentCorp);
+                kf.setAccessMode(currentMode);
                 kf.setOpenKfId(openKfId);
                 kf.setName(name);
                 kf.setDisabled(0);
@@ -4250,6 +4730,11 @@ public class WecomService {
                 }
                 if (kf.getDisabled() != null && kf.getDisabled() == 1) {
                     kf.setDisabled(0);
+                    changed = true;
+                }
+                if (notBlank(currentCorp) && !currentCorp.equalsIgnoreCase(safe(kf.getCorpId()))) {
+                    kf.setCorpId(currentCorp);
+                    kf.setAccessMode(currentMode);
                     changed = true;
                 }
                 if (changed) {
@@ -6240,6 +6725,10 @@ public class WecomService {
         return value == null ? "" : String.valueOf(value).trim();
     }
 
+    private int nvl(Integer value) {
+        return value == null ? 0 : value;
+    }
+
     private boolean isForbidden(BizException e) {
         String message = e.getMessage() == null ? "" : e.getMessage();
         return message.contains("48002") || message.contains("没有调用微信客服接口的权限");
@@ -6273,6 +6762,7 @@ public class WecomService {
         if (notBlank(kfId) && !kfId.equals(openKfId)) {
             conversation = findConversation(orgId, externalUserId, kfId);
         }
+        assertConversationSendable(orgId, conversation, externalUserId, kfId);
 
         // 同一会话发送串行化，保证人工消息与自动回复不交叉、顺序不乱
         Object lock = conversationLock(orgId, kfId, externalUserId);
@@ -6306,6 +6796,29 @@ public class WecomService {
         }
     }
 
+    /** 发送前守卫：历史主体会话禁止发送；超过 48 小时可回复窗口禁止发送 */
+    private void assertConversationSendable(Long orgId, WecomConversation conversation,
+                                             String externalUserId, String openKfId) {
+        String currentCorp = currentCorpId(orgId);
+        if (conversation != null && notBlank(currentCorp) && notBlank(conversation.getCorpId())
+                && !currentCorp.equalsIgnoreCase(conversation.getCorpId())) {
+            throw new BizException(409, "该会话属于历史企业主体，无法在当前企业下发送；请查看历史会话，或邀请客户重新发起会话");
+        }
+        WecomMessage lastIn = messageMapper.selectOne(new LambdaQueryWrapper<WecomMessage>()
+                .eq(WecomMessage::getOrgId, orgId)
+                .eq(WecomMessage::getExternalUserId, externalUserId)
+                .eq(WecomMessage::getDirection, "IN")
+                .eq(notBlank(openKfId), WecomMessage::getOpenKfId, openKfId)
+                .orderByDesc(WecomMessage::getSendTime)
+                .orderByDesc(WecomMessage::getId)
+                .last("limit 1"));
+        LocalDateTime last = lastIn == null ? null
+                : (lastIn.getSendTime() != null ? lastIn.getSendTime() : lastIn.getCreatedAt());
+        if (last == null || last.plusHours(48).isBefore(LocalDateTime.now())) {
+            throw new BizException(409, "客户超过 48 小时未发送消息，无法继续回复；请邀请客户重新发送一条消息后再联系");
+        }
+    }
+
     /**
      * 发送图片 / 语音 / 视频 / 文件：先上传企微临时素材，再用客服接口发出，同时本地留档便于回看
      */
@@ -6329,6 +6842,7 @@ public class WecomService {
         if (notBlank(kfId) && !kfId.equals(openKfId)) {
             conversation = findConversation(orgId, externalUserId, kfId);
         }
+        assertConversationSendable(orgId, conversation, externalUserId, kfId);
         if (conversation != null) {
             claimOnManualReply(orgId, conversation);
         }
@@ -6977,9 +7491,13 @@ public class WecomService {
     private void touchConversation(Long orgId, String externalUserId, String openKfId, String content,
                                    LocalDateTime time, boolean incoming) {
         WecomConversation conversation = findConversation(orgId, externalUserId, openKfId);
+        String currentCorp = currentCorpId(orgId);
+        String currentMode = currentAccessMode(orgId);
         if (conversation == null) {
             conversation = new WecomConversation();
             conversation.setOrgId(orgId);
+            conversation.setCorpId(currentCorp);
+            conversation.setAccessMode(currentMode);
             conversation.setExternalUserId(externalUserId);
             conversation.setOpenKfId(openKfId);
             conversation.setCreatedAt(LocalDateTime.now());
@@ -6988,6 +7506,10 @@ public class WecomService {
             conversation.setReplyStatus(incoming ? REPLY_PENDING : REPLY_DONE);
             conversationMapper.insert(conversation);
             return;
+        }
+        if (notBlank(currentCorp)) {
+            conversation.setCorpId(currentCorp);
+            conversation.setAccessMode(currentMode);
         }
         conversation.setLastMessage(truncate(content));
         conversation.setLastMessageTime(time);

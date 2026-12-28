@@ -273,7 +273,8 @@ const savePassword = async () => {
   }
   saving.value = true
   try {
-    await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    const data = await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    auth.updateToken(data?.token)
     notify('密码已修改，请用新密码重新登录')
     pwdOpen.value = false
     pwdForm.oldPassword = ''

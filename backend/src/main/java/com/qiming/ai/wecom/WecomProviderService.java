@@ -1577,6 +1577,10 @@ public class WecomProviderService {
             JsonNode data = callKfApi(corpAccessToken, "/kf/account/list", body);
             WecomConfig config = configMapper.selectOne(new LambdaQueryWrapper<WecomConfig>()
                     .eq(WecomConfig::getOrgId, orgId).last("limit 1"));
+            WecomProviderAuth activeAuth = tokenService.activeAuthByOrg(orgId);
+            String currentCorp = activeAuth != null && notBlank(activeAuth.getAuthorizedCorpId())
+                    ? activeAuth.getAuthorizedCorpId().trim()
+                    : (config == null ? "" : safe(config.getCorpId()).trim());
             String firstKfId = null;
             int count = 0;
             Set<String> syncedIds = new LinkedHashSet<>();
@@ -1602,6 +1606,8 @@ public class WecomProviderService {
                 if (kf == null) {
                     kf = new WecomKf();
                     kf.setOrgId(orgId);
+                    kf.setCorpId(currentCorp);
+                    kf.setAccessMode(WecomService.ACCESS_PROVIDER);
                     kf.setOpenKfId(openKfId);
                     kf.setName(notBlank(name) ? name : openKfId);
                     kf.setAiEnabled(1);
@@ -1618,6 +1624,11 @@ public class WecomProviderService {
                         // 重新出现在有效账号列表：恢复启用并清掉旧游标，避免用旧游标漏消息
                         kf.setDisabled(0);
                         kf.setSyncCursor(null);
+                        changed = true;
+                    }
+                    if (notBlank(currentCorp) && !currentCorp.equalsIgnoreCase(safe(kf.getCorpId()))) {
+                        kf.setCorpId(currentCorp);
+                        kf.setAccessMode(WecomService.ACCESS_PROVIDER);
                         changed = true;
                     }
                     if (changed) {

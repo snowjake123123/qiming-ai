@@ -145,6 +145,7 @@
               <b>{{ auth.user?.name }}</b>
               <span>{{ roleName(auth.user?.role) }} · {{ auth.user?.title }}</span>
             </div>
+            <router-link to="/account/bind" class="btn btn-sm btn-ghost" title="企业微信 / 微信绑定">绑定</router-link>
             <button class="btn btn-sm btn-ghost" title="修改密码" @click="pwdOpen = true">改密</button>
             <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
               <Icon name="logout" :size="15" />
@@ -700,7 +701,8 @@ const savePassword = async () => {
   }
   pwdSaving.value = true
   try {
-    await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    const data = await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    auth.updateToken(data?.token)
     notify('密码已修改')
     pwdOpen.value = false
     Object.assign(pwdForm, { oldPassword: '', newPassword: '', confirm: '' })

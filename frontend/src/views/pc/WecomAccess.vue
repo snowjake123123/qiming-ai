@@ -69,6 +69,12 @@
             <button v-if="provider.providerAuthorized && provider.currentMode !== 'PROVIDER'" class="btn btn-sm" :disabled="busy === 'providerSwitch'" @click="switchToProvider">
               {{ busy === 'providerSwitch' ? '切换中…' : '切换为服务商代管' }}
             </button>
+            <button v-if="provider.currentMode === 'PROVIDER'" class="btn btn-sm btn-ghost" @click="switchToSelf">
+              切回自营模式
+            </button>
+            <button v-if="provider.enterpriseSidePending" class="btn btn-sm" @click="enterpriseSideDone">
+              我已完成企业侧处理
+            </button>
             <div class="small muted" style="text-align: right">一键授权后自动生效并刷新各能力状态</div>
           </div>
         </div>
@@ -798,6 +804,27 @@ const switchToProvider = () => setBusy('providerSwitch', async () => {
   await api.wecomProviderSwitch({ accessMode: 'PROVIDER', reason: '接入页切换为服务商代管' })
   notify('已切换为服务商代管模式，能力状态已自动重算')
   await load()
+})
+
+const switchToSelf = () => openRisk({
+  title: '切回自营模式',
+  description: '确认切回自营模式？本地将停用服务商授权（不删除授权记录）、清空同步游标并保留历史会话/客户数据，随后按已保存的自营凭据重新检测能力。'
+    + '企业微信侧的第三方授权不会自动取消，需要企业管理员到微信客服后台取消第三方授权、重新开启「内部接入」，并核对自营回调 URL / Token / EncodingAESKey。',
+  confirmText: '确认切回自营',
+  run: async (reason) => {
+    await api.wecomProviderSwitch({ accessMode: 'SELF', reason })
+    notify('已切回自营模式，能力状态已按自营凭据重算；请完成企业侧处理')
+  }
+})
+
+const enterpriseSideDone = () => openRisk({
+  title: '确认企业侧处理完成',
+  description: '确认企业管理员已在微信客服后台取消第三方授权、重新开启「内部接入」，并核对自营回调 URL / Token / EncodingAESKey 与对接配置一致？',
+  confirmText: '确认已完成',
+  run: async (reason) => {
+    await api.wecomProviderEnterpriseSideDone({ reason })
+    notify('已标记企业侧处理完成')
+  }
 })
 
 const capPayload = (cap) => {

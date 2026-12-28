@@ -38,7 +38,7 @@ public class ParentAccountService {
      * 同一手机号只保留一个家长账号：第二个孩子建档时复用已有账号，
      * 家长通过「切换孩子」查看不同学员，不再生成 phone_2 这类重复账号
      */
-    private SysUser findByPhone(Long orgId, String phone) {
+    public SysUser findByPhone(Long orgId, String phone) {
         if (orgId == null || phone == null || phone.isBlank()) {
             return null;
         }

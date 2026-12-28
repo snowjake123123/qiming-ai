@@ -13,6 +13,9 @@ public class WecomMessage {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 所属企微主体 CorpID；LEGACY 表示历史主体消息 */
+    private String corpId;
+    private String accessMode;
     private String externalUserId;
     private String openKfId;
     private String direction;

@@ -483,6 +483,29 @@ public class WecomProviderTokenService {
                 .last("limit 1"));
     }
 
+    /** 服务商登录是否具备基本配置（suite_id + secret）；真正换取 token 仍需 suite_ticket */
+    public boolean loginConfigured() {
+        WecomProviderConfig config = config();
+        return config != null && notBlank(config.getSuiteId()) && notBlank(plainSecret(config));
+    }
+
+    public String suiteId() {
+        WecomProviderConfig config = config();
+        return config == null ? "" : safe(config.getSuiteId());
+    }
+
+    /**
+     * 服务商代开发/第三方应用网页授权：code 换成员身份（userid + 所属企业 corpid）
+     */
+    public JsonNode userInfo3rd(String code) {
+        String suiteToken = suiteAccessToken();
+        String url = API + "/service/getuserinfo3rd?suite_access_token=" + encode(suiteToken)
+                + "&code=" + encode(code == null ? "" : code);
+        JsonNode data = http(url, null);
+        ensureOk(data, "获取企业微信成员身份(getuserinfo3rd)");
+        return data;
+    }
+
     public WecomProviderAuth activeAuthByCorp(String authorizedCorpId) {
         if (!notBlank(authorizedCorpId)) {
             return null;

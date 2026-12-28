@@ -73,7 +73,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             throw new BizException(401, "未登录或登录已过期");
         }
         try {
-            LoginUser user = jwtUtil.parse(token);
+            JwtUtil.ParsedToken parsed = jwtUtil.parseWithVersion(token);
+            LoginUser user = parsed.user();
             String orgHeader = request.getHeader("X-Org-Id");
             if (orgHeader != null && !orgHeader.isBlank() && "PLATFORM_ADMIN".equals(user.role())) {
                 try {
@@ -91,6 +92,11 @@ public class AuthInterceptor implements HandlerInterceptor {
             if (self == null || "DISABLED".equalsIgnoreCase(self.getStatus())) {
                 UserContext.clear();
                 throw new BizException(401, "账号已停用或已离职，请联系企业管理员");
+            }
+            int currentVersion = self.getTokenVersion() == null ? 0 : self.getTokenVersion();
+            if (currentVersion != parsed.tokenVersion()) {
+                UserContext.clear();
+                throw new BizException(401, "登录状态已失效，请重新登录");
             }
             CampusContext.set(resolveCampus(user, self, request));
             return true;

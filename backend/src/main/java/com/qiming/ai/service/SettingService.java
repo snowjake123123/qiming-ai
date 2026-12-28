@@ -44,6 +44,13 @@ public class SettingService {
     public static final String KEY_ATTENDANCE_ABSENT_NOTICE = "attendance_absent_notice_enabled";
     /** 考勤规则：每日异常扫描时间，HH:mm */
     public static final String KEY_ATTENDANCE_SCAN_HOUR = "attendance_scan_hour";
+    /** 登录方式开关：企业微信登录，默认关闭 */
+    public static final String KEY_LOGIN_WECOM_ENABLED = "login_wecom_enabled";
+    /** 登录方式开关：微信登录，默认关闭 */
+    public static final String KEY_LOGIN_WECHAT_ENABLED = "login_wechat_enabled";
+    /** PC 微信扫码登录：微信开放平台网站应用 AppID / AppSecret（可选） */
+    public static final String KEY_LOGIN_WECHAT_OPEN_APP_ID = "login_wechat_open_app_id";
+    public static final String KEY_LOGIN_WECHAT_OPEN_APP_SECRET = "login_wechat_open_app_secret";
 
     public static final int DEFAULT_CLAIM_DAILY_LIMIT = 10;
     public static final int DEFAULT_RELEASE_COOLDOWN_DAYS = 7;
@@ -126,6 +133,47 @@ public class SettingService {
 
     public boolean wakeSmsEnabled(Long orgId) {
         return boolValue(KEY_WAKE_SMS_ENABLED, orgId, false);
+    }
+
+    /** 企业微信登录开关：默认关闭，关闭时登录页不展示入口 */
+    public boolean wecomLoginEnabled(Long orgId) {
+        return boolValue(KEY_LOGIN_WECOM_ENABLED, orgId, false);
+    }
+
+    /** 微信登录开关：默认关闭，关闭时登录页不展示入口 */
+    public boolean wechatLoginEnabled(Long orgId) {
+        return boolValue(KEY_LOGIN_WECHAT_ENABLED, orgId, false);
+    }
+
+    /** PC 微信扫码：开放平台网站应用 AppID */
+    public String wechatOpenAppId(Long orgId) {
+        String value = get(orgId, KEY_LOGIN_WECHAT_OPEN_APP_ID);
+        return value == null ? "" : value.trim();
+    }
+
+    /** PC 微信扫码：开放平台网站应用 AppSecret */
+    public String wechatOpenAppSecret(Long orgId) {
+        String value = get(orgId, KEY_LOGIN_WECHAT_OPEN_APP_SECRET);
+        return value == null ? "" : value.trim();
+    }
+
+    public void saveWechatOpenConfig(Long orgId, String appId, String appSecret) {
+        if (appId != null) {
+            put(orgId, KEY_LOGIN_WECHAT_OPEN_APP_ID, appId.trim());
+        }
+        if (appSecret != null && !appSecret.isBlank() && !appSecret.contains("****")) {
+            put(orgId, KEY_LOGIN_WECHAT_OPEN_APP_SECRET, appSecret.trim());
+        }
+    }
+
+    /** 保存登录方式开关，返回最新生效值 */
+    public Map<String, Object> saveLoginConfig(Long orgId, boolean wecomEnabled, boolean wechatEnabled) {
+        put(orgId, KEY_LOGIN_WECOM_ENABLED, wecomEnabled ? "1" : "0");
+        put(orgId, KEY_LOGIN_WECHAT_ENABLED, wechatEnabled ? "1" : "0");
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("wecomLoginEnabled", wecomLoginEnabled(orgId));
+        view.put("wechatLoginEnabled", wechatLoginEnabled(orgId));
+        return view;
     }
 
     /**

@@ -179,7 +179,11 @@
                 <div v-if="c.lastContactAt" class="small muted" style="margin-top: 3px">最近 {{ formatTime(c.lastContactAt) }}</div>
               </td>
               <td style="text-align: right">
-                <button class="btn btn-sm" @click="openContactEdit(c)">编辑</button>
+                <div class="row" style="gap: 4px; justify-content: flex-end; flex-wrap: wrap">
+                  <button class="btn btn-sm" @click="openContactEdit(c)">编辑</button>
+                  <button v-if="!c.wecomFriend" class="btn btn-sm btn-pine" @click="openWecomBind(c)">绑定企微好友</button>
+                  <button v-else-if="c.wecomContactId" class="btn btn-sm btn-ghost" @click="unbindWecomFriend(c)">解绑好友</button>
+                </div>
               </td>
             </tr>
             <tr v-if="!contacts.length">
@@ -479,6 +483,44 @@
       </div>
     </Drawer>
 
+    <!-- 绑定企微好友（客户联系关系） -->
+    <Drawer :open="wecomBindOpen" title="绑定企微好友" width="680px" @close="wecomBindOpen = false">
+      <div class="stack">
+        <div class="info-line">
+          正在为线索「{{ wecomBindTarget?.childName || wecomBindTarget?.name }}」绑定企微好友。
+          主动触达的企微群发只能发给通过「客户联系」添加了员工企业微信的好友；线索沟通里绑定的「微信客服会话」不能用于群发。
+        </div>
+        <div class="row" style="gap: 8px">
+          <input v-model.trim="wecomBindKeyword" class="input" placeholder="搜索客户昵称 / 手机号 / external_userid"
+                 @keyup.enter="loadWecomFriends" />
+          <button class="btn btn-sm" :disabled="wecomBindLoading" @click="loadWecomFriends">搜索</button>
+        </div>
+        <div v-if="wecomBindLoading" class="empty" style="padding: 18px">正在读取企微好友…</div>
+        <div v-else-if="!wecomFriends.length" class="empty" style="padding: 18px">
+          <b>暂无可绑定的企微好友</b>
+          请先让客户通过员工企业微信名片或渠道活码添加员工为好友，并到「企业微信接入 → 客户联系」同步客户后再来绑定
+        </div>
+        <div v-else class="wecom-friend-list">
+          <div v-for="f in wecomFriends" :key="f.id" class="wecom-friend-row">
+            <div style="min-width: 0; flex: 1">
+              <div class="row" style="gap: 6px; flex-wrap: wrap">
+                <b>{{ f.name }}</b>
+                <span v-if="f.phone" class="small muted">{{ f.phone }}</span>
+              </div>
+              <div class="small muted">接待员工 {{ f.staffName || '—' }} · {{ f.externalUserId }}</div>
+              <div v-if="f.boundToCurrent" class="small" style="color: #1f5d45">已绑定当前线索</div>
+              <div v-else-if="f.leadId" class="small muted">已绑定线索：{{ f.leadName }}</div>
+            </div>
+            <button v-if="!f.boundToCurrent" class="btn btn-sm" :class="{ 'btn-primary': f.available }"
+                    :disabled="wecomBindSaving" @click="bindWecomFriend(f)">
+              {{ f.available ? '绑定' : '转移绑定' }}
+            </button>
+            <span v-else class="tag tag-jade">当前线索</span>
+          </div>
+        </div>
+      </div>
+    </Drawer>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -525,6 +567,12 @@ const contactEditForm = reactive({
   id: null, childName: '', name: '', phone: '', tier: 'C', concerns: '',
   consentStatus: 'UNKNOWN', optOut: false, blacklist: false, blacklistReason: ''
 })
+const wecomBindOpen = ref(false)
+const wecomBindTarget = ref(null)
+const wecomBindKeyword = ref('')
+const wecomFriends = ref([])
+const wecomBindLoading = ref(false)
+const wecomBindSaving = ref(false)
 
 const isManager = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
 const skipList = computed(() => {
@@ -781,6 +829,57 @@ const saveContact = async () => {
   }
 }
 
+const loadWecomFriends = async () => {
+  if (!wecomBindTarget.value?.leadId) return
+  wecomBindLoading.value = true
+  try {
+    const params = { leadId: wecomBindTarget.value.leadId }
+    if (wecomBindKeyword.value) params.keyword = wecomBindKeyword.value
+    wecomFriends.value = (await api.outreachWecomFriends(params)) || []
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    wecomBindLoading.value = false
+  }
+}
+
+const openWecomBind = (contact) => {
+  wecomBindTarget.value = contact
+  wecomBindKeyword.value = ''
+  wecomFriends.value = []
+  wecomBindOpen.value = true
+  loadWecomFriends()
+}
+
+const bindWecomFriend = async (friend) => {
+  if (!wecomBindTarget.value?.leadId || !friend?.id) return
+  const occupied = !!friend.leadId && !friend.boundToCurrent
+  if (occupied && !window.confirm(`该企微好友已绑定线索「${friend.leadName || friend.leadId}」，确认转移到当前线索？转移后原线索将不再关联该好友。`)) return
+  wecomBindSaving.value = true
+  try {
+    const res = await api.bindOutreachWecomFriend(wecomBindTarget.value.leadId, friend.id, occupied)
+    notify(res?.message || '已绑定企微好友')
+    wecomBindOpen.value = false
+    await Promise.all([loadContacts(), loadStats()])
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    wecomBindSaving.value = false
+  }
+}
+
+const unbindWecomFriend = async (contact) => {
+  if (!contact?.leadId || !contact?.wecomContactId) return
+  if (!window.confirm('确认解绑当前线索与企微好友的关联？解绑后该客户将不再计入企微群发对象。')) return
+  try {
+    const res = await api.unbindOutreachWecomFriend(contact.leadId, contact.wecomContactId)
+    notify(res?.message || '已解绑企微好友')
+    await Promise.all([loadContacts(), loadStats()])
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
 onMounted(loadAll)
 </script>
 
@@ -795,4 +894,6 @@ onMounted(loadAll)
 .preview-table { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
 .preview-table thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
 .attempt-content { white-space: pre-wrap; word-break: break-word; line-height: 1.55; max-width: 360px; }
+.wecom-friend-list { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto; }
+.wecom-friend-row { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #FBFCFA; }
 </style>

@@ -185,6 +185,11 @@
         <div><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
         <Icon name="arrow" :size="15" />
       </button>
+      <router-link to="/account/bind" class="acc-item">
+        <Icon name="user" :size="17" />
+        <div><b>账号绑定</b><span>绑定微信后可微信登录，也可解绑</span></div>
+        <Icon name="arrow" :size="15" />
+      </router-link>
       <button class="acc-item danger" @click="logout">
         <Icon name="logout" :size="17" />
         <div><b>退出登录</b><span>退出后需重新输入账号密码</span></div>
@@ -368,7 +373,8 @@ const savePassword = async () => {
   }
   saving.value = true
   try {
-    await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    const data = await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    auth.updateToken(data?.token)
     notify('密码已修改，请用新密码重新登录')
     pwdOpen.value = false
     pwdForm.oldPassword = ''

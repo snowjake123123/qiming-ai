@@ -898,6 +898,50 @@ public class WecomAccessCenterService {
                             .eq(WecomProviderAuth::getOrgId, orgId)
                             .orderByDesc(WecomProviderAuth::getId).last("limit 1"));
             LocalDateTime now = LocalDateTime.now();
+            WecomConfig wc = wecomService.config(orgId);
+            WecomCustomerConfig cc = customerConfig(orgId);
+            if (!isProvider(orgId, wc, access)) {
+                // 已切回自营：按自营凭据重新检测能力，不能继续沿用「服务商未授权」状态
+                String corpId = effectiveCorpId(orgId, access, wc, cc, false, null);
+                String openKfId = wc == null ? "" : safe(wc.getOpenKfId());
+                List<String> errors = new ArrayList<>();
+                for (String cap : CAPABILITIES) {
+                    WecomCapabilityState existing = state(orgId, cap);
+                    boolean enabled = existing == null || existing.getEnabled() == null || existing.getEnabled() == 1;
+                    if (!enabled) {
+                        upsertState(orgId, cap, "DISABLED", false,
+                                existing == null ? null : existing.getSecretMode(), "已停用");
+                        continue;
+                    }
+                    String secret = "";
+                    if (CAP_ADDRESS_BOOK.equals(cap)) {
+                        secret = addressBookSecret(wc);
+                    } else if (CAP_CUSTOMER_CONTACT.equals(cap)) {
+                        boolean unified = existing != null && "UNIFIED".equalsIgnoreCase(safe(existing.getSecretMode()));
+                        secret = customerSecret(wc, cc, unified);
+                    } else if (CAP_WECOM_KF.equals(cap)) {
+                        secret = kfSecret(wc);
+                    }
+                    CheckResult result = checkCapability(cap, false, orgId, corpId, secret, openKfId);
+                    upsertState(orgId, cap, result.status(), true,
+                            existing == null ? null : existing.getSecretMode(), result.message());
+                    if (!result.ok()) {
+                        errors.add(cap + "：" + result.message());
+                    }
+                }
+                access.setAccessMode(SELF);
+                if (notBlank(corpId)) {
+                    access.setCorpId(corpId);
+                }
+                access.setStatus("ACTIVE");
+                access.setLastCheckAt(now);
+                access.setLastError(errors.isEmpty() ? "" : truncate(String.join("；", errors), 500));
+                access.setUpdatedAt(now);
+                accessMapper.updateById(access);
+                audit(orgId, "PROVIDER_AUTH_RECALC", reason + "：已切回自营模式，按自营凭据重算能力"
+                        + (errors.isEmpty() ? "，全部正常" : "，异常 " + errors.size() + " 项"), "");
+                return;
+            }
             if (active == null) {
                 String status = latest != null && List.of("REAUTH_REQUIRED", "CANCELED", "DISABLED")
                         .contains(safe(latest.getStatus()).toUpperCase(Locale.ROOT)) ? "REAUTH_REQUIRED" : "PENDING";
@@ -917,7 +961,6 @@ public class WecomAccessCenterService {
                 audit(orgId, "PROVIDER_AUTH_RECALC", reason + "：未检测到有效服务商授权，能力状态已更新为待授权", "");
                 return;
             }
-            WecomConfig wc = wecomService.config(orgId);
             String openKfId = wc == null ? "" : safe(wc.getOpenKfId());
             List<String> errors = new ArrayList<>();
             for (String cap : CAPABILITIES) {
@@ -1614,6 +1657,8 @@ public class WecomAccessCenterService {
                     .in(WecomGroupSendTask::getStatus, List.of("WAITING_STAFF_CONFIRM", "SENDING"))
                     .set(WecomGroupSendTask::getStatus, "EXPIRED")
                     .set(WecomGroupSendTask::getUpdatedAt, now));
+            // 旧主体客服账号停用并清游标；旧会话保留为历史主体会话（按 corp_id 隔离），新主体同步后重新启用新账号
+            wecomService.archiveOldSubjectKf(orgId);
         } catch (Exception e) {
             log.warn("archive old subject data failed org={}: {}", orgId, e.getMessage());
         }
@@ -1647,6 +1692,9 @@ public class WecomAccessCenterService {
         }
         if (notBlank(openKfId)) {
             wc.setOpenKfId(openKfId);
+        } else if (!newCorpId.equalsIgnoreCase(safe(oldCorpId))) {
+            // 更换主体且未指定新客服账号：清空旧主体默认 openKfId，等待新主体同步账号后自动回填
+            wc.setOpenKfId("");
         }
         wc.setUpdatedAt(now);
         if (isNewWc) {

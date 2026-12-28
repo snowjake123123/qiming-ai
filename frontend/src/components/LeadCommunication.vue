@@ -3,7 +3,7 @@
     <div v-if="lead" class="stack">
       <div class="card flat pad-sm bind-bar">
         <template v-if="data.bound">
-          <span class="tag tag-jade">已绑定微信客户</span>
+          <span class="tag tag-jade">已绑定微信客服会话</span>
           <b class="bind-name">{{ data.nickname }}</b>
           <span class="spacer"></span>
           <button class="btn btn-sm" :disabled="syncing" @click="sync()">
@@ -12,10 +12,10 @@
           <button class="btn btn-sm btn-ghost" @click="confirmUnbind = true">解绑</button>
         </template>
         <template v-else>
-          <span class="tag tag-amber">未绑定微信客户</span>
-          <span class="small muted">绑定后可同步企微聊天、AI 回复也能直接发到家长微信</span>
+          <span class="tag tag-amber">未绑定微信客服会话</span>
+          <span class="small muted">绑定后可同步企微客服聊天、AI 回复也能直接发到家长微信</span>
           <span class="spacer"></span>
-          <button class="btn btn-sm btn-pine" @click="openBind">绑定微信客户</button>
+          <button class="btn btn-sm btn-pine" @click="openBind">绑定微信客服会话</button>
         </template>
       </div>
 
@@ -53,7 +53,7 @@
           </div>
         </div>
         <div v-if="!loading && !(data.items || []).length" class="empty">
-          <b>还没有沟通记录</b>{{ data.bound ? '打开时已自动同步，也可点上方「同步企微聊天」重试' : '先绑定微信客户，或手动补录一条沟通' }}
+          <b>还没有沟通记录</b>{{ data.bound ? '打开时已自动同步，也可点上方「同步企微聊天」重试' : '先绑定微信客服会话，或手动补录一条沟通' }}
         </div>
         <div v-if="loading" class="empty">加载中…</div>
       </div>
@@ -99,7 +99,7 @@
             {{ sending ? '发送中…' : '一键发送给家长' }}
           </button>
         </div>
-        <div v-if="!data.bound" class="small muted" style="margin-top: 6px">绑定微信客户后才能直接发送</div>
+        <div v-if="!data.bound" class="small muted" style="margin-top: 6px">绑定微信客服会话后才能直接发送</div>
       </div>
     </div>
 
@@ -110,7 +110,7 @@
     <div v-if="bindOpen" class="bind-mask" @click.self="bindOpen = false">
       <div class="bind-card">
         <div class="row">
-          <h3 style="font-size: 16px; color: var(--pine-deep)">绑定微信客户</h3>
+          <h3 style="font-size: 16px; color: var(--pine-deep)">绑定微信客服会话</h3>
           <span class="spacer"></span>
           <button class="btn btn-sm btn-ghost" @click="bindOpen = false"><Icon name="close" :size="14" /></button>
         </div>
@@ -128,7 +128,7 @@
             </div>
             <div class="small muted">{{ c.lastMessage || '暂无消息' }} · {{ timeText(c.lastMessageTime) }}</div>
           </button>
-          <div v-if="!candidateLoading && !candidates.length" class="empty">没有匹配的微信客户，请先在微信客服会话里同步消息</div>
+          <div v-if="!candidateLoading && !candidates.length" class="empty">没有匹配的微信客服会话，请先在微信客服会话里同步消息</div>
         </div>
       </div>
     </div>

@@ -118,15 +118,31 @@
     <div v-else class="chat-shell" :class="{ 'mv-chat': mobileChat }">
       <aside class="conv-panel">
         <div class="conv-head">
-          <input v-model="keyword" class="input" placeholder="搜索家长昵称" />
+          <input v-model="keyword" class="input" placeholder="搜索昵称 / 备注 / 线索" />
           <button class="btn btn-sm btn-ghost read-all" :disabled="!totalUnread" title="把可见会话的未读一次清掉"
                   @click="markAllRead">全部已读</button>
+          <button class="btn btn-sm" title="发起新会话：生成客服二维码/链接" @click="openInviteQr()">新会话</button>
+          <button class="btn btn-sm btn-ghost" title="搜索聊天内容" @click="openMsgSearch">搜消息</button>
           <button class="btn btn-sm" @click="loadConversations"><Icon name="renew" :size="13" /></button>
         </div>
+        <div class="conv-scope-tabs">
+          <button type="button" :class="{ on: convScope === 'current' }" @click="switchScope('current')">当前会话</button>
+          <button type="button" :class="{ on: convScope === 'deleted' }" @click="switchScope('deleted')">回收站</button>
+          <button type="button" :class="{ on: convScope === 'history' }" @click="switchScope('history')">历史主体</button>
+          <button type="button" class="conv-export-btn" title="导出当前列表 CSV" @click="exportConversations">导出</button>
+        </div>
         <div v-if="agentOnly" class="scope-hint">{{ scopeHintText }}</div>
-        <div class="kf-filter" v-if="kfList.length">
-          <select v-model="kfFilter" class="select kf-select" aria-label="按客服筛选会话（括号内为会话数）">
-            <option value="">全部会话（{{ conversations.length }}）</option>
+        <div class="conv-filter-row">
+          <select v-model="convStatusFilter" class="select kf-select" aria-label="按状态筛选会话">
+            <option value="">全部状态</option>
+            <option value="unread">未读</option>
+            <option value="pending">待回复</option>
+            <option value="human">人工接待</option>
+            <option value="important">重要</option>
+            <option value="muted">免打扰</option>
+          </select>
+          <select v-if="kfList.length && convScope !== 'history'" v-model="kfFilter" class="select kf-select" aria-label="按客服筛选会话（括号内为会话数）">
+            <option value="">全部客服（{{ conversations.length }}）</option>
             <option v-for="kf in kfOptions" :key="kf.openKfId" :value="kf.openKfId">
               {{ kf.name }}（{{ kf.count }} 个会话）
             </option>
@@ -153,14 +169,21 @@
             <button class="btn btn-sm" @click="loadConversations()">重试</button>
           </div>
           <template v-else>
-            <button v-for="c in filteredConversations" :key="c.externalUserId + '|' + c.openKfId" class="conv-item"
-                    :class="{ on: isActive(c) }" @click="openConversation(c)">
+            <div v-for="c in filteredConversations" :key="c.externalUserId + '|' + c.openKfId" class="conv-item"
+                 :class="{ on: isActive(c), pinned: c.pinned, muted: c.muted, history: c.history }"
+                 role="button" tabindex="0" @click="openConversation(c)" @keyup.enter="openConversation(c)">
               <div class="avatar" :style="{ background: 'var(--pine)' }">{{ initial(c) }}</div>
               <div class="conv-meta">
-                <b>{{ c.nickname }}</b>
-                <span>{{ c.lastMessage || '暂无消息' }}</span>
+                <b>
+                  <span v-if="c.pinned" class="conv-pin" title="已置顶">📌</span>
+                  {{ c.nickname }}
+                  <span v-if="c.muted" class="conv-muted" title="免打扰">🔕</span>
+                </b>
+                <span>{{ c.remark ? '[' + c.remark + '] ' : '' }}{{ c.lastMessage || '暂无消息' }}</span>
                 <div class="row conv-tags">
-                  <em class="kf-tag conv-kf">{{ kfLabel(c) }}</em>
+                  <em v-if="c.history" class="kf-tag history-tag">历史主体</em>
+                  <em v-else class="kf-tag conv-kf">{{ kfLabel(c) }}</em>
+                  <em v-if="c.important" class="kf-tag important-tag">重要</em>
                   <em v-if="c.replyStatus === 'PENDING'" class="kf-tag reply-pending">待回复</em>
                   <em v-else-if="c.replyStatus === 'AI_REPLIED'" class="kf-tag reply-ai">AI 已回</em>
                   <em v-else-if="c.replyStatus === 'REPLIED'" class="kf-tag reply-done">已回复</em>
@@ -172,16 +195,27 @@
                   <!-- 线索/学员都未关联时只留一个「未关联」，避免两个同样的状态并排误导 -->
                   <em v-if="c.leadId" class="kf-tag lead-tag">线索 · {{ c.leadName }}</em>
                   <em v-if="c.studentId" class="kf-tag student-tag">学员 · {{ c.studentName }}</em>
-                  <em v-if="!c.leadId && !c.studentId" class="kf-tag off">未关联</em>
+                  <em v-if="!c.leadId && !c.studentId && !c.history" class="kf-tag off">未关联</em>
+                </div>
+                <div v-if="convScope === 'current'" class="conv-item-actions" @click.stop>
+                  <button type="button" @click="toggleConvState(c, 'pinned', !c.pinned)">{{ c.pinned ? '取消置顶' : '置顶' }}</button>
+                  <button type="button" @click="toggleConvState(c, 'muted', !c.muted)">{{ c.muted ? '取消免打扰' : '免打扰' }}</button>
+                  <button type="button" @click="markConversationUnread(c)">标未读</button>
+                  <button type="button" @click="deleteConversation(c)">删除</button>
+                </div>
+                <div v-else-if="convScope === 'deleted'" class="conv-item-actions" @click.stop>
+                  <button type="button" @click="restoreConversation(c)">恢复会话</button>
                 </div>
               </div>
               <div class="conv-side">
                 <span class="small muted">{{ shortTime(c.lastMessageTime) }}</span>
                 <span v-if="c.unread" class="unread">{{ c.unread > 99 ? '99+' : c.unread }}</span>
               </div>
-            </button>
+            </div>
             <div v-if="!filteredConversations.length" class="empty">
-              <b>还没有家长会话</b>家长给任一个客服发消息后会自动出现，或点右上角「同步全部消息」
+              <template v-if="convScope === 'deleted'"><b>回收站为空</b>删除的会话会出现在这里，可随时恢复</template>
+              <template v-else-if="convScope === 'history'"><b>暂无历史主体会话</b>更换企业主体后，旧主体会话会保留在这里只读查看</template>
+              <template v-else><b>还没有家长会话</b>家长给任一个客服发消息后会自动出现，或点右上角「新会话」生成客服二维码邀请客户发起</template>
             </div>
           </template>
         </div>
@@ -220,6 +254,8 @@
             </div>
             <span class="spacer"></span>
             <span class="tag tag-plain chat-kf">{{ kfLabel(active) }}</span>
+            <span v-if="active.history" class="tag tag-amber">历史主体 · 只读</span>
+            <span v-else class="tag" :class="active.canReply ? 'tag-jade' : 'tag-amber'">{{ replyWindowLabel(active) }}</span>
             <button class="btn btn-sm" :disabled="analyzing" @click="analyze">
               <Icon name="spark" :size="13" /> {{ analyzing ? '分析中…' : 'AI 分析' }}
             </button>
@@ -235,12 +271,26 @@
                 更多 ▾
               </button>
               <div v-if="moreOpen" class="more-menu">
+                <template v-if="!active.history">
+                  <button type="button" @click="toggleActiveState('pinned', !active.pinned)">{{ active.pinned ? '取消置顶' : '置顶会话' }}</button>
+                  <button type="button" @click="toggleActiveState('muted', !active.muted)">{{ active.muted ? '取消免打扰' : '免打扰' }}</button>
+                  <button type="button" @click="toggleActiveState('important', !active.important)">{{ active.important ? '取消重要' : '标记重要' }}</button>
+                  <button type="button" @click="editConversationRemark">会话备注</button>
+                  <button type="button" @click="markConversationUnread(active); moreOpen = false">标记未读</button>
+                  <button type="button" @click="deleteActiveConversation">删除会话</button>
+                  <button type="button" @click="openInviteQr(active.openKfId)">邀请客户重新发消息</button>
+                </template>
                 <button type="button" @click="openCardFromMore"><Icon name="work" :size="13" /> 发名片</button>
                 <button type="button" @click="refreshFromMore"><Icon name="renew" :size="13" /> 刷新消息</button>
                 <button v-if="!agentOnly && !standaloneMode && !active.platformHandoff" type="button"
                         @click="transferFromMore">转接接待人员</button>
               </div>
             </div>
+          </div>
+
+          <div v-if="active.history" class="history-banner">
+            <span>该会话属于历史企业主体（{{ active.corpId || 'LEGACY' }}），仅可查看，不能发送消息。</span>
+            <button class="btn btn-sm btn-pine" type="button" @click="openInviteQr(active.openKfId)">邀请客户重新发起会话</button>
           </div>
 
           <!-- 平台内转人工状态条：AI 暂停，由平台坐席认领 / 接待 / 交回 AI -->
@@ -383,10 +433,19 @@
             </div>
           </div>
 
-          <div class="composer">
+          <div v-if="active.history" class="composer-disabled">
+            <span>历史企业主体会话仅可查看，不能发送消息。</span>
+            <button class="btn btn-sm btn-pine" type="button" @click="openInviteQr(active.openKfId)">邀请客户重新发起会话</button>
+          </div>
+          <div v-else-if="!active.canReply" class="composer-disabled">
+            <span>客户超过 48 小时未发送消息，无法继续回复（微信客服规则限制）。</span>
+            <button class="btn btn-sm btn-pine" type="button" @click="openInviteQr(active.openKfId)">邀请客户重新发消息</button>
+          </div>
+          <div v-else class="composer">
             <button class="btn btn-sm attach-btn" title="发送图片或文件" :disabled="fileSending" @click="pickFile">
               <Icon name="paperclip" :size="16" />
             </button>
+            <button class="btn btn-sm attach-btn" title="快捷话术" @click="toggleQuickReplies">话术</button>
             <button class="btn btn-sm attach-btn" title="插入表情" @click="emojiOpen = !emojiOpen">😊</button>
             <input ref="fileInput" type="file" hidden
                    accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"
@@ -400,6 +459,18 @@
             <div v-if="emojiOpen" class="emoji-panel">
               <button v-for="emoji in quickEmojis" :key="emoji" class="emoji-item"
                       @click="insertEmoji(emoji)">{{ emoji }}</button>
+            </div>
+            <div v-if="quickReplyOpen" class="quick-reply-panel">
+              <div class="quick-reply-head">
+                <b>快捷话术</b>
+                <button type="button" class="btn-link" @click="quickReplyOpen = false">关闭</button>
+              </div>
+              <div v-if="quickReplyLoading" class="small muted">加载中…</div>
+              <div v-else-if="!quickReplies.length" class="small muted">暂无话术，可到「销售话术库」添加</div>
+              <button v-for="s in quickReplies" :key="s.id" type="button" class="quick-reply-item" @click="applyQuickReply(s)">
+                <b>{{ s.title || '话术' }}</b>
+                <span>{{ s.content }}</span>
+              </button>
             </div>
           </div>
         </template>
@@ -994,6 +1065,52 @@
       </div>
     </Teleport>
 
+    <!-- 聊天内容搜索 -->
+    <Drawer :open="msgSearchOpen" title="搜索聊天内容" width="560px" @close="msgSearchOpen = false">
+      <div class="stack">
+        <div class="row" style="gap: 8px">
+          <input v-model.trim="msgSearchKeyword" class="input" placeholder="输入关键词搜索当前主体聊天记录"
+                 @keyup.enter="searchMessages" />
+          <button class="btn btn-sm btn-primary" :disabled="msgSearchLoading" @click="searchMessages">
+            {{ msgSearchLoading ? '搜索中…' : '搜索' }}
+          </button>
+        </div>
+        <div v-if="msgSearchSearched && !msgSearchResults.length && !msgSearchLoading" class="empty">没有匹配的聊天内容</div>
+        <div v-for="m in msgSearchResults" :key="m.id" class="msg-search-row" @click="openSearchResult(m)">
+          <div class="row" style="gap: 6px; flex-wrap: wrap">
+            <b>{{ m.nickname }}</b>
+            <span class="small muted">{{ m.direction === 'IN' ? '家长' : '我方' }} · {{ shortTime(m.sendTime) }}</span>
+          </div>
+          <div class="small" style="margin-top: 3px">{{ m.content }}</div>
+        </div>
+      </div>
+    </Drawer>
+
+    <!-- 发起新会话 / 邀请客户重新发消息 -->
+    <Drawer :open="inviteOpen" title="发起新会话 / 邀请客户" width="460px" @close="inviteOpen = false">
+      <div class="stack">
+        <div class="info-line">
+          微信客服不支持直接新建空白会话。请选择客服账号生成二维码或链接，客户扫码并发送一条消息后会自动生成新会话。
+        </div>
+        <div class="field">
+          <label>客服账号</label>
+          <select v-model="inviteKfId" class="select">
+            <option v-for="kf in kfList.filter(k => !k.disabled)" :key="kf.openKfId" :value="kf.openKfId">{{ kf.name }}</option>
+          </select>
+        </div>
+        <div class="row" style="gap: 8px">
+          <button class="btn btn-sm btn-primary" :disabled="inviteLoading || !inviteKfId" @click="loadInviteQr">
+            {{ inviteLoading ? '生成中…' : '生成客服二维码' }}
+          </button>
+          <button v-if="inviteUrl" class="btn btn-sm" @click="copyInviteLink">复制链接</button>
+        </div>
+        <div v-if="inviteUrl" class="invite-qr-box">
+          <img :src="api.wecomKfLinkQr(inviteUrl)" alt="客服二维码" class="invite-qr-img" />
+          <div class="small muted mono" style="word-break: break-all">{{ inviteUrl }}</div>
+        </div>
+      </div>
+    </Drawer>
+
     <Toast :text="toast" />
   </div>
 </template>
@@ -1129,6 +1246,20 @@ const minutesLoading = ref(false)
 const minutes = ref(null)
 const minutesForm = reactive({ title: '', text: '' })
 const keyword = ref('')
+const convScope = ref('current')
+const convStatusFilter = ref('')
+const inviteOpen = ref(false)
+const inviteKfId = ref('')
+const inviteUrl = ref('')
+const inviteLoading = ref(false)
+const quickReplyOpen = ref(false)
+const quickReplies = ref([])
+const quickReplyLoading = ref(false)
+const msgSearchOpen = ref(false)
+const msgSearchKeyword = ref('')
+const msgSearchResults = ref([])
+const msgSearchLoading = ref(false)
+const msgSearchSearched = ref(false)
 const draft = ref('')
 const settingsOpen = ref(false)
 // 渠道设置抽屉内页签：config=对接配置，auth=接入与授权
@@ -1221,12 +1352,34 @@ const handoffLabel = (status) => {
 
 const filteredConversations = computed(() => {
   let list = conversations.value
-  if (kfFilter.value) {
+  if (convScope.value !== 'history' && kfFilter.value) {
     list = list.filter((c) => c.openKfId === kfFilter.value)
   }
-  const kw = keyword.value.trim()
-  return kw ? list.filter((c) => (c.nickname || '').includes(kw)) : list
+  const status = convStatusFilter.value
+  if (status === 'unread') list = list.filter((c) => Number(c.unread || 0) > 0)
+  else if (status === 'pending') list = list.filter((c) => c.replyStatus === 'PENDING')
+  else if (status === 'human') list = list.filter((c) => c.handoffStatus === 'HUMAN' || c.handoffStatus === 'QUEUED')
+  else if (status === 'important') list = list.filter((c) => c.important)
+  else if (status === 'muted') list = list.filter((c) => c.muted)
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter((c) => (c.nickname || '').toLowerCase().includes(kw)
+    || (c.remark || '').toLowerCase().includes(kw)
+    || (c.leadName || '').toLowerCase().includes(kw)
+    || (c.lastMessage || '').toLowerCase().includes(kw))
 })
+
+const replyWindowLabel = (c) => {
+  if (!c) return ''
+  if (!c.replyDeadline) return '已超 48 小时可回复窗口'
+  const deadline = new Date(String(c.replyDeadline).replace(' ', 'T')).getTime()
+  if (!Number.isFinite(deadline)) return c.canReply ? '可回复' : '已超 48 小时可回复窗口'
+  const diff = deadline - Date.now()
+  if (diff <= 0) return '已超 48 小时可回复窗口'
+  const hours = Math.floor(diff / 3600000)
+  const minutes = Math.max(1, Math.floor((diff % 3600000) / 60000))
+  return hours > 0 ? `可回复 · 剩余 ${hours} 小时` : `可回复 · 剩余 ${minutes} 分钟`
+}
 
 const kfOptions = computed(() => {
   const counts = {}
@@ -1305,7 +1458,7 @@ const loadConversations = async (silent = false) => {
     listError.value = ''
   }
   try {
-    conversations.value = await api.wecomConversations()
+    conversations.value = await api.wecomConversations(convScope.value)
     syncActiveFromList()
   } catch (e) {
     if (!silent) {
@@ -1315,6 +1468,256 @@ const loadConversations = async (silent = false) => {
   } finally {
     if (!silent) listLoading.value = false
   }
+}
+
+const switchScope = (scope) => {
+  if (convScope.value === scope) return
+  convScope.value = scope
+  convStatusFilter.value = ''
+  active.value = null
+  messages.value = []
+  loadConversations()
+}
+
+const toggleConvState = async (conversation, field, value) => {
+  if (!conversation) return
+  try {
+    const res = await api.wecomUpdateConversationState({
+      externalUserId: conversation.externalUserId,
+      openKfId: conversation.openKfId || '',
+      [field]: value
+    })
+    const apply = (target) => {
+      if (!target) return
+      target.pinned = !!res?.pinned
+      target.muted = !!res?.muted
+      target.important = !!res?.important
+      target.markedUnread = !!res?.markedUnread
+      target.remark = res?.remark || ''
+    }
+    apply(conversation)
+    if (active.value && active.value.externalUserId === conversation.externalUserId
+        && (active.value.openKfId || '') === (conversation.openKfId || '')) {
+      apply(active.value)
+    }
+    if (field === 'pinned') await loadConversations(true)
+    notify(field === 'pinned' ? (value ? '已置顶会话' : '已取消置顶')
+      : field === 'muted' ? (value ? '已开启免打扰' : '已取消免打扰')
+        : field === 'important' ? (value ? '已标记为重要' : '已取消重要标记') : '会话状态已更新')
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const toggleActiveState = async (field, value) => {
+  moreOpen.value = false
+  if (!active.value) return
+  await toggleConvState(active.value, field, value)
+}
+
+const markConversationUnread = async (conversation) => {
+  if (!conversation) return
+  try {
+    await api.wecomUpdateConversationState({
+      externalUserId: conversation.externalUserId,
+      openKfId: conversation.openKfId || '',
+      markedUnread: true
+    })
+    conversation.unread = Math.max(1, Number(conversation.unread || 0))
+    conversation.markedUnread = true
+    if (active.value && active.value.externalUserId === conversation.externalUserId
+        && (active.value.openKfId || '') === (conversation.openKfId || '')) {
+      active.value.unread = Math.max(1, Number(active.value.unread || 0))
+    }
+    notify('已标记为未读')
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const deleteConversation = async (conversation) => {
+  if (!conversation) return
+  if (!window.confirm('确认删除该会话？删除后可在「回收站」中恢复，不会删除企微侧消息。')) return
+  try {
+    await api.wecomUpdateConversationState({
+      externalUserId: conversation.externalUserId,
+      openKfId: conversation.openKfId || '',
+      hidden: true
+    })
+    conversations.value = conversations.value.filter((c) => !(c.externalUserId === conversation.externalUserId
+      && (c.openKfId || '') === (conversation.openKfId || '')))
+    if (active.value && active.value.externalUserId === conversation.externalUserId
+        && (active.value.openKfId || '') === (conversation.openKfId || '')) {
+      active.value = null
+      messages.value = []
+    }
+    notify('已删除会话，可在回收站恢复')
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const restoreConversation = async (conversation) => {
+  if (!conversation) return
+  try {
+    await api.wecomUpdateConversationState({
+      externalUserId: conversation.externalUserId,
+      openKfId: conversation.openKfId || '',
+      hidden: false
+    })
+    notify('会话已恢复')
+    await loadConversations()
+  } catch (e) {
+    notify(e.message)
+  }
+}
+
+const editConversationRemark = async () => {
+  moreOpen.value = false
+  if (!active.value) return
+  const remark = window.prompt('输入会话备注（最多 200 字，留空清除）', active.value.remark || '')
+  if (remark === null) return
+  await toggleConvState(active.value, 'remark', remark.trim())
+}
+
+const deleteActiveConversation = async () => {
+  moreOpen.value = false
+  if (!active.value) return
+  await deleteConversation(active.value)
+}
+
+const openInviteQr = (openKfId = '') => {
+  const candidates = kfList.value.filter((k) => !k.disabled)
+  inviteKfId.value = openKfId || config.value.openKfId || (candidates[0]?.openKfId || '')
+  inviteUrl.value = ''
+  inviteOpen.value = true
+  if (inviteKfId.value) loadInviteQr()
+}
+
+const loadInviteQr = async () => {
+  if (!inviteKfId.value) return
+  inviteLoading.value = true
+  try {
+    const res = await api.wecomKfLink({ openKfId: inviteKfId.value, scene: 'qiming_new_session' })
+    inviteUrl.value = res?.url || ''
+    if (!inviteUrl.value) throw new Error('未生成客服链接')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    inviteLoading.value = false
+  }
+}
+
+const copyInviteLink = async () => {
+  if (!inviteUrl.value) return
+  try {
+    await navigator.clipboard.writeText(inviteUrl.value)
+    notify('已复制客服链接')
+  } catch (e) {
+    notify('复制失败，请手动复制')
+  }
+}
+
+const toggleQuickReplies = async () => {
+  quickReplyOpen.value = !quickReplyOpen.value
+  emojiOpen.value = false
+  if (!quickReplyOpen.value || quickReplies.value.length) return
+  quickReplyLoading.value = true
+  try {
+    const list = await api.scripts({})
+    quickReplies.value = (Array.isArray(list) ? list : []).slice(0, 30)
+  } catch (e) {
+    quickReplies.value = []
+  } finally {
+    quickReplyLoading.value = false
+  }
+}
+
+const applyQuickReply = (script) => {
+  if (!script) return
+  draft.value = script.content || script.title || ''
+  quickReplyOpen.value = false
+  if (script.id) api.useScript(script.id).catch(() => {})
+  nextTick(() => {
+    const el = composerInput.value
+    if (el) {
+      el.focus()
+      el.setSelectionRange?.(el.value.length, el.value.length)
+    }
+  })
+}
+
+const openMsgSearch = () => {
+  msgSearchOpen.value = true
+  msgSearchKeyword.value = ''
+  msgSearchResults.value = []
+  msgSearchSearched.value = false
+}
+
+const searchMessages = async () => {
+  const kw = msgSearchKeyword.value.trim()
+  if (!kw) {
+    notify('请输入搜索关键词')
+    return
+  }
+  msgSearchLoading.value = true
+  msgSearchSearched.value = false
+  try {
+    msgSearchResults.value = (await api.wecomSearchMessages(kw, 30)) || []
+    msgSearchSearched.value = true
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    msgSearchLoading.value = false
+  }
+}
+
+const openSearchResult = (m) => {
+  if (!m) return
+  msgSearchOpen.value = false
+  const existing = conversations.value.find((c) => c.externalUserId === m.externalUserId
+    && (c.openKfId || '') === (m.openKfId || ''))
+  if (existing) {
+    openConversation(existing)
+    return
+  }
+  openConversation({
+    externalUserId: m.externalUserId,
+    openKfId: m.openKfId || '',
+    nickname: m.nickname || '微信客户',
+    corpId: m.corpId || '',
+    canReply: false,
+    history: false
+  })
+}
+
+const exportConversations = () => {
+  const list = filteredConversations.value || []
+  if (!list.length) {
+    notify('当前列表没有可导出的会话')
+    return
+  }
+  const escape = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'
+  const header = ['客户昵称', '备注', '客服账号', '最后消息', '最后消息时间', '未读数', '置顶', '免打扰', '重要', '线索', '学员', '主体']
+  const lines = [header.map(escape).join(',')]
+  list.forEach((c) => {
+    lines.push([
+      c.nickname || '', c.remark || '', c.kfName || '', c.lastMessage || '',
+      c.lastMessageTime || '', c.unread || 0, c.pinned ? '是' : '否',
+      c.muted ? '是' : '否', c.important ? '是' : '否', c.leadName || '',
+      c.studentName || '', c.history ? '历史主体' : '当前主体'
+    ].map(escape).join(','))
+  })
+  const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `企微会话列表-${convScope.value}-${new Date().toISOString().slice(0, 10)}.csv`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+  notify(`已导出 ${list.length} 条会话`)
 }
 
 const leadPickerOpen = ref(false)
@@ -1630,7 +2033,7 @@ const isAtBottom = () => {
 const canAutoRead = () => document.visibilityState === 'visible' && document.hasFocus()
 
 const maybeMarkRead = async () => {
-  if (!active.value) return
+  if (!active.value || active.value.history) return
   if (!canAutoRead() || !isAtBottom()) return
   const externalUserId = active.value.externalUserId
   const openKfId = active.value.openKfId || ''
@@ -1640,6 +2043,10 @@ const maybeMarkRead = async () => {
   try {
     const result = await api.readWecom(externalUserId, newest, openKfId)
     readMarks.set(externalUserId, newest)
+    conversations.value.forEach((c) => {
+      if (c.externalUserId === externalUserId && c.openKfId === openKfId) c.markedUnread = false
+    })
+    if (active.value) active.value.markedUnread = false
     applyUnread(externalUserId, result?.unread ?? 0, result?.total, openKfId)
     readChannel?.postMessage({
       type: 'read',
@@ -1654,7 +2061,7 @@ const maybeMarkRead = async () => {
 const markAllRead = async () => {
   try {
     const result = await api.wecomReadAll()
-    conversations.value.forEach((c) => { c.unread = 0 })
+    conversations.value.forEach((c) => { c.unread = 0; c.markedUnread = false })
     if (active.value) active.value.unread = 0
     window.dispatchEvent(new CustomEvent('qm-wecom-unread', { detail: result?.total ?? 0 }))
     readChannel?.postMessage({ type: 'read-all', total: result?.total ?? 0 })
@@ -1679,7 +2086,8 @@ const loadMessages = async (conversation, { loading = false, scroll = false } = 
   messagesError.value = ''
   const stick = scroll || isAtBottom()
   try {
-    messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId)
+    messages.value = await api.wecomMessages(conversation.externalUserId, conversation.openKfId,
+      undefined, conversation.corpId || undefined)
     if (suggestKey && suggestionKey() !== suggestKey) {
       suggestions.value = []
       suggestExpanded.value = false
@@ -2030,6 +2438,14 @@ const doTransfer = async () => {
 
 const send = async () => {
   if (!active.value || !draft.value.trim()) return
+  if (active.value.history) {
+    notify('历史企业主体会话仅可查看，不能发送消息')
+    return
+  }
+  if (!active.value.canReply) {
+    notify('客户超过 48 小时未发送消息，请先邀请客户重新发消息')
+    return
+  }
   const content = draft.value.trim()
   sending.value = true
   try {
@@ -2071,6 +2487,16 @@ const pickFile = () => fileInput.value?.click()
 const sendFile = async (event) => {
   const file = event.target.files?.[0]
   if (!file || !active.value) return
+  if (active.value.history) {
+    notify('历史企业主体会话仅可查看，不能发送消息')
+    event.target.value = ''
+    return
+  }
+  if (!active.value.canReply) {
+    notify('客户超过 48 小时未发送消息，请先邀请客户重新发消息')
+    event.target.value = ''
+    return
+  }
   if (file.size > 20 * 1024 * 1024) {
     notify('文件不能超过 20MB')
     event.target.value = ''
@@ -2682,5 +3108,35 @@ onBeforeUnmount(() => {
 .msg-card b { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
 .msg-card span { font-size: 12.5px; }
 .msg-card em { font-style: normal; font-size: 11px; opacity: .72; }
+/* 会话主体隔离、置顶/免打扰/回收站、可回复窗口 */
+.conv-item { cursor: pointer; }
+.conv-item.pinned { background: #FFFBF0; }
+.conv-item.history { opacity: .82; }
+.conv-scope-tabs { display: flex; gap: 4px; padding: 6px 8px 0; }
+.conv-scope-tabs button { flex: 1; border: 1px solid var(--line); background: #fff; color: var(--ink-2); border-radius: 8px; padding: 5px 6px; font-size: 12px; cursor: pointer; }
+.conv-scope-tabs button.on { background: var(--pine-soft); border-color: var(--pine); color: var(--pine); font-weight: 600; }
+.conv-filter-row { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+.conv-filter-row .kf-select { flex: 1; min-width: 0; }
+.conv-pin { font-size: 11px; }
+.conv-muted { font-size: 11px; opacity: .7; }
+.kf-tag.history-tag { background: #F1EFE8; color: #7A6A48; }
+.kf-tag.important-tag { background: #FDECEC; color: #B53B3B; }
+.conv-item-actions { display: none; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.conv-item:hover .conv-item-actions, .conv-item.on .conv-item-actions { display: flex; }
+.conv-item-actions button { border: 1px solid var(--line); background: #fff; color: var(--ink-2); border-radius: 6px; padding: 2px 6px; font-size: 11px; cursor: pointer; }
+.conv-item-actions button:hover { border-color: var(--pine); color: var(--pine); }
+.history-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 7px 12px; margin-bottom: 8px; border-radius: 10px; background: #F4F1E8; border: 1px solid #E2D8BC; color: #6F5A2C; font-size: 12px; }
+.composer-disabled { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-top: 1px solid var(--line); background: #FAF9F4; color: var(--ink-2); font-size: 12px; flex: none; }
+.invite-qr-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #FBFCFA; }
+.invite-qr-img { width: 200px; height: 200px; border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 6px; }
+.conv-export-btn { flex: none !important; padding: 5px 8px !important; }
+.quick-reply-panel { position: absolute; bottom: calc(100% + 6px); left: 8px; width: min(360px, calc(100vw - 32px)); max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; box-shadow: 0 12px 30px -14px rgba(0, 0, 0, .35); z-index: 10; }
+.quick-reply-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 4px; }
+.quick-reply-item { display: flex; flex-direction: column; gap: 2px; text-align: left; border: 1px solid var(--line); background: #FBFCFA; border-radius: 8px; padding: 6px 8px; cursor: pointer; }
+.quick-reply-item:hover { border-color: var(--pine); background: var(--pine-soft); }
+.quick-reply-item b { font-size: 12px; color: var(--ink); }
+.quick-reply-item span { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-search-row { padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: #FBFCFA; cursor: pointer; }
+.msg-search-row:hover { border-color: var(--pine); background: var(--pine-soft); }
 </style>
 

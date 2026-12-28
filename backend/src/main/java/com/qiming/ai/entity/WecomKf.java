@@ -13,6 +13,9 @@ public class WecomKf {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 所属企微主体 CorpID；LEGACY 表示历史主体客服账号 */
+    private String corpId;
+    private String accessMode;
     private String openKfId;
     private String name;
     /**

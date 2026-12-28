@@ -21,7 +21,12 @@ public class WebConfig implements WebMvcConfigurer {
         // 企微 AI 助理内部接口由网关发起，没有登录态，靠 HMAC 签名 + 来源限制保证安全
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/api/**")
-                .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                .excludePathPatterns("/api/auth/login", "/api/auth/login-config",
+                        "/api/auth/oauth/wecom/authorize", "/api/auth/oauth/wecom/callback",
+                        "/api/auth/oauth/wechat/authorize", "/api/auth/oauth/wechat/callback",
+                        "/api/auth/oauth/wechat/invite/**", "/api/auth/oauth/wechat/signed-bind/**",
+                        "/api/auth/oauth/exchange",
+                        "/api/health", "/api/public/**",
                         "/api/internal/**",
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         "/api/wecom/customer-callback", "/api/wecom/customer-callback/**",
@@ -31,7 +36,12 @@ public class WebConfig implements WebMvcConfigurer {
         // 动作权限在认证之后执行，只拦截带 @RequireAction 的接口
         registry.addInterceptor(actionInterceptor)
                 .addPathPatterns("/api/**")
-                .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                .excludePathPatterns("/api/auth/login", "/api/auth/login-config",
+                        "/api/auth/oauth/wecom/authorize", "/api/auth/oauth/wecom/callback",
+                        "/api/auth/oauth/wechat/authorize", "/api/auth/oauth/wechat/callback",
+                        "/api/auth/oauth/wechat/invite/**", "/api/auth/oauth/wechat/signed-bind/**",
+                        "/api/auth/oauth/exchange",
+                        "/api/health", "/api/public/**",
                         "/api/internal/**",
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         "/api/wecom/customer-callback", "/api/wecom/customer-callback/**",
@@ -39,7 +49,12 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/payments/notify/**", "/api/pay/notify/**", "/api/msg/receipt/sms");
         registry.addInterceptor(parentAccessInterceptor)
                 .addPathPatterns("/api/**")
-                .excludePathPatterns("/api/auth/login", "/api/health", "/api/public/**",
+                .excludePathPatterns("/api/auth/login", "/api/auth/login-config",
+                        "/api/auth/oauth/wecom/authorize", "/api/auth/oauth/wecom/callback",
+                        "/api/auth/oauth/wechat/authorize", "/api/auth/oauth/wechat/callback",
+                        "/api/auth/oauth/wechat/invite/**", "/api/auth/oauth/wechat/signed-bind/**",
+                        "/api/auth/oauth/exchange",
+                        "/api/health", "/api/public/**",
                         "/api/internal/**",
                         "/api/wecom/callback", "/api/wecom/callback/**",
                         "/api/wecom/customer-callback", "/api/wecom/customer-callback/**",

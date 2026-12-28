@@ -15,13 +15,25 @@ export const useAuthStore = defineStore('auth', {
     hasAction: (state) => (code) => (state.user?.actions || []).includes(code)
   },
   actions: {
-    async login(username, password) {
-      const data = await api.login({ username, password })
+    applySession(data) {
       this.token = data.token
       this.user = data.user
       localStorage.setItem('qm_token', data.token)
       localStorage.setItem('qm_user', JSON.stringify(data.user))
       return data.user
+    },
+    async login(username, password) {
+      const data = await api.login({ username, password })
+      return this.applySession(data)
+    },
+    async exchangeTicket(ticket) {
+      const data = await api.oauthExchange(ticket)
+      return this.applySession(data)
+    },
+    updateToken(token) {
+      if (!token) return
+      this.token = token
+      localStorage.setItem('qm_token', token)
     },
     async refresh() {
       if (!this.token) return null

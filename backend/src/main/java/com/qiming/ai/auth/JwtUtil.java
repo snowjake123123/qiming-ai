@@ -24,12 +24,17 @@ public class JwtUtil {
     }
 
     public String generate(LoginUser user) {
+        return generate(user, 0);
+    }
+
+    public String generate(LoginUser user, int tokenVersion) {
         Date now = new Date();
         return Jwts.builder()
                 .subject(String.valueOf(user.id()))
                 .claim("orgId", user.orgId())
                 .claim("name", user.name())
                 .claim("role", user.role())
+                .claim("tv", tokenVersion)
                 .issuedAt(now)
                 .expiration(new Date(now.getTime() + expireMillis))
                 .signWith(key)
@@ -37,13 +42,22 @@ public class JwtUtil {
     }
 
     public LoginUser parse(String token) {
+        return parseWithVersion(token).user();
+    }
+
+    public ParsedToken parseWithVersion(String token) {
         Claims claims = Jwts.parser().verifyWith(key).build()
                 .parseSignedClaims(token).getPayload();
-        return new LoginUser(
+        LoginUser user = new LoginUser(
                 Long.valueOf(claims.getSubject()),
                 claims.get("orgId", Number.class).longValue(),
                 claims.get("name", String.class),
                 claims.get("role", String.class));
+        Number tv = claims.get("tv", Number.class);
+        return new ParsedToken(user, tv == null ? 0 : tv.intValue());
+    }
+
+    public record ParsedToken(LoginUser user, int tokenVersion) {
     }
 
     /**

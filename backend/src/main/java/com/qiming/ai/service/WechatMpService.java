@@ -38,9 +38,12 @@ public class WechatMpService {
     private static final String TOKEN_URL = "https://api.weixin.qq.com/cgi-bin/token";
     private static final String SEND_URL = "https://api.weixin.qq.com/cgi-bin/message/template/send";
     private static final String SEND_CUSTOM_URL = "https://api.weixin.qq.com/cgi-bin/message/custom/send";
+    private static final String SNS_ACCESS_TOKEN_URL = "https://api.weixin.qq.com/sns/oauth2/access_token";
 
     private final SysWechatMpConfigMapper configMapper;
     private final SysWechatMpLogMapper logMapper;
+    private final com.qiming.ai.mapper.OrgMapper orgMapper;
+    private final com.qiming.ai.auth.LoginLinkSigner loginLinkSigner;
     private final ObjectMapper objectMapper;
 
     @org.springframework.beans.factory.annotation.Value("${qiming.public-base-url:https://www.doudouteng.com/qiming}")
@@ -57,6 +60,62 @@ public class WechatMpService {
     public SysWechatMpConfig config(Long orgId) {
         return configMapper.selectOne(new LambdaQueryWrapper<SysWechatMpConfig>()
                 .eq(SysWechatMpConfig::getOrgId, orgId).last("limit 1"));
+    }
+
+    /** 对外访问基址，用于拼接网页授权回调与家长端链接 */
+    public String baseUrl() {
+        String base = publicBaseUrl == null ? "" : publicBaseUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base;
+    }
+
+    /** 微信 OAuth 返回身份：公众号 openid 与开放平台网站应用 openid 不同，unionid 用于跨应用识别同一微信 */
+    public record OAuthIdentity(String openId, String unionId) {
+    }
+
+    /**
+     * 微信网页授权 / 网站应用扫码 code 换 openid + unionid
+     */
+    public OAuthIdentity oauthIdentity(String appId, String appSecret, String code) {
+        if (!notBlank(appId) || !notBlank(appSecret)) {
+            throw new BizException("微信登录应用凭据未配置完整（appId / appSecret）");
+        }
+        if (!notBlank(code)) {
+            throw new BizException("微信授权码为空，请重新发起授权");
+        }
+        String url = SNS_ACCESS_TOKEN_URL + "?appid=" + encode(appId)
+                + "&secret=" + encode(appSecret)
+                + "&code=" + encode(code)
+                + "&grant_type=authorization_code";
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url)).timeout(Duration.ofSeconds(10)).GET().build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            JsonNode node = objectMapper.readTree(response.body());
+            String openid = node.path("openid").asText("");
+            if (openid.isBlank()) {
+                throw new BizException("微信授权失败："
+                        + node.path("errmsg").asText("请检查微信网页授权域名与 appId / appSecret"));
+            }
+            return new OAuthIdentity(openid, node.path("unionid").asText(""));
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException("连接微信服务器失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 公众号网页授权 code 换 openid（snsapi_base，静默授权）
+     */
+    public String oauthOpenid(Long orgId, String code) {
+        SysWechatMpConfig config = config(orgId);
+        if (config == null || !notBlank(config.getAppId()) || !notBlank(config.getAppSecret())) {
+            throw new BizException("还没有配置微信公众号，请先在「家校触达」里填写 appId 与 appSecret");
+        }
+        return oauthIdentity(config.getAppId(), config.getAppSecret(), code).openId();
     }
 
     public Map<String, Object> view(Long orgId) {
@@ -268,7 +327,8 @@ public class WechatMpService {
         String templateId = templateFor(config, type);
         if (notBlank(templateId)) {
             try {
-                sendTemplate(config, studentId, openid, templateId, title, content, parentUrl(), null);
+                sendTemplate(config, studentId, openid, templateId, title, content,
+                        templateLinkUrl(config.getOrgId(), studentId), null);
                 return true;
             } catch (Exception e) {
                 log.warn("wechat template failed student={}, type={}, reason={}", studentId, type, e.getMessage());
@@ -334,12 +394,50 @@ public class WechatMpService {
                 config.getSurveyTemplateId());
     }
 
-    private String parentUrl() {
-        String base = publicBaseUrl == null ? "" : publicBaseUrl.trim();
-        if (base.endsWith("/")) {
-            base = base.substring(0, base.length() - 1);
+    /** 家长端链接统一带机构参数，登录页据此展示对应机构的登录方式与开关 */
+    private String parentUrl(Long orgId) {
+        String base = baseUrl();
+        String url = base + "/m/child/notices";
+        try {
+            String code = orgCode(orgId);
+            if (!code.isBlank()) {
+                url += "?org=" + encode(code);
+            }
+        } catch (Exception ignored) {
+            // 机构查询失败时保持原始链接
         }
-        return base + "/m/child/notices";
+        return url;
+    }
+
+    private String orgCode(Long orgId) {
+        com.qiming.ai.entity.Org org = orgId == null ? null : orgMapper.selectById(orgId);
+        if (org == null) {
+            return "";
+        }
+        return org.getCode() == null || org.getCode().isBlank()
+                ? String.valueOf(org.getId()) : org.getCode().trim();
+    }
+
+    /**
+     * 模板消息 / 通知里的家长链接：带签名的绑定链接，点击后微信授权自动绑定并登录，
+     * 登录成功后跳回家长消息中心；未配置签名或失败时退回普通家长端链接。
+     */
+    private String templateLinkUrl(Long orgId, Long studentId) {
+        if (orgId != null && studentId != null) {
+            try {
+                String token = loginLinkSigner.signBindToken(orgId, studentId, 7L * 24 * 3600);
+                String code = orgCode(orgId);
+                StringBuilder sb = new StringBuilder(baseUrl()).append("/login?bind=").append(encode(token));
+                if (!code.isBlank()) {
+                    sb.append("&org=").append(encode(code));
+                }
+                sb.append("&redirect=").append(encode("/m/child/notices"));
+                return sb.toString();
+            } catch (Exception ignored) {
+                // 签名失败时退回普通链接
+            }
+        }
+        return parentUrl(orgId);
     }
 
     public String accessToken(SysWechatMpConfig config) {

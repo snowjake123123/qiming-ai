@@ -14,6 +14,10 @@ public class WecomConversation {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orgId;
+    /** 所属企微主体 CorpID；LEGACY 表示历史主体会话 */
+    private String corpId;
+    /** 接入方式：SELF / PROVIDER / LEGACY */
+    private String accessMode;
     private String externalUserId;
     private String openKfId;
     private String nickname;

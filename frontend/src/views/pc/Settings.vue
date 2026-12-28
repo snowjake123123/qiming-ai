@@ -66,6 +66,77 @@
       </div>
     </div>
 
+    <div class="card" style="margin-top: 16px" id="set-login">
+      <div class="card-title">
+        登录方式
+        <span class="scope-tag">默认关闭</span>
+      </div>
+      <div class="small muted" style="margin-top: 4px">
+        开启后登录页才显示对应入口；关闭时登录页隐藏「企业微信登录」「微信登录」。保存后立即生效。
+      </div>
+      <div v-if="loginConfigError" class="unit-error" style="margin-top: 10px">
+        读取失败：{{ loginConfigError }}
+        <button class="btn btn-sm" type="button" @click="loadLoginConfig">重试读取</button>
+      </div>
+      <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
+        <button type="button" class="switch-row" :class="{ on: loginConfigForm.wecomLoginEnabled }"
+                :disabled="loginConfigLoading || loginConfigSaving"
+                @click="loginConfigForm.wecomLoginEnabled = !loginConfigForm.wecomLoginEnabled">
+          <span class="switch" :class="{ on: loginConfigForm.wecomLoginEnabled }"><i></i></span>
+          <span class="switch-text">
+            <b>企业微信登录</b>
+            <em class="small muted">员工扫码或工作台免登；需先在「企业微信接入」配置自建应用 AgentId</em>
+          </span>
+        </button>
+        <button type="button" class="switch-row" :class="{ on: loginConfigForm.wechatLoginEnabled }"
+                :disabled="loginConfigLoading || loginConfigSaving"
+                @click="loginConfigForm.wechatLoginEnabled = !loginConfigForm.wechatLoginEnabled">
+          <span class="switch" :class="{ on: loginConfigForm.wechatLoginEnabled }"><i></i></span>
+          <span class="switch-text">
+            <b>微信登录</b>
+            <em class="small muted">家长公众号网页授权登录；需先在「家校触达」配置公众号 appId / appSecret</em>
+          </span>
+        </button>
+      </div>
+      <div class="card" style="margin-top: 14px; padding: 14px; background: var(--paper)">
+        <div class="card-title" style="font-size: 13.5px">
+          PC 微信扫码登录（可选）
+          <span class="scope-tag">{{ loginConfigMeta.wechatPcQrConfigured ? '已配置' : '未配置' }}</span>
+        </div>
+        <div class="small muted" style="margin-top: 4px">
+          填写微信开放平台「网站应用」的 AppID / AppSecret 后，电脑端点击「微信登录」会使用网站应用扫码；不填写时电脑端仍走公众号授权页扫码。
+        </div>
+        <div class="field-row" style="margin-top: 10px">
+          <div class="field">
+            <label>网站应用 AppID</label>
+            <input v-model.trim="loginConfigForm.wechatOpenAppId" class="input" maxlength="64"
+                   placeholder="wx..." autocomplete="off" />
+          </div>
+          <div class="field">
+            <label>网站应用 AppSecret</label>
+            <input v-model="loginConfigForm.wechatOpenAppSecret" type="password" class="input" maxlength="128"
+                   autocomplete="new-password"
+                   :placeholder="loginConfigMeta.wechatOpenAppSecretMasked || '填写开放平台网站应用 Secret'" />
+          </div>
+        </div>
+        <div class="small muted" style="margin-top: 6px">
+          注意：公众号与网站应用需绑定在同一个微信开放平台账号下，系统通过 unionid 识别同一微信；只填 AppID 不改 Secret 时 Secret 保持不变。
+        </div>
+      </div>
+      <div class="info-line" style="margin-top: 10px">
+        配置状态：企业微信{{ loginConfigMeta.wecomConfigured ? '已就绪' : '未就绪' }} · 微信公众号{{ loginConfigMeta.wechatConfigured ? '已就绪' : '未就绪' }} · PC 微信扫码{{ loginConfigMeta.wechatPcQrConfigured ? '已就绪' : '未配置（可选）' }}
+        <span v-if="loginConfigDirty" class="dirty-badge" style="margin-left: 8px">已修改未保存</span>
+      </div>
+      <div class="row" style="margin-top: 12px">
+        <button type="button" class="btn btn-primary"
+                :disabled="loginConfigSaving || loginConfigLoading || !loginConfigDirty" @click="saveLoginConfig">
+          {{ loginConfigSaving ? '保存中…' : '保存登录方式' }}
+        </button>
+        <button type="button" class="btn btn-ghost" :disabled="loginConfigSaving || !loginConfigDirty"
+                @click="resetLoginConfigForm">恢复</button>
+      </div>
+    </div>
+
         </div>
         <div v-show="activeTab === 'rules'" class="tab-panel" role="tabpanel" aria-label="业务规则" data-tab-panel="rules">
     <div class="card" id="set-lead">
@@ -1701,7 +1772,8 @@ const TAB_SECTIONS = {
   ],
   display: [
     { id: 'appearance', label: '主题（仅本机）' },
-    { id: 'tv', label: '投屏链接' }
+    { id: 'tv', label: '投屏链接' },
+    { id: 'login', label: '登录方式' }
   ],
   advanced: [
     { id: 'other', label: '语音连通诊断' },
@@ -1715,7 +1787,7 @@ const SECTION_ELEMENT = {
   pay: 'set-pay', v3: 'set-v3', contract: 'set-contract',
   perm: 'set-perm', 'action-perm': 'set-action-perm',
   menus: 'set-perm', actions: 'set-action-perm', enforce: 'set-action-enforce',
-  appearance: 'set-appearance', tv: 'set-tv',
+  appearance: 'set-appearance', tv: 'set-tv', login: 'set-login',
   other: 'set-other', links: 'set-links', repair: 'set-repair'
 }
 // 旧书签 #set-xxx → 新 tab/section；保留全部历史锚点，避免 404 或落空
@@ -1739,7 +1811,7 @@ const LEGACY_HASH = {
 }
 // 旧版左侧导航的分区名（没有对应 URL，但历史外链可能带 ?section=）
 const LEGACY_SECTION_TAB = {
-  appearance: 'display', tv: 'display',
+  appearance: 'display', tv: 'display', login: 'display',
   lead: 'rules', referral: 'rules', points: 'rules',
   attendance: 'rules', 'attendance-rules': 'rules',
   pay: 'pay', v3: 'pay', contract: 'pay',
@@ -2254,6 +2326,72 @@ const loadOrgSettings = async () => {
   applySettings(await api.settings())
 }
 
+// ===== 登录方式开关：默认关闭；保存后登录页立即隐藏 / 显示企微、微信入口 =====
+const loginConfigMeta = ref({})
+const loginConfigForm = reactive({
+  wecomLoginEnabled: false,
+  wechatLoginEnabled: false,
+  wechatOpenAppId: '',
+  wechatOpenAppSecret: ''
+})
+const loginConfigSaved = ref({ wecomLoginEnabled: false, wechatLoginEnabled: false })
+const loginConfigLoading = ref(false)
+const loginConfigSaving = ref(false)
+const loginConfigError = ref('')
+const loginConfigDirty = computed(() => loginConfigForm.wecomLoginEnabled !== loginConfigSaved.value.wecomLoginEnabled
+  || loginConfigForm.wechatLoginEnabled !== loginConfigSaved.value.wechatLoginEnabled
+  || (loginConfigForm.wechatOpenAppId || '').trim() !== (loginConfigMeta.value.wechatOpenAppId || '')
+  || Boolean((loginConfigForm.wechatOpenAppSecret || '').trim()))
+const applyLoginConfig = (data) => {
+  loginConfigMeta.value = data || {}
+  const saved = {
+    wecomLoginEnabled: Boolean(data?.wecomLoginEnabled),
+    wechatLoginEnabled: Boolean(data?.wechatLoginEnabled)
+  }
+  loginConfigSaved.value = saved
+  Object.assign(loginConfigForm, saved, {
+    wechatOpenAppId: data?.wechatOpenAppId || '',
+    wechatOpenAppSecret: ''
+  })
+}
+const loadLoginConfig = async () => {
+  loginConfigLoading.value = true
+  loginConfigError.value = ''
+  try {
+    applyLoginConfig(await api.settingsLoginConfig())
+  } catch (e) {
+    loginConfigError.value = e.message || '读取失败'
+  } finally {
+    loginConfigLoading.value = false
+  }
+}
+const resetLoginConfigForm = () => {
+  Object.assign(loginConfigForm, loginConfigSaved.value, {
+    wechatOpenAppId: loginConfigMeta.value.wechatOpenAppId || '',
+    wechatOpenAppSecret: ''
+  })
+}
+const saveLoginConfig = async () => {
+  loginConfigSaving.value = true
+  try {
+    const payload = {
+      wecomLoginEnabled: loginConfigForm.wecomLoginEnabled,
+      wechatLoginEnabled: loginConfigForm.wechatLoginEnabled,
+      wechatOpenAppId: (loginConfigForm.wechatOpenAppId || '').trim()
+    }
+    if ((loginConfigForm.wechatOpenAppSecret || '').trim()) {
+      payload.wechatOpenAppSecret = loginConfigForm.wechatOpenAppSecret.trim()
+    }
+    const data = await api.saveSettingsLoginConfig(payload)
+    applyLoginConfig(data)
+    notify('登录方式已保存')
+  } catch (e) {
+    notify(e.message || '保存失败')
+  } finally {
+    loginConfigSaving.value = false
+  }
+}
+
 const load = async () => {
   try {
     stats.value = await api.leadStats()
@@ -2357,7 +2495,7 @@ onMounted(async () => {
     reloadUnit('action-perms', { force: true })
   ])
   await loadPoints()
-  await Promise.all([loadRedemptions(), load()])
+  await Promise.all([loadRedemptions(), load(), loadLoginConfig()])
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }

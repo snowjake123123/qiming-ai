@@ -53,6 +53,11 @@
         <div class="meta"><b>修改密码</b><span>修改后请用新密码重新登录</span></div>
         <Icon name="arrow" :size="15" />
       </button>
+      <router-link to="/account/bind" class="m-row acc">
+        <Icon name="user" :size="18" />
+        <div class="meta"><b>账号绑定</b><span>绑定企业微信 / 微信，支持扫码或微信登录</span></div>
+        <Icon name="arrow" :size="15" />
+      </router-link>
       <router-link v-if="auth.user?.role !== 'PARENT'" to="/pc/dashboard" class="m-row acc">
         <Icon name="work" :size="18" />
         <div class="meta"><b>切换到电脑版</b><span>完整的排课、报表与平台管理</span></div>
@@ -313,7 +318,8 @@ const savePassword = async () => {
   if (pwdForm.newPassword !== pwdForm.confirm) return notify('两次输入的新密码不一致')
   saving.value = true
   try {
-    await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    const data = await api.changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
+    auth.updateToken(data?.token)
     notify('密码已修改，请用新密码重新登录')
     pwdOpen.value = false
   } catch (e) {

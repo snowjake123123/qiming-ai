@@ -404,8 +404,55 @@ public class WecomController {
     }
 
     @GetMapping("/conversations")
-    public Result<List<Map<String, Object>>> conversations() {
-        return Result.ok(service.conversations(UserContext.orgId()));
+    public Result<List<Map<String, Object>>> conversations(
+            @RequestParam(required = false, defaultValue = "current") String scope) {
+        return Result.ok(service.conversations(UserContext.orgId(), scope));
+    }
+
+    /** 会话个人状态：置顶 / 免打扰 / 重要 / 标记未读 / 软删除 / 备注 */
+    @PostMapping("/conversations/state")
+    public Result<Map<String, Object>> updateConversationState(@RequestBody Map<String, Object> body) {
+        return Result.ok(service.updateConversationState(UserContext.orgId(), UserContext.userId(), body));
+    }
+
+    /** 批量会话操作：已读 / 删除 / 恢复 */
+    @PostMapping("/conversations/state/batch")
+    public Result<Map<String, Object>> batchConversationState(@RequestBody Map<String, Object> body) {
+        Long orgId = UserContext.orgId();
+        Long userId = UserContext.userId();
+        String action = body == null ? "" : Objects.toString(body.get("action"), "").trim().toLowerCase();
+        Object rawItems = body == null ? null : body.get("items");
+        int affected = 0;
+        if (rawItems instanceof List<?> items) {
+            for (Object raw : items) {
+                if (!(raw instanceof Map<?, ?> item)) {
+                    continue;
+                }
+                String externalUserId = Objects.toString(item.get("externalUserId"), "").trim();
+                String openKfId = Objects.toString(item.get("openKfId"), "").trim();
+                if (externalUserId.isEmpty()) {
+                    continue;
+                }
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("externalUserId", externalUserId);
+                payload.put("openKfId", openKfId);
+                if ("delete".equals(action)) {
+                    payload.put("hidden", true);
+                } else if ("restore".equals(action)) {
+                    payload.put("hidden", false);
+                } else if ("read".equals(action) || "mark-read".equals(action)) {
+                    readService.markRead(orgId, userId, externalUserId, null);
+                    service.clearMarkedUnread(orgId, userId, externalUserId, openKfId);
+                } else {
+                    continue;
+                }
+                if (!"read".equals(action) && !"mark-read".equals(action)) {
+                    service.updateConversationState(orgId, userId, payload);
+                }
+                affected++;
+            }
+        }
+        return Result.ok(Map.of("affected", affected));
     }
 
     /**
@@ -430,11 +477,18 @@ public class WecomController {
         return Result.ok(communicationService.bind(Long.valueOf(String.valueOf(leadId)), externalUserId));
     }
 
+    @GetMapping("/messages/search")
+    public Result<List<Map<String, Object>>> searchMessages(@RequestParam String keyword,
+                                                            @RequestParam(required = false, defaultValue = "30") int limit) {
+        return Result.ok(service.searchMessages(UserContext.orgId(), keyword, limit));
+    }
+
     @GetMapping("/messages")
     public Result<List<WecomMessage>> messages(@RequestParam String externalUserId,
                                                @RequestParam(required = false) String openKfId,
-                                               @RequestParam(required = false) Long beforeId) {
-        return Result.ok(service.messages(UserContext.orgId(), externalUserId, openKfId, beforeId));
+                                               @RequestParam(required = false) Long beforeId,
+                                               @RequestParam(required = false) String corpId) {
+        return Result.ok(service.messages(UserContext.orgId(), externalUserId, openKfId, beforeId, corpId));
     }
 
     /**
@@ -515,6 +569,7 @@ public class WecomController {
         String externalUserId = Objects.toString(body.get("externalUserId"), "");
         String openKfId = Objects.toString(body.get("openKfId"), "");
         readService.markRead(orgId, userId, externalUserId, parseId(body.get("lastReadMessageId")));
+        service.clearMarkedUnread(orgId, userId, externalUserId, openKfId);
         int unread;
         if (openKfId.isBlank()) {
             unread = readService.unreadForCustomer(orgId, userId, externalUserId);
@@ -551,6 +606,7 @@ public class WecomController {
         Long userId = UserContext.userId();
         Set<String> visible = scopeService.visibleWecomExternalUserIds();
         int cleared = readService.readAll(orgId, userId, visible);
+        service.clearAllMarkedUnread(orgId, userId);
         long total = readService.totalUnread(orgId, userId, visible);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("unread", total);

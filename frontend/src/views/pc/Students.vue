@@ -201,6 +201,61 @@
           </div>
         </div>
 
+        <!-- 家长微信登录绑定：老师生成一次性邀请链接 / 6 位绑定码，家长微信授权后自动绑定并登录 -->
+        <div class="card flat pad-sm">
+          <div class="row" style="margin-bottom: 6px">
+            <b style="font-size: 13.5px">家长微信登录绑定</b>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-ghost" :disabled="wxBindLoading" @click="loadWechatBind(detail.id)">
+              {{ wxBindLoading ? '加载中…' : '刷新' }}
+            </button>
+          </div>
+          <div v-if="wxBindLoading" class="small muted">正在读取家长微信绑定状态…</div>
+          <template v-else-if="wxBind">
+            <div class="row" style="gap: 8px; flex-wrap: wrap">
+              <span class="tag" :class="wxBind.bound ? 'tag-jade' : 'tag-amber'">
+                {{ wxBind.bound ? '微信已绑定' : '微信未绑定' }}
+              </span>
+              <span v-if="wxBind.bound" class="small muted">
+                账号 {{ wxBind.parentAccount || '—' }} · {{ wxBind.openIdMasked }} · {{ formatBindTime(wxBind.boundAt) }}
+              </span>
+              <span v-else class="small muted">生成绑定码发给家长，微信授权后自动绑定并登录，无需短信</span>
+              <span class="spacer"></span>
+              <button v-if="wxBind.bound" class="btn btn-sm btn-ghost" :disabled="wxBindSaving" @click="unbindParentWechat">
+                解绑微信
+              </button>
+            </div>
+            <div v-if="wxBind.invite" class="invite-box">
+              <div class="invite-qr-wrap">
+                <img v-if="wxBind.invite.qrDataUrl" :src="wxBind.invite.qrDataUrl" class="invite-qr" alt="家长微信绑定二维码" />
+                <div class="small muted" style="text-align: center; margin-top: 4px">家长微信扫码</div>
+              </div>
+              <div class="invite-main">
+                <div class="row" style="gap: 8px; flex-wrap: wrap">
+                  <span class="small muted">6 位绑定码</span>
+                  <b class="mono invite-code">{{ wxBind.invite.code }}</b>
+                  <span class="small muted">有效期至 {{ formatBindTime(wxBind.invite.expiresAt) }}</span>
+                </div>
+                <div class="invite-url mono">{{ wxBind.invite.url }}</div>
+                <div class="row" style="gap: 8px; margin-top: 8px; flex-wrap: wrap">
+                  <button class="btn btn-sm btn-primary" @click="copyWxText(wxBind.invite.url)">复制邀请链接</button>
+                  <button class="btn btn-sm btn-ghost" @click="copyWxText(wxBind.invite.code)">复制绑定码</button>
+                  <button class="btn btn-sm btn-ghost" :disabled="wxBindSaving" @click="revokeParentInvite">撤销邀请</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="row" style="gap: 8px; margin-top: 8px; flex-wrap: wrap">
+              <button class="btn btn-sm btn-pine" :disabled="wxBindSaving || !wxBind.wechatLoginEnabled" @click="createParentInvite">
+                生成微信绑定邀请
+              </button>
+              <span v-if="!wxBind.wechatLoginEnabled" class="small muted">
+                机构未开启微信登录，需先在「系统设置 · 登录方式」中开启
+              </span>
+            </div>
+          </template>
+          <div v-else class="small muted">暂无家长微信绑定信息</div>
+        </div>
+
         <!-- 沟通记录：进入学员详情自动同步家长企微聊天，支持手动补录 -->
         <div class="card flat pad-sm">
           <StudentCommunication ref="stuCommRef" :student-id="detail.id" />
@@ -584,6 +639,11 @@ const wecomPushOpen = ref(false)
 const wecomPushText = ref('')
 const wecomPushing = ref(false)
 
+// 家长微信登录绑定（邀请链接 / 6 位绑定码）
+const wxBind = ref(null)
+const wxBindLoading = ref(false)
+const wxBindSaving = ref(false)
+
 const formOpen = ref(false)
 const saving = ref(false)
 const form = reactive({ id: null, name: '', gender: '女', birthday: '', classId: null, parentName: '', parentPhone: '', wechatOpenid: '', status: 'ACTIVE', rankLevel: '', totalLessons: 0, usedLessons: 0, enrollEndDate: '' })
@@ -648,6 +708,7 @@ const open = async (student) => {
   wecomBindOpen.value = false
   wecomPushOpen.value = false
   wecomPushText.value = ''
+  wxBind.value = null
   try {
     detail.value = await api.student(student.id)
     assignClassId.value = detail.value.classId ?? null
@@ -656,6 +717,7 @@ const open = async (student) => {
     notify(e.message)
   }
   loadWecomBinding(student.id)
+  loadWechatBind(student.id)
   loadPoints(student.id)
   loadWrongbook(student.id, 1)
 }
@@ -788,6 +850,74 @@ const loadWecomBinding = async (studentId) => {
     notify(e.message)
   } finally {
     wecomLoading.value = false
+  }
+}
+
+// ===== 家长微信登录绑定：生成一次性邀请、撤销、解绑 =====
+const formatBindTime = (value) => String(value || '').replace('T', ' ').slice(0, 16)
+
+const loadWechatBind = async (studentId) => {
+  if (!studentId) return
+  wxBindLoading.value = true
+  try {
+    wxBind.value = await api.studentWechatBind(studentId)
+  } catch (e) {
+    wxBind.value = null
+  } finally {
+    wxBindLoading.value = false
+  }
+}
+
+const createParentInvite = async () => {
+  if (!detail.value?.id || wxBindSaving.value) return
+  wxBindSaving.value = true
+  try {
+    await api.studentWechatInvite(detail.value.id)
+    notify('已生成微信绑定邀请')
+    await loadWechatBind(detail.value.id)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    wxBindSaving.value = false
+  }
+}
+
+const revokeParentInvite = async () => {
+  if (!detail.value?.id || wxBindSaving.value) return
+  if (!window.confirm('确定撤销当前微信绑定邀请吗？家长将无法使用旧链接或旧绑定码。')) return
+  wxBindSaving.value = true
+  try {
+    await api.studentWechatRevoke(detail.value.id)
+    notify('已撤销微信绑定邀请')
+    await loadWechatBind(detail.value.id)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    wxBindSaving.value = false
+  }
+}
+
+const unbindParentWechat = async () => {
+  if (!detail.value?.id || wxBindSaving.value) return
+  if (!window.confirm('确定解绑该学员家长的微信登录吗？解绑后家长需重新绑定才能微信登录。')) return
+  wxBindSaving.value = true
+  try {
+    await api.studentWechatUnbind(detail.value.id)
+    notify('已解绑家长微信登录')
+    await loadWechatBind(detail.value.id)
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    wxBindSaving.value = false
+  }
+}
+
+const copyWxText = async (text) => {
+  try {
+    await navigator.clipboard.writeText(String(text || ''))
+    notify('已复制')
+  } catch (e) {
+    notify('复制失败，请手动选择复制')
   }
 }
 
@@ -1086,6 +1216,14 @@ onMounted(async () => {
 .wecom-candidate { text-align: left; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; background: #fff; cursor: pointer; }
 .wecom-candidate:disabled { opacity: .55; cursor: not-allowed; }
 .wecom-candidate:hover:not(:disabled) { border-color: var(--pine); }
+
+/* 家长微信登录绑定邀请 */
+.invite-box { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); background: var(--paper); display: flex; gap: 12px; align-items: flex-start; }
+.invite-qr-wrap { flex: none; }
+.invite-qr { width: 112px; height: 112px; border-radius: 8px; border: 1px solid var(--line); background: #fff; display: block; }
+.invite-main { flex: 1; min-width: 0; }
+.invite-code { font-size: 20px; letter-spacing: 4px; color: var(--cinnabar); }
+.invite-url { margin-top: 6px; font-size: 11px; color: var(--ink-3); word-break: break-all; }
 
 /* 移动端：学员表格换成卡片列表 */
 .stu-cards { display: none; flex-direction: column; gap: 8px; }

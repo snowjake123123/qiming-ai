@@ -99,6 +99,16 @@ export const downloadCsv = async (path, fileName, params = {}) => {
 export const api = {
   login: (payload) => http.post('/auth/login', payload),
   me: () => http.get('/auth/me'),
+  loginConfig: (orgCode) => http.get('/auth/login-config', { params: { orgCode: orgCode || undefined } }),
+  oauthExchange: (ticket) => http.post('/auth/oauth/exchange', { ticket }),
+  oauthBindings: () => http.get('/auth/oauth/bindings'),
+  oauthBindWecomStart: (payload = {}) => http.post('/auth/oauth/bind/wecom/start', payload),
+  oauthBindWechatStart: (payload = {}) => http.post('/auth/oauth/bind/wechat/start', payload),
+  oauthUnbind: (provider) => http.post('/auth/oauth/unbind', { provider }),
+  oauthWechatInviteInfo: (token) => http.get(`/auth/oauth/wechat/invite/${token}`),
+  oauthWechatSignedBindInfo: (token) => http.get(`/auth/oauth/wechat/signed-bind/${token}`),
+  settingsLoginConfig: () => http.get('/settings/login-config'),
+  saveSettingsLoginConfig: (payload) => http.put('/settings/login-config', payload),
   classes: () => http.get('/classes'),
 
   dashboard: () => http.get('/dashboard/overview'),
@@ -130,6 +140,9 @@ export const api = {
   saveOutreachConfig: (payload) => http.put('/outreach/config', payload),
   outreachContacts: (params) => http.get('/outreach/contacts', { params }),
   updateOutreachContact: (id, payload) => http.put(`/outreach/contacts/${id}`, payload),
+  outreachWecomFriends: (params) => http.get('/outreach/wecom-friends', { params }),
+  bindOutreachWecomFriend: (leadId, contactId, force) => http.post(`/outreach/contacts/${leadId}/wecom-bind`, { contactId, force: !!force }),
+  unbindOutreachWecomFriend: (leadId, contactId) => http.delete(`/outreach/contacts/${leadId}/wecom-bind/${contactId}`),
   outreachPreview: (payload) => http.post('/outreach/campaigns/preview', payload || {}),
   outreachCreate: (payload) => http.post('/outreach/campaigns', payload || {}),
   outreachCampaigns: () => http.get('/outreach/campaigns'),
@@ -157,6 +170,10 @@ export const api = {
 
   students: (params) => http.get('/students', { params }),
   student: (id) => http.get(`/students/${id}`),
+  studentWechatBind: (id) => http.get(`/students/${id}/wechat-bind`),
+  studentWechatInvite: (id) => http.post(`/students/${id}/wechat-bind/invite`),
+  studentWechatRevoke: (id) => http.delete(`/students/${id}/wechat-bind/invite`),
+  studentWechatUnbind: (id) => http.delete(`/students/${id}/wechat-bind`),
   growth: (id) => http.get(`/students/${id}/growth`),
   createStudent: (payload) => http.post('/students', payload),
   updateStudent: (id, payload) => http.put(`/students/${id}`, payload),
@@ -585,7 +602,9 @@ export const api = {
   wecomProviderEnterpriseSideDone: (payload) => http.post('/wecom/provider/enterprise-side-done', payload || {}),
   testWecom: () => http.post('/wecom/test'),
   syncWecom: () => http.post('/wecom/sync'),
-  wecomConversations: () => http.get('/wecom/conversations'),
+  wecomConversations: (scope) => http.get('/wecom/conversations', { params: scope ? { scope } : {} }),
+  wecomUpdateConversationState: (payload) => http.post('/wecom/conversations/state', payload || {}),
+  wecomBatchConversationState: (payload) => http.post('/wecom/conversations/state/batch', payload || {}),
   wecomLeadCandidates: (externalUserId, keyword) => http.get(`/wecom/conversations/${externalUserId}/lead-candidates`, { params: { keyword } }),
   bindWecomLead: (externalUserId, leadId) => http.post(`/wecom/conversations/${externalUserId}/bind`, { leadId }),
   // 学员家长 ↔ 企微客户
@@ -595,7 +614,8 @@ export const api = {
   unbindWecomStudent: (studentId) => http.delete(`/wecom/students/${studentId}/binding`),
   wecomStudentCandidates: (externalUserId, keyword) => http.get(`/wecom/conversations/${externalUserId}/student-candidates`, { params: { keyword } }),
   pushStudentReminder: (studentId, payload) => http.post(`/wecom/students/${studentId}/push-reminder`, payload),
-  wecomMessages: (externalUserId, openKfId, beforeId) => http.get('/wecom/messages', { params: { externalUserId, openKfId, beforeId } }),
+  wecomMessages: (externalUserId, openKfId, beforeId, corpId) => http.get('/wecom/messages', { params: { externalUserId, openKfId, beforeId, corpId } }),
+  wecomSearchMessages: (keyword, limit) => http.get('/wecom/messages/search', { params: { keyword, limit } }),
   sendWecom: (payload) => http.post('/wecom/send', payload),
   sendWecomMedia: (file, externalUserId, openKfId) => {
     const form = new FormData()
