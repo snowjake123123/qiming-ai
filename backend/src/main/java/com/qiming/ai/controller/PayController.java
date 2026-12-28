@@ -10,6 +10,8 @@ import com.qiming.ai.entity.PayOrder;
 import com.qiming.ai.entity.Student;
 import com.qiming.ai.mapper.EduOrderMapper;
 import com.qiming.ai.mapper.StudentMapper;
+import com.qiming.ai.service.AlipayClient;
+import com.qiming.ai.service.AlipayConfigService;
 import com.qiming.ai.service.PayConfigService;
 import com.qiming.ai.service.PayOrderService;
 import com.qiming.ai.service.PayRefundService;
@@ -37,6 +39,7 @@ import java.util.Map;
 public class PayController {
 
     private final PayConfigService payConfigService;
+    private final AlipayConfigService alipayConfigService;
     private final PayOrderService payOrderService;
     private final PayRefundService payRefundService;
     private final com.qiming.ai.service.PayReconcileService payReconcileService;
@@ -45,7 +48,7 @@ public class PayController {
     private final StudentMapper studentMapper;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
-    public record PrepayRequest(Long orderId, String channel, String scene, String openid) {
+    public record PrepayRequest(Long orderId, String channel, String scene, String openid, String provider) {
     }
 
     public record MockPayRequest(String outTradeNo, BigDecimal amount, String mchid) {
@@ -102,6 +105,38 @@ public class PayController {
         return Result.ok(payConfigService.refreshPlatformCert(UserContext.orgId(), resolveCampus(campusId)));
     }
 
+    // ==================== 支付宝校区级配置（新版校区级支付体系） ====================
+
+    @GetMapping("/alipay-config")
+    public Result<Map<String, Object>> alipayConfig(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long campusId) {
+        requireManager();
+        return Result.ok(alipayConfigService.view(UserContext.orgId(), resolveCampus(campusId)));
+    }
+
+    @PutMapping("/alipay-config")
+    public Result<Map<String, Object>> saveAlipayConfig(@RequestBody Map<String, Object> body) {
+        requireManager();
+        Long campusId = body == null || body.get("campusId") == null
+                ? resolveCampus(null) : Long.parseLong(String.valueOf(body.get("campusId")));
+        return Result.ok(alipayConfigService.save(UserContext.orgId(), campusId, body));
+    }
+
+    @PostMapping("/alipay-config/self-check")
+    public Result<Map<String, Object>> selfCheckAlipayConfig(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) Long campusId) {
+        requireManager();
+        return Result.ok(alipayConfigService.selfCheckCampus(UserContext.orgId(), resolveCampus(campusId)));
+    }
+
+    @PostMapping("/alipay-config/copy-hq")
+    public Result<Map<String, Object>> copyAlipayFromHq(@RequestBody(required = false) Map<String, Object> body) {
+        requireManager();
+        Long campusId = body == null || body.get("campusId") == null
+                ? resolveCampus(null) : Long.parseLong(String.valueOf(body.get("campusId")));
+        return Result.ok(alipayConfigService.copyFromHq(UserContext.orgId(), campusId));
+    }
+
     /**
      * 可选支付方式：前端据此隐藏未配置的在线支付入口（W1）。
      * 传 orderId 按订单所属校区判断；否则按 campusId / 请求头校区；都没有则取已启用校区并集。
@@ -129,7 +164,7 @@ public class PayController {
     public Result<Map<String, Object>> prepay(@RequestBody PrepayRequest request) {
         requireOrderAccess(request.orderId());
         return Result.ok(payOrderService.prepay(UserContext.orgId(), request.orderId(),
-                request.channel(), request.scene(), request.openid(), null));
+                request.channel(), request.scene(), request.openid(), null, request.provider()));
     }
 
     /**
@@ -191,6 +226,19 @@ public class PayController {
         requireMock();
         PayOrder payOrder = requirePayOrder(request.outTradeNo());
         BigDecimal amount = request.amount() == null ? payOrder.getAmount() : request.amount();
+        if (PayOrderService.PROVIDER_ALIPAY.equals(PayOrderService.providerOf(payOrder))) {
+            AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(payOrder.getOrgId(),
+                    payOrder.getCampusId());
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("app_id", acfg.appId() == null ? "" : acfg.appId());
+            params.put("out_trade_no", payOrder.getOutTradeNo());
+            params.put("trade_no", "MOCKALI" + payOrder.getOutTradeNo());
+            params.put("trade_status", "TRADE_SUCCESS");
+            params.put("total_amount", amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+            params.put("notify_type", "trade_status_sync");
+            payOrderService.handleAlipayNotify(acfg, params);
+            return Result.ok(payOrderService.query(payOrder.getOrgId(), payOrder.getOutTradeNo(), false));
+        }
         PayConfigService.PayConfig cfg;
         if (request.mchid() == null || request.mchid().isBlank()) {
             cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
@@ -274,6 +322,9 @@ public class PayController {
     private void requireMock() {
         boolean any = payConfigService.enabledCampusConfigs().stream()
                 .anyMatch(cfg -> cfg.mockEnabled() && java.util.Objects.equals(cfg.orgId(), UserContext.orgId()));
+        if (!any) {
+            any = alipayConfigService.hasMockEnabled(UserContext.orgId());
+        }
         if (!any) {
             throw new BizException(404, "模拟支付未开启");
         }

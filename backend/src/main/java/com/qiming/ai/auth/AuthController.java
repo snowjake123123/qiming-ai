@@ -26,6 +26,7 @@ public class AuthController {
     private final SysUserMapper userMapper;
     private final OrgMapper orgMapper;
     private final LoginViewService loginViewService;
+    private final LoginRateLimitService loginRateLimitService;
 
     /** 校验文案写中文，避免前端直接显示英文默认提示 */
     public record LoginRequest(@NotBlank(message = "请填写账号") String username,
@@ -35,6 +36,7 @@ public class AuthController {
     @PostMapping("/login")
     public Result<Map<String, Object>> login(@Valid @RequestBody LoginRequest request,
                                              HttpServletRequest httpRequest) {
+        loginRateLimitService.check("login", LoginViewService.clientIp(httpRequest), 20, 300);
         SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, request.username()).last("limit 1"));
         if (user == null || !PasswordUtil.matches(request.password(), user.getPassword())) {

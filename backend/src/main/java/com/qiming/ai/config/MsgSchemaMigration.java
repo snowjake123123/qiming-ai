@@ -184,7 +184,11 @@ public class MsgSchemaMigration implements ApplicationRunner {
             new Template("RECONCILE_DIFF", "对账差异", "INBOX", "INBOX,SMS",
                     "对账差异提醒",
                     "{{billDate}} 对账发现 {{diffCount}} 笔差异，合计 {{diffAmount}} 元，请及时处理。",
-                    "billDate,diffCount,diffAmount", 1, 0)
+                    "billDate,diffCount,diffAmount", 1, 0),
+            new Template("WECHAT_BIND_SUCCESS", "微信绑定成功", "INBOX", "INBOX",
+                    "微信绑定成功",
+                    "{{studentName}} 的家长微信已绑定成功，后续上课提醒、课后反馈可直接通过微信查看。",
+                    "studentName", 1, 0)
     };
 
     private void seedTemplates() {

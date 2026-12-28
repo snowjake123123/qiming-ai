@@ -9,7 +9,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * 微信支付 APIv3 支付单（规格 1.3）：一笔订单可以有多次支付尝试，
+ * 校区级支付单（微信支付 APIv3 / 支付宝）：一笔订单可以有多次支付尝试，
  * 换渠道会关闭旧单再建新单；SUCCESS 之后不再新建。
  */
 @Data
@@ -20,7 +20,9 @@ public class PayOrder {
     private Long orgId;
     /** 收款校区；0 = 总部 */
     private Long campusId;
-    /** 下单时使用的校区商户号，回调 / 退款按此校验，禁止跨商户 */
+    /** 支付渠道：WECHAT（微信 APIv3）/ ALIPAY（支付宝）；历史数据为空按 WECHAT 处理 */
+    private String provider;
+    /** 下单时使用的校区商户号（支付宝为应用 AppID），回调 / 退款按此校验，禁止跨商户 */
     private String mchId;
     private Long orderId;
     /** 商户单号，全局唯一 */

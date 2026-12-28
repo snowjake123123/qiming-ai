@@ -66,6 +66,8 @@ public class PayCampusConfigMigration implements ApplicationRunner {
         addColumn("pay_reconcile_batch", "mch_id", "VARCHAR(32)");
         addColumn("pay_reconcile_diff", "campus_id", "BIGINT");
         addColumn("pay_reconcile_diff", "mch_id", "VARCHAR(32)");
+        // 微信支付公钥模式（新商户号默认）：公钥 ID 与公钥成对保存；老系统平台证书模式 public_key_id 留空
+        addColumn("pay_campus_config", "public_key_id", "VARCHAR(64)");
         replaceBatchUniqueIndex();
         ensureIndex("idx_pay_order_campus", "pay_order", "(org_id, campus_id, status)", false);
         ensureIndex("idx_pay_refund_campus", "pay_refund", "(org_id, campus_id, status)", false);
@@ -88,6 +90,7 @@ public class PayCampusConfigMigration implements ApplicationRunner {
                     + "private_key TEXT,"
                     + "api_v3_key TEXT,"
                     + "platform_cert TEXT,"
+                    + "public_key_id VARCHAR(64),"
                     + "notify_url VARCHAR(255),"
                     + "refund_notify_url VARCHAR(255),"
                     + "h5_domain VARCHAR(128),"

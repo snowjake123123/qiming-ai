@@ -160,6 +160,11 @@ public class SettingService {
     public void saveWechatOpenConfig(Long orgId, String appId, String appSecret) {
         if (appId != null) {
             put(orgId, KEY_LOGIN_WECHAT_OPEN_APP_ID, appId.trim());
+            if (appId.isBlank()) {
+                // 清空 AppID 时同步清空 Secret，避免残留无效凭据
+                put(orgId, KEY_LOGIN_WECHAT_OPEN_APP_SECRET, "");
+                return;
+            }
         }
         if (appSecret != null && !appSecret.isBlank() && !appSecret.contains("****")) {
             put(orgId, KEY_LOGIN_WECHAT_OPEN_APP_SECRET, appSecret.trim());

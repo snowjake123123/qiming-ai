@@ -50,6 +50,9 @@ public class PayOrderService {
     public static final String CHANNEL_H5 = "H5";
     public static final String CHANNEL_NATIVE = "NATIVE";
 
+    public static final String PROVIDER_WECHAT = "WECHAT";
+    public static final String PROVIDER_ALIPAY = "ALIPAY";
+
     /** 预支付有效期 2 小时（规格 1.9） */
     private static final int EXPIRE_HOURS = 2;
 
@@ -59,7 +62,9 @@ public class PayOrderService {
     private final com.qiming.ai.mapper.StudentMapper studentMapper;
     private final PayAlertService payAlertService;
     private final PayConfigService payConfigService;
+    private final AlipayConfigService alipayConfigService;
     private final WechatPayV3Client client;
+    private final AlipayClient alipayClient;
     private final QrCodeService qrCodeService;
     private final EnrollmentService enrollmentService;
     private final ShopSeatService shopSeatService;
@@ -77,7 +82,17 @@ public class PayOrderService {
      */
     public Map<String, Object> prepay(Long orgId, Long orderId, String channel, String scene,
                                       String openid, String clientIp) {
-        String ch = normalizeChannel(channel);
+        return prepay(orgId, orderId, channel, scene, openid, clientIp, PROVIDER_WECHAT);
+    }
+
+    /**
+     * 预下单（多渠道）：provider = WECHAT（微信 APIv3）/ ALIPAY（支付宝）。
+     * 微信走 JSAPI / H5 / NATIVE；支付宝走 NATIVE（当面付预下单二维码）/ H5（手机网站支付跳转）。
+     */
+    public Map<String, Object> prepay(Long orgId, Long orderId, String channel, String scene,
+                                      String openid, String clientIp, String provider) {
+        String pv = normalizeProvider(provider);
+        String ch = normalizeChannel(channel, pv);
         EduOrder order = orderId == null ? null : orderMapper.selectOne(new LambdaQueryWrapper<EduOrder>()
                 .eq(EduOrder::getId, orderId).eq(EduOrder::getOrgId, orgId).last("limit 1"));
         if (order == null) {
@@ -85,7 +100,11 @@ public class PayOrderService {
         }
         // 按订单 / 学员所属校区取商户配置；校区未配置直接 PAY_DISABLED
         Long campusId = resolveCampusId(orgId, order);
-        payConfigService.requireOnlinePay(orgId, campusId);
+        if (PROVIDER_ALIPAY.equals(pv)) {
+            alipayConfigService.requireOnlinePay(orgId, campusId);
+        } else {
+            payConfigService.requireOnlinePay(orgId, campusId);
+        }
         if ("PAID".equals(order.getStatus()) || "REFUNDED".equals(order.getStatus())) {
             throw new BizException(400, "该订单已收清，无需再支付");
         }
@@ -103,7 +122,8 @@ public class PayOrderService {
         if (unpaid.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BizException(400, "该订单已收清，无需再支付");
         }
-        if (CHANNEL_JSAPI.equals(ch) && (openid == null || openid.isBlank())) {
+        if (PROVIDER_WECHAT.equals(pv) && CHANNEL_JSAPI.equals(ch)
+                && (openid == null || openid.isBlank())) {
             throw new BizException(400, "公众号支付缺少 openid，请重新进入商城");
         }
 
@@ -115,19 +135,19 @@ public class PayOrderService {
         PayOrder pending = latestPending(orgId, orderId);
         if (pending != null) {
             boolean expired = pending.getExpireAt() != null && pending.getExpireAt().isBefore(LocalDateTime.now());
-            if (!expired && ch.equals(pending.getChannel()) && pending.getPrepayId() != null) {
+            if (!expired && pv.equals(providerOf(pending)) && ch.equals(pending.getChannel())
+                    && pending.getPrepayId() != null) {
                 // W15：重复点击「立即支付」复用同一 PREPAID 单，不产生多笔预支付；JSAPI 需重新带回调起参数
                 return view(pending, CHANNEL_JSAPI.equals(ch));
             }
             closeInternal(pending, "MANUAL", false);
         }
 
-        PayConfigService.PayConfig cfg = payConfigService.config(orgId, campusId);
         String outTradeNo = nextOutTradeNo();
         PayOrder payOrder = new PayOrder();
         payOrder.setOrgId(orgId);
         payOrder.setCampusId(campusId);
-        payOrder.setMchId(cfg.mchId());
+        payOrder.setProvider(pv);
         payOrder.setOrderId(order.getId());
         payOrder.setOutTradeNo(outTradeNo);
         payOrder.setChannel(ch);
@@ -138,6 +158,30 @@ public class PayOrderService {
         payOrder.setExpireAt(LocalDateTime.now().plusHours(EXPIRE_HOURS));
         payOrder.setCreatedAt(LocalDateTime.now());
         payOrder.setUpdatedAt(LocalDateTime.now());
+        if (PROVIDER_ALIPAY.equals(pv)) {
+            AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(orgId, campusId);
+            payOrder.setMchId(acfg.appId());
+            payOrderMapper.insert(payOrder);
+            try {
+                AlipayClient.PrepayResult result = alipayClient.prepay(acfg, outTradeNo,
+                        order.getCourseName() == null ? "课程报名" : order.getCourseName(), ch, unpaid);
+                payOrder.setPrepayId(PROVIDER_ALIPAY);
+                payOrder.setCodeUrl(CHANNEL_H5.equals(ch) ? result.h5Url() : result.qrCode());
+                payOrder.setStatus(STATUS_PREPAID);
+                payOrder.setUpdatedAt(LocalDateTime.now());
+                payOrderMapper.updateById(payOrder);
+            } catch (AlipayClient.AlipayApiException e) {
+                payOrder.setStatus(STATUS_FAILED);
+                payOrder.setCloseReason(clip(e.getCode(), 32));
+                payOrder.setUpdatedAt(LocalDateTime.now());
+                payOrderMapper.updateById(payOrder);
+                log.warn("alipay prepay failed order={} code={} msg={}", order.getId(), e.getCode(), e.getMessage());
+                throw new BizException(400, "PAY_PREPAY_FAILED 发起支付失败：" + e.getMessage());
+            }
+            return view(payOrder, true);
+        }
+        PayConfigService.PayConfig cfg = payConfigService.config(orgId, campusId);
+        payOrder.setMchId(cfg.mchId());
         payOrderMapper.insert(payOrder);
         try {
             WechatPayV3Client.PrepayResult result = client.prepay(cfg, outTradeNo,
@@ -251,6 +295,59 @@ public class PayOrderService {
     }
 
     /**
+     * 支付宝支付成功回调（已验签）。支付宝通知是 form 表单参数：
+     * trade_status = TRADE_SUCCESS / TRADE_FINISHED 才算成功；app_id 必须与校区配置一致。
+     * 未知单 / 跨应用回调与微信一致：记录差异证据，不改变业务状态。
+     */
+    public void handleAlipayNotify(AlipayConfigService.AlipayConfig cfg, Map<String, String> params) {
+        if (params == null) {
+            throw new BizException(400, "支付宝回调参数为空");
+        }
+        String appId = params.getOrDefault("app_id", "");
+        if (!appId.isBlank() && cfg != null && cfg.appId() != null && !cfg.appId().isBlank()
+                && !appId.equals(cfg.appId())) {
+            throw new BizException(400, "回调 app_id 与校区配置不一致");
+        }
+        String outTradeNo = params.getOrDefault("out_trade_no", "");
+        String tradeNo = params.getOrDefault("trade_no", "");
+        String tradeStatus = params.getOrDefault("trade_status", "");
+        BigDecimal amount = parseYuan(params.get("total_amount"));
+        PayOrder payOrder = findByOutTradeNo(outTradeNo);
+        if (payOrder == null) {
+            String matchedAppId = appId.isBlank() && cfg != null ? cfg.appId() : appId;
+            AlipayConfigService.AlipayConfig matched = cfg != null ? cfg
+                    : alipayConfigService.findConfigByAppId(matchedAppId);
+            Long orgId = matched == null ? null : matched.orgId();
+            Long campusId = matched == null ? null : matched.campusId();
+            recordDiff(orgId, campusId, matchedAppId, "LONG", outTradeNo, tradeNo, null, amount, null,
+                    "支付宝未知单回调：本地无对应支付单，请对账核实");
+            log.error("alipay notify unknown out_trade_no={} tradeNo={} appId={}", outTradeNo, tradeNo, matchedAppId);
+            return;
+        }
+        if (!PROVIDER_ALIPAY.equals(providerOf(payOrder))) {
+            throw new BizException(400, "非支付宝支付单收到支付宝回调，已拒绝");
+        }
+        if (!appId.isBlank() && payOrder.getMchId() != null && !payOrder.getMchId().isBlank()
+                && !appId.equals(payOrder.getMchId())) {
+            recordDiff(payOrder.getOrgId(), payOrder.getCampusId(), payOrder.getMchId(), "LONG",
+                    outTradeNo, tradeNo, payOrder.getOrderId(), amount, payOrder.getAmount(),
+                    "支付宝回调 app_id 与支付单不一致，已拒绝入账，请核实是否跨应用回调");
+            throw new BizException(400, "回调 app_id 与支付单不一致，已拒绝");
+        }
+        if (!"TRADE_SUCCESS".equals(tradeStatus) && !"TRADE_FINISHED".equals(tradeStatus)) {
+            log.info("alipay notify non-success outTradeNo={} status={}", outTradeNo, tradeStatus);
+            return;
+        }
+        String raw;
+        try {
+            raw = objectMapper.writeValueAsString(params);
+        } catch (Exception e) {
+            raw = params.toString();
+        }
+        handlePaidSuccess(payOrder.getOutTradeNo(), tradeNo, amount, raw, "NOTIFY");
+    }
+
+    /**
      * 支付成功入账（回调 / 主动查单 / 对账补单共用）。
      * 状态条件更新 + 金额校验 + 业务联动在同一事务内，重复调用只生效一次。
      */
@@ -335,15 +432,16 @@ public class PayOrderService {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
+        String payMethod = PROVIDER_ALIPAY.equals(providerOf(payOrder)) ? "ALIPAY" : "WECHAT";
         order.setPaid(paidAfter);
-        order.setPayMethod("WECHAT");
+        order.setPayMethod(payMethod);
         order.setPaidAt(now);
         order.setStatus(EnrollmentService.orderStatus(order));
         int rows = orderMapper.update(null, new LambdaUpdateWrapper<EduOrder>()
                 .eq(EduOrder::getId, order.getId())
                 .eq(EduOrder::getPaid, paidBefore)
                 .set(EduOrder::getPaid, paidAfter)
-                .set(EduOrder::getPayMethod, "WECHAT")
+                .set(EduOrder::getPayMethod, payMethod)
                 .set(EduOrder::getPaidAt, now)
                 .set(EduOrder::getStatus, order.getStatus()));
         if (rows == 0) {
@@ -388,13 +486,23 @@ public class PayOrderService {
             throw new BizException(404, "支付单不存在");
         }
         if (activeQuery && STATUS_PREPAID.equals(payOrder.getStatus())) {
-            PayConfigService.PayConfig cfg = payConfigService.config(orgId, payOrder.getCampusId());
             try {
-                WechatPayV3Client.QueryResult result = client.queryOrder(cfg, payOrder.getOutTradeNo());
-                if (result.success()) {
-                    handlePaidSuccess(payOrder.getOutTradeNo(), result.transactionId(), result.amount(),
-                            result.raw(), "QUERY");
-                    payOrder = payOrderMapper.selectById(payOrder.getId());
+                if (PROVIDER_ALIPAY.equals(providerOf(payOrder))) {
+                    AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(orgId, payOrder.getCampusId());
+                    AlipayClient.QueryResult result = alipayClient.queryOrder(acfg, payOrder.getOutTradeNo());
+                    if (result.success()) {
+                        handlePaidSuccess(payOrder.getOutTradeNo(), result.tradeNo(), result.amount(),
+                                result.raw(), "QUERY");
+                        payOrder = payOrderMapper.selectById(payOrder.getId());
+                    }
+                } else {
+                    PayConfigService.PayConfig cfg = payConfigService.config(orgId, payOrder.getCampusId());
+                    WechatPayV3Client.QueryResult result = client.queryOrder(cfg, payOrder.getOutTradeNo());
+                    if (result.success()) {
+                        handlePaidSuccess(payOrder.getOutTradeNo(), result.transactionId(), result.amount(),
+                                result.raw(), "QUERY");
+                        payOrder = payOrderMapper.selectById(payOrder.getId());
+                    }
                 }
             } catch (Exception e) {
                 log.warn("active query failed outTradeNo={} reason={}", outTradeNo, e.getMessage());
@@ -424,11 +532,18 @@ public class PayOrderService {
      * 超时 / 释放座位场景同时取消未支付订单并释放座位。
      */
     private void closeInternal(PayOrder payOrder, String reason, boolean releaseOrder) {
-        PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
         try {
-            client.closeOrder(cfg, payOrder.getOutTradeNo());
+            if (PROVIDER_ALIPAY.equals(providerOf(payOrder))) {
+                AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(payOrder.getOrgId(),
+                        payOrder.getCampusId());
+                alipayClient.closeOrder(acfg, payOrder.getOutTradeNo());
+            } else {
+                PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
+                client.closeOrder(cfg, payOrder.getOutTradeNo());
+            }
         } catch (Exception e) {
-            log.warn("wechat close order failed outTradeNo={} reason={}", payOrder.getOutTradeNo(), e.getMessage());
+            log.warn("close order failed provider={} outTradeNo={} reason={}",
+                    providerOf(payOrder), payOrder.getOutTradeNo(), e.getMessage());
         }
         int rows = payOrderMapper.update(null, new LambdaUpdateWrapper<PayOrder>()
                 .eq(PayOrder::getId, payOrder.getId())
@@ -475,17 +590,33 @@ public class PayOrderService {
         int checked = 0;
         int fixed = 0;
         for (PayOrder payOrder : pending) {
-            PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
-            if (!cfg.ready() && !cfg.mockEnabled()) {
-                continue;
-            }
             checked++;
             try {
-                WechatPayV3Client.QueryResult result = client.queryOrder(cfg, payOrder.getOutTradeNo());
-                if (result.success()) {
-                    handlePaidSuccess(payOrder.getOutTradeNo(), result.transactionId(), result.amount(),
-                            result.raw(), "COMPENSATE");
-                    fixed++;
+                if (PROVIDER_ALIPAY.equals(providerOf(payOrder))) {
+                    AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(payOrder.getOrgId(),
+                            payOrder.getCampusId());
+                    if (!acfg.payReady()) {
+                        checked--;
+                        continue;
+                    }
+                    AlipayClient.QueryResult result = alipayClient.queryOrder(acfg, payOrder.getOutTradeNo());
+                    if (result.success()) {
+                        handlePaidSuccess(payOrder.getOutTradeNo(), result.tradeNo(), result.amount(),
+                                result.raw(), "COMPENSATE");
+                        fixed++;
+                    }
+                } else {
+                    PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
+                    if (!cfg.ready() && !cfg.mockEnabled()) {
+                        checked--;
+                        continue;
+                    }
+                    WechatPayV3Client.QueryResult result = client.queryOrder(cfg, payOrder.getOutTradeNo());
+                    if (result.success()) {
+                        handlePaidSuccess(payOrder.getOutTradeNo(), result.transactionId(), result.amount(),
+                                result.raw(), "COMPENSATE");
+                        fixed++;
+                    }
                 }
             } catch (Exception e) {
                 log.warn("compensate query failed outTradeNo={} reason={}", payOrder.getOutTradeNo(), e.getMessage());
@@ -559,9 +690,16 @@ public class PayOrderService {
     }
 
     public Map<String, Object> view(PayOrder payOrder, boolean withPayParams) {
-        PayConfigService.PayConfig cfg = payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
+        String provider = providerOf(payOrder);
+        boolean alipay = PROVIDER_ALIPAY.equals(provider);
+        PayConfigService.PayConfig cfg = alipay ? null
+                : payConfigService.config(payOrder.getOrgId(), payOrder.getCampusId());
+        boolean mock = alipay
+                ? alipayConfigService.mockEnabled(payOrder.getOrgId(), payOrder.getCampusId())
+                : cfg.mockEnabled();
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("payOrderId", payOrder.getId());
+        view.put("provider", provider);
         view.put("orderId", payOrder.getOrderId());
         view.put("campusId", payOrder.getCampusId());
         view.put("campusName", payConfigService.campusLabel(payOrder.getOrgId(), payOrder.getCampusId()));
@@ -576,7 +714,7 @@ public class PayOrderService {
         view.put("codeUrl", payOrder.getCodeUrl());
         view.put("expireAt", payOrder.getExpireAt());
         view.put("paidAt", payOrder.getPaidAt());
-        view.put("mock", cfg.mockEnabled());
+        view.put("mock", mock);
         view.put("tip", switch (payOrder.getStatus() == null ? "" : payOrder.getStatus()) {
             case STATUS_SUCCESS -> "支付已完成，课时已到账";
             case STATUS_PREPAID -> "请尽快完成支付，超时后支付单将关闭";
@@ -596,7 +734,7 @@ public class PayOrderService {
         }
         view.put("qrImage", qrImage);
         view.put("h5Url", CHANNEL_H5.equals(payOrder.getChannel()) ? payOrder.getCodeUrl() : null);
-        if (withPayParams && CHANNEL_JSAPI.equals(payOrder.getChannel()) && payOrder.getPrepayId() != null) {
+        if (withPayParams && !alipay && CHANNEL_JSAPI.equals(payOrder.getChannel()) && payOrder.getPrepayId() != null) {
             try {
                 view.put("jsapi", client.jsapiParams(cfg, payOrder.getPrepayId()));
             } catch (Exception e) {
@@ -671,12 +809,42 @@ public class PayOrderService {
         }
     }
 
-    private String normalizeChannel(String channel) {
+    private String normalizeChannel(String channel, String provider) {
         String value = channel == null ? "" : channel.trim().toUpperCase();
         if (!List.of(CHANNEL_JSAPI, CHANNEL_H5, CHANNEL_NATIVE).contains(value)) {
             throw new BizException(400, "支付方式只支持 JSAPI / H5 / NATIVE");
         }
+        if (PROVIDER_ALIPAY.equals(provider) && CHANNEL_JSAPI.equals(value)) {
+            throw new BizException(400, "支付宝暂不支持公众号 JSAPI 支付，请使用扫码（NATIVE）或手机浏览器（H5）");
+        }
         return value;
+    }
+
+    private static String normalizeProvider(String provider) {
+        String value = provider == null ? "" : provider.trim().toUpperCase();
+        if (value.isBlank() || PROVIDER_WECHAT.equals(value)) {
+            return PROVIDER_WECHAT;
+        }
+        if (PROVIDER_ALIPAY.equals(value)) {
+            return PROVIDER_ALIPAY;
+        }
+        throw new BizException(400, "支付渠道只支持 WECHAT / ALIPAY");
+    }
+
+    /** 支付单渠道：历史数据 provider 为空按 WECHAT 处理 */
+    public static String providerOf(PayOrder payOrder) {
+        if (payOrder == null || payOrder.getProvider() == null || payOrder.getProvider().isBlank()) {
+            return PROVIDER_WECHAT;
+        }
+        return payOrder.getProvider().trim().toUpperCase();
+    }
+
+    private static BigDecimal parseYuan(String text) {
+        try {
+            return new BigDecimal(text == null || text.isBlank() ? "0" : text.trim());
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
     }
 
     private String defaultScene(String channel) {
@@ -706,8 +874,13 @@ public class PayOrderService {
                 .ge(PayOrder::getCreatedAt, from).le(PayOrder::getCreatedAt, to)));
     }
 
-    /** mock：标记微信侧已收款（仅本地联调） */
+    /** mock：标记渠道侧已收款（仅本地联调），按支付单渠道落到微信 / 支付宝 mock */
     public void mockMarkPaid(String outTradeNo, BigDecimal amount) {
+        PayOrder payOrder = findByOutTradeNo(outTradeNo);
+        if (payOrder != null && PROVIDER_ALIPAY.equals(providerOf(payOrder))) {
+            alipayClient.markMockPaid(outTradeNo, amount);
+            return;
+        }
         client.markMockPaid(outTradeNo, amount);
     }
 }

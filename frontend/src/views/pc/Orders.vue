@@ -562,30 +562,41 @@
           <span class="spacer"></span>
           <button class="btn btn-primary" :disabled="saving" @click="submitPay">{{ saving ? '提交中…' : '确认收款' }}</button>
         </div>
-        <!-- 微信 Native 扫码收款：仅配置了 APIv3 后显示，家长扫码后本页自动刷新 -->
-        <div v-if="payChannels.wechatNative" style="margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 12px">
+        <!-- 扫码收款（微信 / 支付宝）：按校区配置显示，家长扫码后本页自动刷新 -->
+        <div v-if="payChannels.wechatNative || payChannels.alipay" style="margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 12px">
           <div class="row">
-            <b class="small">微信扫码收款</b>
+            <b class="small">扫码收款</b>
             <span class="spacer"></span>
-            <button class="btn btn-sm" :disabled="onlinePaying" @click="startNativePay">
-              {{ onlinePaying ? '生成中…' : '生成收款二维码' }}
-            </button>
+            <div class="row" style="gap: 6px">
+              <button v-if="payChannels.wechatNative" class="btn btn-sm"
+                      :class="{ 'btn-primary': payProvider === 'WECHAT' }" :disabled="onlinePaying"
+                      @click="startNativePay('WECHAT')">
+                {{ onlinePaying && payProvider === 'WECHAT' ? '生成中…' : '微信收款码' }}
+              </button>
+              <button v-if="payChannels.alipay" class="btn btn-sm"
+                      :class="{ 'btn-primary': payProvider === 'ALIPAY' }" :disabled="onlinePaying"
+                      @click="startNativePay('ALIPAY')">
+                {{ onlinePaying && payProvider === 'ALIPAY' ? '生成中…' : '支付宝收款码' }}
+              </button>
+            </div>
             <button v-if="payChannels.mock && onlinePay" class="btn btn-sm btn-ghost" :disabled="onlinePaying"
                     @click="mockOnlinePay">模拟支付成功</button>
           </div>
           <div v-if="onlinePay" style="margin-top: 10px">
-            <img v-if="onlinePay.qrImage" :src="onlinePay.qrImage" alt="微信收款二维码"
+            <img v-if="onlinePay.qrImage" :src="onlinePay.qrImage"
+                 :alt="onlinePay.provider === 'ALIPAY' ? '支付宝收款二维码' : '微信收款二维码'"
                  style="width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 8px" />
             <div class="small muted" style="margin-top: 6px">
-              支付单 {{ onlinePay.outTradeNo }} · {{ onlinePay.status === 'PREPAID' ? '等待家长扫码' : onlinePay.status }}
+              {{ onlinePay.provider === 'ALIPAY' ? '支付宝' : '微信' }}支付单 {{ onlinePay.outTradeNo }} ·
+              {{ onlinePay.status === 'PREPAID' ? '等待家长扫码' : onlinePay.status }}
             </div>
           </div>
           <div v-else class="small muted" style="margin-top: 6px">
-            在线收款会按订单欠费金额生成微信二维码，付款成功后自动发放课时并生成合同。
+            在线收款会按订单欠费金额生成收款二维码（微信 / 支付宝），付款成功后自动发放课时并生成合同。
           </div>
         </div>
         <div v-else class="info-line" style="margin-top: 14px">
-          该校区在线支付未开通（或未配置商户号），可继续用线下收款登记，不受影响。
+          该校区在线支付未开通（或未配置商户号 / 支付宝应用），可继续用线下收款登记，不受影响。
         </div>
       </div>
     </Drawer>
@@ -1110,8 +1121,9 @@ const payForm = reactive({ amount: 0, payMethod: 'WECHAT', promotionId: null })
 const payPreview = ref([])
 const payPreviewHint = ref('')
 
-// ===== 微信 Native 在线收款（APIv3）：未配置时不显示入口 =====
+// ===== 扫码在线收款（微信 APIv3 / 支付宝，校区级）：未配置时不显示入口 =====
 const payChannels = ref({})
+const payProvider = ref('WECHAT')
 const onlinePay = ref(null)
 const onlinePaying = ref(false)
 let onlinePayTimer = null
@@ -1137,7 +1149,7 @@ const pollOnlinePay = async () => {
       if (data) onlinePay.value = data
       if (data?.status === 'SUCCESS') {
         stopOnlinePoll()
-        notify('微信支付成功，课时已发放')
+        notify('支付成功，课时已发放')
         payOpen.value = false
         onlinePay.value = null
         await Promise.all([loadOrders(), loadRefunds(), loadStudents()])
@@ -1147,11 +1159,14 @@ const pollOnlinePay = async () => {
     } catch (e) { /* 轮询失败不打断，下一轮继续 */ }
   }, 3000)
 }
-const startNativePay = async () => {
+const startNativePay = async (provider = 'WECHAT') => {
   if (!payTarget.value) return
+  payProvider.value = provider
   onlinePaying.value = true
   try {
-    onlinePay.value = await api.prepay({ orderId: payTarget.value.id, channel: 'NATIVE', scene: 'PC' })
+    onlinePay.value = await api.prepay({
+      orderId: payTarget.value.id, channel: 'NATIVE', scene: 'PC', provider
+    })
     pollOnlinePay()
   } catch (e) {
     notify(e.message)
@@ -1992,6 +2007,7 @@ const openPay = (order) => {
   // 每次打开收款抽屉重置上一笔扫码单，避免拿旧二维码继续收款
   stopOnlinePoll()
   onlinePay.value = null
+  payProvider.value = payChannels.value?.wechatNative ? 'WECHAT' : 'ALIPAY'
   // 收银台按订单所属校区显示可用通道：该校区未配置时只保留线下收款
   loadPayChannels(order)
   loadPayPreview()
@@ -2003,6 +2019,8 @@ const loadPayChannels = async (order) => {
   } catch (e) {
     payChannels.value = {}
   }
+  payProvider.value = payChannels.value?.wechatNative ? 'WECHAT'
+    : (payChannels.value?.alipay ? 'ALIPAY' : 'WECHAT')
 }
 
 // 收款时补选优惠：重新折算应收并把本次收款改成新的欠费金额

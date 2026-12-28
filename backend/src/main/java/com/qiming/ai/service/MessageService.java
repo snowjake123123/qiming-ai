@@ -435,6 +435,22 @@ public class MessageService {
         sendByBiz(templateCode, refType, refId, RECEIVER_PARENT, studentId, null, null, variables);
     }
 
+    /**
+     * 显式指定机构的站内信发送：OAuth 回调等无登录态场景使用（不依赖 UserContext）
+     */
+    public void sendInboxToStudent(Long orgId, String templateCode, Long studentId, String refType, Long refId,
+                                   Map<String, String> variables) {
+        if (orgId == null || studentId == null) {
+            return;
+        }
+        try {
+            send(new SendRequest(orgId, templateCode, RECEIVER_PARENT, studentId, null, null,
+                    refType, refId, variables == null ? Map.of() : variables), false);
+        } catch (Exception e) {
+            log.warn("msg sendInboxToStudent failed code={} student={}: {}", templateCode, studentId, e.getMessage());
+        }
+    }
+
     public Map<String, Object> send(SendRequest req, boolean force) {
         Map<String, Object> result = new LinkedHashMap<>();
         String eventId = "M" + System.currentTimeMillis() + String.format("%04d", new SecureRandom().nextInt(10000));

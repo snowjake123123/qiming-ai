@@ -282,9 +282,21 @@ public class WechatPayV3Client {
         if (Math.abs(now - ts) > 300) {
             throw new PayApiException("SIGN_EXPIRED", "回调时间戳偏差超过 5 分钟");
         }
+        // 微信支付公钥模式（新商户号默认）：回调头 Wechatpay-Serial 为公钥 ID（PUB_KEY_ID_...）；
+        // 平台证书模式（老系统兼容）：头为平台证书序列号，public_key_id 留空
+        String configuredKeyId = cfg.publicKeyId() == null ? "" : cfg.publicKeyId().trim();
+        String callbackSerial = serial == null ? "" : serial.trim();
+        if (!configuredKeyId.isEmpty()) {
+            if (!callbackSerial.isEmpty() && !callbackSerial.equals(configuredKeyId)) {
+                throw new PayApiException("SIGN_SERIAL_MISMATCH", "回调公钥 ID 与校区配置不一致，已拒绝");
+            }
+        } else if (callbackSerial.startsWith("PUB_KEY_ID_")) {
+            throw new PayApiException("SIGN_KEY_MODE_MISMATCH",
+                    "回调为微信支付公钥签名，请在校区配置填写微信支付公钥（pub_key.pem）与公钥 ID");
+        }
         PublicKey publicKey = PayConfigService.parsePublicKey(cfg.platformCert());
         if (publicKey == null) {
-            throw new PayApiException("PLATFORM_CERT_MISSING", "未配置微信支付平台证书，无法验签");
+            throw new PayApiException("PLATFORM_CERT_MISSING", "未配置微信支付公钥（或平台证书），无法验签");
         }
         String message = timestamp + "\n" + nonce + "\n" + body + "\n";
         try {
@@ -364,6 +376,10 @@ public class WechatPayV3Client {
     public String fetchPlatformCertificate(PayConfigService.PayConfig cfg) {
         if (cfg.mockEnabled()) {
             return null;
+        }
+        if (cfg.publicKeyId() != null && !cfg.publicKeyId().isBlank()) {
+            throw new PayApiException("PUBLIC_KEY_MODE",
+                    "当前为微信支付公钥模式，无需下载平台证书；微信支付公钥请在商户平台下载后粘贴");
         }
         JsonNode resp = call(cfg, "GET", "/v3/certificates", null);
         JsonNode data = resp.path("data");

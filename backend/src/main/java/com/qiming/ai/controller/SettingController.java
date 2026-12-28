@@ -1,5 +1,6 @@
 package com.qiming.ai.controller;
 
+import com.qiming.ai.auth.LoginViewService;
 import com.qiming.ai.auth.OAuthLoginService;
 import com.qiming.ai.common.BizException;
 import com.qiming.ai.common.Result;
@@ -8,9 +9,13 @@ import com.qiming.ai.common.UserContext;
 import com.qiming.ai.service.AsrService;
 import com.qiming.ai.service.SettingService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Objects;
 
 @RestController
 @RequestMapping("/api")
@@ -21,6 +26,7 @@ public class SettingController {
     private final AsrService asrService;
     private final ScopeService scopeService;
     private final OAuthLoginService oauthLoginService;
+    private final LoginViewService loginViewService;
 
     @GetMapping("/settings")
     public Result<Map<String, Object>> view() {
@@ -62,6 +68,43 @@ public class SettingController {
                 ? text(body.get("wechatOpenAppSecret")) : null;
         return Result.ok(oauthLoginService.saveAdminConfig(UserContext.orgId(), wecom, wechat,
                 openAppId, openAppSecret));
+    }
+
+    /** 登录日志：最近 N 条 + 今日统计 */
+    @GetMapping("/settings/login-logs")
+    public Result<Map<String, Object>> loginLogs(@RequestParam(defaultValue = "50") int limit) {
+        requireManager();
+        return Result.ok(loginViewService.loginLogs(UserContext.orgId(), limit));
+    }
+
+    @GetMapping(value = "/settings/login-logs/export", produces = "text/csv;charset=UTF-8")
+    public ResponseEntity<byte[]> exportLoginLogs() {
+        requireManager();
+        String csv = loginViewService.loginLogsCsv(UserContext.orgId(), 2000);
+        byte[] bytes = ("\uFEFF" + csv).getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header("Content-Disposition", "attachment; filename=login-logs.csv")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(bytes);
+    }
+
+    /** 员工第三方登录绑定列表 */
+    @GetMapping("/settings/oauth-bindings")
+    public Result<Map<String, Object>> staffBindings(@RequestParam(required = false) String keyword) {
+        requireManager();
+        return Result.ok(oauthLoginService.staffBindings(UserContext.orgId(), keyword));
+    }
+
+    /** 管理员强制解绑员工企微 / 微信绑定 */
+    @PostMapping("/settings/oauth-bindings/{userId}/unbind")
+    public Result<Map<String, Object>> adminUnbind(@PathVariable Long userId,
+                                                   @RequestBody(required = false) Map<String, Object> body) {
+        requireManager();
+        if (!scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "仅校长或平台管理员可强制解绑员工绑定");
+        }
+        String provider = body == null ? null : Objects.toString(body.get("provider"), null);
+        return Result.ok(oauthLoginService.adminUnbind(UserContext.orgId(), userId, provider));
     }
 
     private String text(Object raw) {

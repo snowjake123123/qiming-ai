@@ -61,6 +61,7 @@ public class PayConfigService {
     public static final String KEY_PRIVATE_KEY = "pay.wechat.privateKey";
     public static final String KEY_API_V3_KEY = "pay.wechat.apiV3Key";
     public static final String KEY_PLATFORM_CERT = "pay.wechat.platformCert";
+    public static final String KEY_PUBLIC_KEY_ID = "pay.wechat.publicKeyId";
     public static final String KEY_NOTIFY_URL = "pay.wechat.notifyUrl";
     public static final String KEY_REFUND_NOTIFY_URL = "pay.wechat.refundNotifyUrl";
     public static final String KEY_H5_DOMAIN = "pay.wechat.h5Domain";
@@ -85,7 +86,7 @@ public class PayConfigService {
 
     /** 14 项配置 + 本地模拟开关；密钥字段只存在于服务端内存，不进入任何 view */
     public record PayConfig(Long orgId, Long campusId, boolean enabled, String appId, String mchId, String serialNo,
-                            String privateKey, String apiV3Key, String platformCert,
+                            String privateKey, String apiV3Key, String platformCert, String publicKeyId,
                             String notifyUrl, String refundNotifyUrl, String h5Domain, String brandName,
                             boolean reconcileEnabled, String reconcileCron, boolean offlineEnabled,
                             boolean mockEnabled, boolean privateKeyFromEnv, boolean apiV3KeyFromEnv,
@@ -124,6 +125,7 @@ public class PayConfigService {
         String envPrivateKey = envAllowed ? envValue("PAY_WECHAT_PRIVATE_KEY", "PAY_WECHAT_PRIVATE_KEY_PATH") : null;
         String envApiV3Key = envAllowed ? envValue("PAY_WECHAT_API_V3_KEY", null) : null;
         String envPlatformCert = envAllowed ? envValue("PAY_WECHAT_PLATFORM_CERT", "PAY_WECHAT_PLATFORM_CERT_PATH") : null;
+        String envPublicKeyId = envAllowed ? envValue("PAY_WECHAT_PUBLIC_KEY_ID", null) : null;
         String storedPrivateKey = row == null ? "" : row.getPrivateKey();
         String storedApiV3Key = row == null ? "" : row.getApiV3Key();
         String rawPrivateKey = notBlank(envPrivateKey) ? envPrivateKey : readSecret(storedPrivateKey);
@@ -141,6 +143,7 @@ public class PayConfigService {
                 rawPrivateKey,
                 rawApiV3Key,
                 rawPlatformCert,
+                blankToNull(envPublicKeyId, value(row == null ? null : row.getPublicKeyId())),
                 blankToNull(envAllowed ? envValue("PAY_WECHAT_NOTIFY_URL", null) : null, value(row == null ? null : row.getNotifyUrl())),
                 blankToNull(envAllowed ? envValue("PAY_WECHAT_REFUND_NOTIFY_URL", null) : null, value(row == null ? null : row.getRefundNotifyUrl())),
                 value(row == null ? null : row.getH5Domain()),
@@ -185,6 +188,7 @@ public class PayConfigService {
         view.put("platformCert", cfg.platformCert());
         view.put("hasPlatformCert", notBlank(cfg.platformCert()));
         view.put("platformCertFromEnv", cfg.platformCertFromEnv());
+        view.put("publicKeyId", cfg.publicKeyId() == null ? "" : cfg.publicKeyId());
         view.put("notifyUrl", cfg.notifyUrl());
         view.put("refundNotifyUrl", cfg.refundNotifyUrl());
         view.put("h5Domain", cfg.h5Domain());
@@ -216,6 +220,8 @@ public class PayConfigService {
         boolean h5;
         boolean offline;
         boolean mock;
+        boolean alipay;
+        boolean alipayMock;
         String brandName;
         if (campusId != null) {
             PayConfig cfg = config(orgId, campusId);
@@ -223,6 +229,8 @@ public class PayConfigService {
             h5 = wechat && notBlank(cfg.h5Domain());
             offline = cfg.offlineEnabled();
             mock = cfg.mockEnabled();
+            alipay = alipayConfigService.onlineReady(orgId, campusId);
+            alipayMock = alipay && alipayConfigService.mockEnabled(orgId, campusId);
             brandName = cfg.brandName();
         } else {
             List<PayCampusConfig> rows = enabledRows(orgId);
@@ -250,19 +258,22 @@ public class PayConfigService {
                 mock = cfg.mockEnabled();
                 brandName = cfg.brandName();
             }
+            alipay = alipayConfigService.anyReady(orgId);
+            alipayMock = alipay && alipayConfigService.hasMockEnabled(orgId);
         }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("wechat", wechat);
         view.put("wechatJsapi", wechat);
         view.put("wechatH5", h5);
         view.put("wechatNative", wechat);
+        view.put("alipay", alipay);
+        view.put("alipayNative", alipay);
+        view.put("alipayH5", alipay);
         view.put("offline", offline);
-        view.put("mock", mock);
+        view.put("mock", mock || alipayMock);
         view.put("brandName", brandName);
         view.put("brandNameText", notBlank(brandName) ? brandName : "校区收费");
-        view.put("disabledTip", wechat ? null : "该校区在线支付未开通，请联系校区");
-        // 兼容旧前端（商城按 wechat / alipay 两个布尔值渲染）
-        view.put("alipay", false);
+        view.put("disabledTip", (wechat || alipay) ? null : "该校区在线支付未开通，请联系校区");
         return view;
     }
 
@@ -455,6 +466,11 @@ public class PayConfigService {
             view.put("message", "模拟模式无需刷新平台证书");
             return view;
         }
+        if (notBlank(cfg.publicKeyId())) {
+            view.put("refreshed", false);
+            view.put("message", "当前为微信支付公钥模式，无需刷新平台证书；请在商户平台「API 安全 → 微信支付公钥」下载 pub_key.pem 与公钥 ID 后粘贴保存");
+            return view;
+        }
         String pem = client.fetchPlatformCertificate(cfg);
         PayCampusConfig row = requireRow(orgId, cid);
         row.setPlatformCert(pem);
@@ -495,6 +511,7 @@ public class PayConfigService {
         row.setAppId(str(body.get("appId")));
         row.setMchId(str(body.get("mchId")));
         row.setSerialNo(str(body.get("serialNo")));
+        row.setPublicKeyId(str(body.get("publicKeyId")));
         row.setNotifyUrl(str(body.get("notifyUrl")));
         row.setRefundNotifyUrl(str(body.get("refundNotifyUrl")));
         row.setH5Domain(str(body.get("h5Domain")));
@@ -577,6 +594,7 @@ public class PayConfigService {
         row.setPrivateKey(hq.getPrivateKey());
         row.setApiV3Key(hq.getApiV3Key());
         row.setPlatformCert(hq.getPlatformCert());
+        row.setPublicKeyId(hq.getPublicKeyId());
         row.setNotifyUrl(hq.getNotifyUrl());
         row.setRefundNotifyUrl(hq.getRefundNotifyUrl());
         row.setH5Domain(hq.getH5Domain());
@@ -655,7 +673,15 @@ public class PayConfigService {
             return new CheckResult(false, "APIv3 密钥必须是 32 字节（不是 32 位十六进制）");
         }
         if (notBlank(cfg.platformCert()) && parsePublicKey(cfg.platformCert()) == null) {
-            return new CheckResult(false, "微信支付平台证书 / 公钥格式不正确");
+            return new CheckResult(false, "微信支付公钥 / 平台证书格式不正确");
+        }
+        if (notBlank(cfg.publicKeyId())) {
+            if (!notBlank(cfg.platformCert())) {
+                return new CheckResult(false, "已填写微信支付公钥 ID，但未粘贴微信支付公钥（pub_key.pem）");
+            }
+            if (cfg.platformCert().contains("BEGIN CERTIFICATE")) {
+                return new CheckResult(false, "微信支付公钥模式下请粘贴 pub_key.pem 公钥内容（BEGIN PUBLIC KEY），不要粘贴平台证书");
+            }
         }
         if (!notBlank(cfg.serialNo())) {
             return new CheckResult(false, "商户证书序列号未填写");
@@ -894,9 +920,15 @@ public class PayConfigService {
 
     // 自检需要发一次真实请求；这里用 setter 注入避免与客户端形成构造器循环依赖
     private WechatPayV3Client client;
+    private AlipayConfigService alipayConfigService;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setClient(WechatPayV3Client client) {
         this.client = client;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAlipayConfigService(AlipayConfigService alipayConfigService) {
+        this.alipayConfigService = alipayConfigService;
     }
 }

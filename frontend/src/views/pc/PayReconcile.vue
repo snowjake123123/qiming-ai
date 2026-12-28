@@ -3,13 +3,17 @@
     <div class="page-head">
       <div>
         <div class="page-title">支付对账</div>
-        <div class="page-sub">按校区 / 商户分别拉取 T-1 微信账单，五类差异逐笔处理；差异清零后才能关闭该校区批次</div>
+        <div class="page-sub">按校区 / 渠道分别拉取 T-1 账单（微信 / 支付宝），五类差异逐笔处理；差异清零后才能关闭该校区批次</div>
       </div>
       <div class="page-actions">
         <select v-model="campusFilter" class="select" style="width: 150px" @change="onCampusChange">
           <option value="">全部校区</option>
           <option v-for="c in campuses" :key="c.id" :value="String(c.id)">{{ c.name }}</option>
           <option value="0">总部</option>
+        </select>
+        <select v-model="billType" class="select" style="width: 130px">
+          <option value="ALL">微信账单</option>
+          <option value="ALIPAY">支付宝账单</option>
         </select>
         <input v-model="billDate" type="date" class="input" style="width: 160px" />
         <button class="btn btn-sm btn-primary" :disabled="loading" @click="runReconcile">
@@ -56,7 +60,7 @@
         <table class="table">
           <thead>
             <tr>
-              <th>校区</th><th>商户号</th><th>账单日</th><th>类型</th><th>微信笔数</th><th>微信金额</th>
+              <th>校区</th><th>商户号 / 应用ID</th><th>账单日</th><th>类型</th><th>账单笔数</th><th>账单金额</th>
               <th>本地笔数</th><th>差异</th><th>状态</th><th></th>
             </tr>
           </thead>
@@ -65,7 +69,7 @@
               <td>{{ row.campusName }}</td>
               <td class="mono small">{{ row.mchId || '-' }}</td>
               <td class="mono">{{ row.billDate }}</td>
-              <td>{{ row.billType }}</td>
+              <td>{{ billTypeLabel(row.billType) }}</td>
               <td class="mono">{{ row.totalCount }}</td>
               <td class="mono">￥{{ money(row.totalAmount) }}</td>
               <td class="mono">{{ row.localCount }}</td>
@@ -109,7 +113,7 @@
         <table class="table">
           <thead>
             <tr>
-              <th>校区</th><th>类型</th><th>商户单号</th><th>订单</th><th>微信金额</th><th>本地金额</th>
+              <th>校区</th><th>类型</th><th>商户单号</th><th>订单</th><th>渠道金额</th><th>本地金额</th>
               <th>状态</th><th>说明</th><th></th>
             </tr>
           </thead>
@@ -153,6 +157,7 @@ import { api } from '../../api'
 import Toast from '../../components/Toast.vue'
 
 const billDate = ref(yesterday())
+const billType = ref('ALL')
 const loading = ref(false)
 const toast = ref('')
 const batches = ref([])
@@ -174,6 +179,7 @@ const notify = (text) => {
 const money = (value) => Number(value || 0).toFixed(2)
 const latestBatch = computed(() => batches.value[0] || null)
 const statusLabel = (status) => ({ OPEN: '未处理', HANDLED: '已处理', IGNORED: '已忽略' }[status] || status)
+const billTypeLabel = (type) => ({ ALL: '微信', ALIPAY: '支付宝' }[type] || type)
 const diffTag = (type) => ({
   LONG: 'tag-cinnabar', SHORT: 'tag-cinnabar', ONE_SIDE: 'tag-amber',
   AMOUNT: 'tag-cinnabar', FEE: 'tag-plain'
@@ -240,7 +246,7 @@ const runReconcile = async () => {
   loading.value = true
   try {
     const result = await api.payReconcileRun({
-      billDate: billDate.value, billType: 'ALL', campusId: Number(campusFilter.value)
+      billDate: billDate.value, billType: billType.value, campusId: Number(campusFilter.value)
     })
     notify(`${result.campusName || '该校区'}对账完成：差异 ${result.diffCount || 0} 笔`)
     selectedBatchId.value = result.id

@@ -1,6 +1,8 @@
 package com.qiming.ai.controller;
 
 import com.qiming.ai.common.BizException;
+import com.qiming.ai.service.AlipayClient;
+import com.qiming.ai.service.AlipayConfigService;
 import com.qiming.ai.service.PayConfigService;
 import com.qiming.ai.service.PayOrderService;
 import com.qiming.ai.service.PayRefundService;
@@ -13,6 +15,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.LinkedHashMap;
@@ -32,9 +35,11 @@ import java.util.Map;
 public class PayNotifyController {
 
     private final PayConfigService payConfigService;
+    private final AlipayConfigService alipayConfigService;
     private final PayOrderService payOrderService;
     private final PayRefundService payRefundService;
     private final WechatPayV3Client client;
+    private final AlipayClient alipayClient;
 
     /**
      * 支付成功回调：多机构部署时按「验签能否通过」匹配机构配置（平台证书 / APIv3 密钥各不相同）
@@ -87,6 +92,60 @@ public class PayNotifyController {
             log.error("wechat refund notify failed", e);
             return failure("回调处理失败", HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR");
         }
+    }
+
+    /**
+     * 支付宝异步通知（form 表单 POST，无登录态，靠 RSA2 验签保证安全）。
+     * 处理成功必须返回纯文本 success，否则支付宝会重推；失败返回 failure。
+     */
+    @PostMapping(value = "/alipay", produces = "text/plain;charset=UTF-8")
+    public ResponseEntity<String> alipayNotify(@RequestParam java.util.Map<String, String> params) {
+        try {
+            if (params == null || params.isEmpty()) {
+                return ResponseEntity.ok("failure");
+            }
+            AlipayConfigService.AlipayConfig matched = verifyAlipay(params);
+            payOrderService.handleAlipayNotify(matched, params);
+            return ResponseEntity.ok("success");
+        } catch (AlipayClient.AlipayApiException e) {
+            log.warn("alipay notify rejected: code={} msg={}", e.getCode(), e.getMessage());
+            return ResponseEntity.ok("failure");
+        } catch (BizException e) {
+            log.warn("alipay notify business rejected: {}", e.getMessage());
+            return ResponseEntity.ok("failure");
+        } catch (Exception e) {
+            log.error("alipay notify failed", e);
+            return ResponseEntity.ok("failure");
+        }
+    }
+
+    /**
+     * 多校区多应用：逐个启用校区尝试验签（公钥不同），验签通过且 app_id 与校区配置一致才认领。
+     */
+    private AlipayConfigService.AlipayConfig verifyAlipay(java.util.Map<String, String> params) {
+        for (AlipayConfigService.AlipayConfig cfg : alipayConfigService.enabledCampusConfigs()) {
+            if (!cfg.ready() && !cfg.mockEnabled()) {
+                continue;
+            }
+            if (cfg.publicKey() == null || cfg.publicKey().isBlank()) {
+                continue;
+            }
+            boolean valid;
+            try {
+                valid = alipayClient.verifyNotify(cfg, params);
+            } catch (Exception e) {
+                log.debug("alipay verify skip campus={}: {}", cfg.campusId(), e.getMessage());
+                continue;
+            }
+            if (!valid) {
+                continue;
+            }
+            String appId = params.getOrDefault("app_id", "");
+            if (appId.isBlank() || (cfg.appId() != null && cfg.appId().equals(appId))) {
+                return cfg;
+            }
+        }
+        throw new AlipayClient.AlipayApiException("SIGN_INVALID", "支付宝回调验签失败，业务状态未变更");
     }
 
     private record Matched(PayConfigService.PayConfig config, WechatPayV3Client.NotifyPayload payload) {

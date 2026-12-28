@@ -21,6 +21,7 @@ import com.qiming.ai.mapper.OAuthStateMapper;
 import com.qiming.ai.mapper.OrgMapper;
 import com.qiming.ai.mapper.StudentMapper;
 import com.qiming.ai.mapper.SysUserMapper;
+import com.qiming.ai.service.MessageService;
 import com.qiming.ai.service.ParentAccountService;
 import com.qiming.ai.service.QrCodeService;
 import com.qiming.ai.service.SettingService;
@@ -88,6 +89,7 @@ public class OAuthLoginService {
     private final OAuthLoginTicketMapper ticketMapper;
     private final OAuthBindInviteMapper inviteMapper;
     private final LoginViewService loginViewService;
+    private final MessageService messageService;
     private final ObjectMapper objectMapper;
 
     private final HttpClient http = HttpClient.newBuilder()
@@ -169,6 +171,11 @@ public class OAuthLoginService {
                 ? (openSecret.isEmpty() ? "" : "****") : "****" + openSecret.substring(openSecret.length() - 4));
         view.put("wechatPcQrConfigured", openPlatformConfigured(orgId));
         view.put("wechatPcQrEnabled", settingService.wechatLoginEnabled(orgId) && openPlatformConfigured(orgId));
+        boolean provider = providerMode(orgId);
+        view.put("wecomLoginMode", provider ? "PROVIDER" : "SELF");
+        view.put("wecomProviderAuthorized", provider && providerTokenService.hasActiveAuth(orgId));
+        view.put("wecomSuiteReady", provider && providerTokenService.suiteTicketReady());
+        view.put("wecomSuiteTokenReady", provider && providerTokenService.suiteTokenReady());
         return view;
     }
 
@@ -429,6 +436,7 @@ public class OAuthLoginService {
             if (SCENE_BIND_WECHAT.equals(st.getScene())) {
                 SysUser target = requireActiveUser(st.getUserId(), org.getId());
                 bindWechat(org, target, openid, identity.unionId(), channel);
+                notifyBindSuccess(org, target, target.getStudentId());
                 return wechatMpService.baseUrl() + "/account/bind?bound=wechat";
             }
             if (SCENE_BIND_INVITE.equals(st.getScene())) {
@@ -455,6 +463,7 @@ public class OAuthLoginService {
                 }
                 SysUser parent = resolveParentAccount(org, student);
                 bindWechat(org, parent, openid, identity.unionId(), channel);
+                notifyBindSuccess(org, parent, student.getId());
                 if (invite != null) {
                     invite.setUsedAt(LocalDateTime.now());
                     inviteMapper.updateById(invite);
@@ -653,6 +662,85 @@ public class OAuthLoginService {
         return result;
     }
 
+    // ===== 管理员：员工绑定管理 =====
+
+    public Map<String, Object> staffBindings(Long orgId, String keyword) {
+        String kw = keyword == null ? "" : keyword.trim().toLowerCase();
+        List<SysUser> users = userMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getOrgId, orgId)
+                .ne(SysUser::getRole, "PARENT")
+                .orderByAsc(SysUser::getId));
+        Map<Long, List<OAuthBinding>> bindingMap = new LinkedHashMap<>();
+        List<OAuthBinding> bindings = bindingMapper.selectList(new LambdaQueryWrapper<OAuthBinding>()
+                .eq(OAuthBinding::getOrgId, orgId)
+                .in(OAuthBinding::getProvider, List.of(PROVIDER_WECOM, PROVIDER_WECHAT))
+                .eq(OAuthBinding::getStatus, "ACTIVE"));
+        for (OAuthBinding binding : bindings) {
+            bindingMap.computeIfAbsent(binding.getUserId(), key -> new ArrayList<>()).add(binding);
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (SysUser user : users) {
+            if (!kw.isBlank()) {
+                String text = ((user.getName() == null ? "" : user.getName()) + " "
+                        + (user.getUsername() == null ? "" : user.getUsername()) + " "
+                        + (user.getPhone() == null ? "" : user.getPhone())).toLowerCase();
+                if (!text.contains(kw)) {
+                    continue;
+                }
+            }
+            List<OAuthBinding> own = bindingMap.getOrDefault(user.getId(), List.of());
+            OAuthBinding wecom = own.stream()
+                    .filter(b -> PROVIDER_WECOM.equals(b.getProvider())).findFirst().orElse(null);
+            OAuthBinding wechat = own.stream()
+                    .filter(b -> PROVIDER_WECHAT.equals(b.getProvider())).findFirst().orElse(null);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("userId", user.getId());
+            item.put("name", user.getName());
+            item.put("username", user.getUsername());
+            item.put("role", user.getRole());
+            item.put("phone", user.getPhone());
+            item.put("status", user.getStatus());
+            item.put("wecom", bindingItem(wecom, true));
+            item.put("wechat", bindingItem(wechat, false));
+            items.add(item);
+        }
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("items", items);
+        view.put("total", items.size());
+        return view;
+    }
+
+    /** 管理员强制解绑员工第三方登录绑定，并使该员工旧 JWT 失效 */
+    public Map<String, Object> adminUnbind(Long orgId, Long targetUserId, String provider) {
+        SysUser target = targetUserId == null ? null : userMapper.selectById(targetUserId);
+        if (target == null || !Objects.equals(target.getOrgId(), orgId)) {
+            throw new BizException("员工不存在或不属于当前机构");
+        }
+        if ("PARENT".equals(target.getRole())) {
+            throw new BizException("仅支持管理员工绑定，家长绑定请在学员档案中处理");
+        }
+        String normalized = normalizeProvider(provider);
+        List<OAuthBinding> bindings = bindingMapper.selectList(new LambdaQueryWrapper<OAuthBinding>()
+                .eq(OAuthBinding::getOrgId, orgId)
+                .eq(OAuthBinding::getUserId, targetUserId)
+                .eq(OAuthBinding::getProvider, normalized)
+                .eq(OAuthBinding::getStatus, "ACTIVE"));
+        for (OAuthBinding binding : bindings) {
+            deactivate(binding);
+        }
+        if (PROVIDER_WECOM.equals(normalized)) {
+            userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                    .eq(SysUser::getId, target.getId())
+                    .set(SysUser::getWecomUserId, null)
+                    .set(SysUser::getWecomCorpId, null));
+        }
+        loginViewService.bumpTokenVersion(target);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("bindings", bindingView(targetUserId));
+        return result;
+    }
+
     // ===== 家长绑定邀请（老师端） =====
 
     public Map<String, Object> inviteStatus(Long orgId, Long studentId) {
@@ -714,12 +802,13 @@ public class OAuthLoginService {
             for (OAuthBinding binding : bindings) {
                 deactivate(binding);
             }
-            if (student.getWechatOpenid() != null && !student.getWechatOpenid().isBlank()) {
-                studentMapper.update(null, new LambdaUpdateWrapper<Student>()
-                        .eq(Student::getId, student.getId())
-                        .set(Student::getWechatOpenid, null));
-            }
+            // 同一家长多个孩子时一并清理所有孩子的服务号 openid
+            clearStudentOpenidIfMatches(parent, bindings);
             loginViewService.bumpTokenVersion(parent);
+        } else if (student.getWechatOpenid() != null && !student.getWechatOpenid().isBlank()) {
+            studentMapper.update(null, new LambdaUpdateWrapper<Student>()
+                    .eq(Student::getId, student.getId())
+                    .set(Student::getWechatOpenid, null));
         }
         return inviteStatus(orgId, studentId);
     }
@@ -979,6 +1068,25 @@ public class OAuthLoginService {
         return findBinding(orgId, PROVIDER_WECHAT, "", identity.openId());
     }
 
+    /** 家长绑定成功后推送一条站内信提示（无登录态场景，显式传机构） */
+    private void notifyBindSuccess(Org org, SysUser user, Long studentId) {
+        try {
+            Long sid = studentId != null ? studentId : (user == null ? null : user.getStudentId());
+            if (org == null || sid == null) {
+                return;
+            }
+            Student student = studentMapper.selectById(sid);
+            if (student == null || !Objects.equals(student.getOrgId(), org.getId())) {
+                return;
+            }
+            messageService.sendInboxToStudent(org.getId(), "WECHAT_BIND_SUCCESS", sid,
+                    "WECHAT_BIND", sid,
+                    Map.of("studentName", student.getName() == null ? "" : student.getName()));
+        } catch (Exception e) {
+            log.warn("notify bind success failed: {}", e.getMessage());
+        }
+    }
+
     private void syncParentOpenid(Long userId, Long orgId, String openid) {
         SysUser user = userId == null ? null : userMapper.selectById(userId);
         if (user == null || !Objects.equals(user.getOrgId(), orgId)) {
@@ -988,14 +1096,50 @@ public class OAuthLoginService {
     }
 
     private void syncStudentOpenid(SysUser user, String openid) {
-        if (user == null || !"PARENT".equals(user.getRole()) || user.getStudentId() == null) {
+        if (user == null || !"PARENT".equals(user.getRole()) || openid == null || openid.isBlank()) {
             return;
         }
-        Student student = studentMapper.selectById(user.getStudentId());
-        if (student != null && !openid.equals(student.getWechatOpenid())) {
-            student.setWechatOpenid(openid);
-            studentMapper.updateById(student);
+        // 同一家长手机号名下的所有孩子都同步服务号 openid，保证每个孩子都能收到模板消息
+        for (Student student : parentStudents(user)) {
+            if (student != null && !openid.equals(student.getWechatOpenid())) {
+                student.setWechatOpenid(openid);
+                studentMapper.updateById(student);
+            }
         }
+    }
+
+    private String parentPhoneOf(SysUser user) {
+        if (user == null) {
+            return "";
+        }
+        String phone = user.getPhone();
+        if (phone == null || phone.isBlank()) {
+            phone = user.getUsername();
+        }
+        return phone == null ? "" : phone.trim();
+    }
+
+    private List<Student> parentStudents(SysUser user) {
+        List<Student> list = new ArrayList<>();
+        if (user == null) {
+            return list;
+        }
+        String phone = parentPhoneOf(user);
+        if (!phone.isBlank()) {
+            list.addAll(studentMapper.selectList(new LambdaQueryWrapper<Student>()
+                    .eq(Student::getOrgId, user.getOrgId())
+                    .eq(Student::getParentPhone, phone)));
+        }
+        if (user.getStudentId() != null) {
+            boolean exists = list.stream().anyMatch(item -> Objects.equals(item.getId(), user.getStudentId()));
+            if (!exists) {
+                Student student = studentMapper.selectById(user.getStudentId());
+                if (student != null) {
+                    list.add(student);
+                }
+            }
+        }
+        return list;
     }
 
     private void deactivateOtherUserBindings(Long orgId, Long userId, String provider, Long keepId) {
@@ -1020,15 +1164,27 @@ public class OAuthLoginService {
     }
 
     private void clearStudentOpenidIfMatches(SysUser user, List<OAuthBinding> bindings) {
-        Student student = studentMapper.selectById(user.getStudentId());
-        if (student == null || student.getWechatOpenid() == null) {
+        if (user == null) {
             return;
         }
-        boolean match = bindings.stream().anyMatch(b -> student.getWechatOpenid().equals(b.getOpenId()));
-        if (match) {
-            studentMapper.update(null, new LambdaUpdateWrapper<Student>()
-                    .eq(Student::getId, student.getId())
-                    .set(Student::getWechatOpenid, null));
+        List<String> openIds = new ArrayList<>();
+        if (bindings != null) {
+            for (OAuthBinding binding : bindings) {
+                if (notBlank(binding.getOpenId())) {
+                    openIds.add(binding.getOpenId());
+                }
+            }
+        }
+        for (Student student : parentStudents(user)) {
+            if (student == null || student.getWechatOpenid() == null) {
+                continue;
+            }
+            boolean match = openIds.isEmpty() || openIds.contains(student.getWechatOpenid());
+            if (match) {
+                studentMapper.update(null, new LambdaUpdateWrapper<Student>()
+                        .eq(Student::getId, student.getId())
+                        .set(Student::getWechatOpenid, null));
+            }
         }
     }
 

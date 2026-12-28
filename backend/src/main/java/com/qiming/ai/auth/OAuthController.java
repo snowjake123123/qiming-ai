@@ -18,6 +18,7 @@ import java.util.Map;
 public class OAuthController {
 
     private final OAuthLoginService oauthLoginService;
+    private final LoginRateLimitService loginRateLimitService;
 
     /** 登录页公开配置：开关默认关闭，关闭时前端隐藏对应入口 */
     @GetMapping("/login-config")
@@ -33,6 +34,7 @@ public class OAuthController {
                                HttpServletRequest request,
                                HttpServletResponse response) throws IOException {
         try {
+            loginRateLimitService.check("oauth_authorize", LoginViewService.clientIp(request), 30, 300);
             String url = oauthLoginService.wecomAuthorizeUrl(orgCode, redirect,
                     scene == null || scene.isBlank() ? OAuthLoginService.SCENE_LOGIN : scene,
                     null, inviteToken, request);
@@ -47,7 +49,12 @@ public class OAuthController {
                               @RequestParam(required = false) String state,
                               HttpServletRequest request,
                               HttpServletResponse response) throws IOException {
-        response.sendRedirect(oauthLoginService.handleWecomCallback(code, state, request));
+        try {
+            loginRateLimitService.check("oauth_callback", LoginViewService.clientIp(request), 60, 300);
+            response.sendRedirect(oauthLoginService.handleWecomCallback(code, state, request));
+        } catch (BizException e) {
+            response.sendRedirect(oauthLoginService.errorRedirect(null, e.getMessage()));
+        }
     }
 
     @GetMapping("/oauth/wechat/authorize")
@@ -60,6 +67,7 @@ public class OAuthController {
                                 HttpServletRequest request,
                                 HttpServletResponse response) throws IOException {
         try {
+            loginRateLimitService.check("oauth_authorize", LoginViewService.clientIp(request), 30, 300);
             String url = oauthLoginService.wechatAuthorizeUrl(orgCode, redirect,
                     scene == null || scene.isBlank() ? OAuthLoginService.SCENE_LOGIN : scene,
                     null, inviteCode, inviteToken, bindToken, request);
@@ -74,7 +82,12 @@ public class OAuthController {
                                @RequestParam(required = false) String state,
                                HttpServletRequest request,
                                HttpServletResponse response) throws IOException {
-        response.sendRedirect(oauthLoginService.handleWechatCallback(code, state, request));
+        try {
+            loginRateLimitService.check("oauth_callback", LoginViewService.clientIp(request), 60, 300);
+            response.sendRedirect(oauthLoginService.handleWechatCallback(code, state, request));
+        } catch (BizException e) {
+            response.sendRedirect(oauthLoginService.errorRedirect(null, e.getMessage()));
+        }
     }
 
     /** 公开：家长邀请链接信息 */
@@ -96,6 +109,7 @@ public class OAuthController {
     @PostMapping("/oauth/exchange")
     public Result<Map<String, Object>> exchange(@RequestBody ExchangeRequest request,
                                                 HttpServletRequest httpRequest) {
+        loginRateLimitService.check("oauth_exchange", LoginViewService.clientIp(httpRequest), 60, 300);
         return Result.ok(oauthLoginService.exchangeTicket(
                 request == null ? null : request.ticket(), httpRequest));
     }

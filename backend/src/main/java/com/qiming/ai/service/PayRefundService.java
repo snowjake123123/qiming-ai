@@ -61,7 +61,10 @@ public class PayRefundService {
     private final EduPaymentMapper paymentMapper;
     private final SysUserMapper userMapper;
     private final PayConfigService payConfigService;
+    private final AlipayConfigService alipayConfigService;
     private final WechatPayV3Client client;
+    private final AlipayClient alipayClient;
+    private final org.springframework.transaction.PlatformTransactionManager txManager;
     private final EnrollmentService enrollmentService;
     private final ContractService contractService;
     private final ShopSeatService shopSeatService;
@@ -92,23 +95,38 @@ public class PayRefundService {
         if (existing != null && STATUS_PROCESSING.equals(existing.getStatus())) {
             return view(existing);
         }
-        PayConfigService.PayConfig cfg = payConfigService.config(plan.order().getOrgId(),
-                plan.payOrder().getCampusId());
-        if (!cfg.ready() && !cfg.mockEnabled()) {
-            throw new BizException(400, "PAY_DISABLED 该校区在线退款未开通，请走线下退款登记");
-        }
-        // 退款必须用原支付单所属商户配置，禁止跨商户退款
-        if (plan.payOrder().getMchId() != null && !plan.payOrder().getMchId().isBlank()
-                && !plan.payOrder().getMchId().equals(cfg.mchId())) {
-            throw new BizException(400, "禁止跨商户退款：原支付商户号与当前校区商户配置不一致");
+        boolean alipay = PayOrderService.PROVIDER_ALIPAY.equals(PayOrderService.providerOf(plan.payOrder()));
+        PayConfigService.PayConfig cfg = alipay ? null
+                : payConfigService.config(plan.order().getOrgId(), plan.payOrder().getCampusId());
+        AlipayConfigService.AlipayConfig acfg = alipay
+                ? alipayConfigService.config(plan.order().getOrgId(), plan.payOrder().getCampusId()) : null;
+        if (alipay) {
+            if (!acfg.payReady()) {
+                throw new BizException(400, "PAY_DISABLED 该校区支付宝在线退款未开通，请走线下退款登记");
+            }
+            // 退款必须用原支付单所属支付宝应用，禁止跨应用退款
+            if (plan.payOrder().getMchId() != null && !plan.payOrder().getMchId().isBlank()
+                    && !plan.payOrder().getMchId().equals(acfg.appId())) {
+                throw new BizException(400, "禁止跨应用退款：原支付应用 AppID 与当前校区支付宝配置不一致");
+            }
+        } else {
+            if (!cfg.ready() && !cfg.mockEnabled()) {
+                throw new BizException(400, "PAY_DISABLED 该校区在线退款未开通，请走线下退款登记");
+            }
+            // 退款必须用原支付单所属商户配置，禁止跨商户退款
+            if (plan.payOrder().getMchId() != null && !plan.payOrder().getMchId().isBlank()
+                    && !plan.payOrder().getMchId().equals(cfg.mchId())) {
+                throw new BizException(400, "禁止跨商户退款：原支付商户号与当前校区商户配置不一致");
+            }
         }
         PayRefund payRefund = existing;
         if (payRefund == null) {
             payRefund = new PayRefund();
             payRefund.setOrgId(plan.order().getOrgId());
             payRefund.setCampusId(plan.payOrder().getCampusId());
+            String defaultMerchant = alipay ? acfg.appId() : cfg.mchId();
             payRefund.setMchId(plan.payOrder().getMchId() == null || plan.payOrder().getMchId().isBlank()
-                    ? cfg.mchId() : plan.payOrder().getMchId());
+                    ? defaultMerchant : plan.payOrder().getMchId());
             payRefund.setRefundId(refundId);
             payRefund.setPayOrderId(plan.payOrder().getId());
             payRefund.setOutRefundNo(nextOutRefundNo());
@@ -118,13 +136,37 @@ public class PayRefundService {
             payRefund.setUpdatedAt(LocalDateTime.now());
             payRefundMapper.insert(payRefund);
         } else {
-            // 失败重试：复用同一 out_refund_no，微信侧同一单号重试是幂等的
+            // 失败重试：复用同一 out_refund_no，渠道侧同一单号重试是幂等的
             payRefundMapper.update(null, new LambdaUpdateWrapper<PayRefund>()
                     .eq(PayRefund::getId, payRefund.getId())
                     .eq(PayRefund::getStatus, STATUS_FAILED)
                     .set(PayRefund::getStatus, STATUS_CREATED)
                     .set(PayRefund::getFailReason, null)
                     .set(PayRefund::getUpdatedAt, LocalDateTime.now()));
+        }
+        if (alipay) {
+            // 支付宝退款同步返回：code=10000 即视为退款成功，直接落成功并执行退款回滚业务
+            try {
+                alipayClient.refund(acfg, plan.payOrder().getOutTradeNo(), payRefund.getOutRefundNo(),
+                        plan.amount(), plan.payOrder().getAmount(), plan.refund().getReason());
+            } catch (AlipayClient.AlipayApiException e) {
+                markFailed(payRefund, "退款申请失败：" + e.getMessage());
+                throw new BizException(400, "退款申请失败：" + e.getMessage());
+            }
+            final Long payRefundId = payRefund.getId();
+            new org.springframework.transaction.support.TransactionTemplate(txManager).executeWithoutResult(status -> {
+                payRefundMapper.update(null, new LambdaUpdateWrapper<PayRefund>()
+                        .eq(PayRefund::getId, payRefundId)
+                        .set(PayRefund::getStatus, STATUS_SUCCESS)
+                        .set(PayRefund::getSuccessAt, LocalDateTime.now())
+                        .set(PayRefund::getUpdatedAt, LocalDateTime.now()));
+                refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
+                        .eq(EduRefund::getId, refundId)
+                        .set(EduRefund::getStatus, "PROCESSING")
+                        .set(EduRefund::getRefundChannel, "ALIPAY"));
+                applyRefundSuccess(payRefundMapper.selectById(payRefundId));
+            });
+            return view(payRefundMapper.selectById(payRefundId));
         }
         try {
             WechatPayV3Client.RefundResult result = client.refund(cfg, plan.payOrder().getOutTradeNo(),
@@ -171,7 +213,7 @@ public class PayRefundService {
                 .eq(PayOrder::getStatus, PayOrderService.STATUS_SUCCESS)
                 .orderByDesc(PayOrder::getId).last("limit 1"));
         if (payOrder == null) {
-            throw new BizException(400, "该订单没有成功的微信支付记录，不能原路退回，请走线下退款登记");
+            throw new BizException(400, "该订单没有成功的线上支付记录（微信/支付宝），不能原路退回，请走线下退款登记");
         }
         BigDecimal amount = EnrollmentService.nz(refund.getApprovedAmount() == null
                 ? refund.getAmount() : refund.getApprovedAmount());
@@ -302,12 +344,15 @@ public class PayRefundService {
                     .setSql("refunded = COALESCE(refunded, 0) + " + amount.toPlainString()));
             BigDecimal cumulative = refundedBefore.add(amount);
             order.setRefunded(cumulative);
-            // 退费单收口：DONE + 退款时间 / 渠道 / 微信退款单号
+            // 退费单收口：DONE + 退款时间 / 渠道（微信或支付宝）/ 渠道退款单号
+            PayOrder paidBy = payOrderMapper.selectById(payRefund.getPayOrderId());
+            String refundChannel = paidBy != null
+                    && PayOrderService.PROVIDER_ALIPAY.equals(PayOrderService.providerOf(paidBy)) ? "ALIPAY" : "WECHAT";
             refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
                     .eq(EduRefund::getId, refund.getId())
                     .set(EduRefund::getStatus, "DONE")
                     .set(EduRefund::getRefundTime, LocalDateTime.now())
-                    .set(EduRefund::getRefundChannel, "WECHAT")
+                    .set(EduRefund::getRefundChannel, refundChannel)
                     .set(EduRefund::getRefundNo, payRefund.getRefundIdWx() == null
                             ? payRefund.getOutRefundNo() : payRefund.getRefundIdWx()));
             enrollmentService.executeRefund(order, lessons, amount, cumulative, refund.getReason());

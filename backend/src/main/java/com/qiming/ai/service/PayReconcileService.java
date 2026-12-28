@@ -54,13 +54,18 @@ public class PayReconcileService {
     public static final String STATUS_CLOSED = "CLOSED";
     public static final String STATUS_FAILED = "FAILED";
 
+    /** 支付宝交易账单类型（与微信 ALL/SUCCESS/REFUND 并列，按批次区分渠道） */
+    public static final String BILL_TYPE_ALIPAY = "ALIPAY";
+
     private final PayReconcileBatchMapper batchMapper;
     private final PayReconcileDiffMapper diffMapper;
     private final PayOrderMapper payOrderMapper;
     private final EduOrderMapper orderMapper;
     private final SysUserMapper userMapper;
     private final PayConfigService payConfigService;
+    private final AlipayConfigService alipayConfigService;
     private final WechatPayV3Client client;
+    private final AlipayClient alipayClient;
     private final PayOrderService payOrderService;
     private final EnrollmentService enrollmentService;
     private final MonthCloseService monthCloseService;
@@ -93,9 +98,23 @@ public class PayReconcileService {
         }
         Long cid = PayConfigService.normalizeCampus(campusId);
         String type = billType == null || billType.isBlank() ? "ALL" : billType.trim().toUpperCase();
-        PayConfigService.PayConfig cfg = payConfigService.config(orgId, cid);
-        if (!cfg.enabled() || (!cfg.ready() && !cfg.mockEnabled())) {
-            throw new BizException(400, "该校区在线支付未启用或未配置完整，无需对账");
+        boolean alipay = BILL_TYPE_ALIPAY.equals(type);
+        String merchant;
+        String channelLabel;
+        if (alipay) {
+            AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(orgId, cid);
+            if (!acfg.payReady()) {
+                throw new BizException(400, "该校区支付宝未启用或未配置完整，无需对账");
+            }
+            merchant = acfg.appId();
+            channelLabel = "支付宝";
+        } else {
+            PayConfigService.PayConfig cfg = payConfigService.config(orgId, cid);
+            if (!cfg.enabled() || (!cfg.ready() && !cfg.mockEnabled())) {
+                throw new BizException(400, "该校区在线支付未启用或未配置完整，无需对账");
+            }
+            merchant = cfg.mchId();
+            channelLabel = "渠道";
         }
         PayReconcileBatch batch = batchMapper.selectOne(new LambdaQueryWrapper<PayReconcileBatch>()
                 .eq(PayReconcileBatch::getOrgId, orgId)
@@ -109,7 +128,7 @@ public class PayReconcileService {
             batch = new PayReconcileBatch();
             batch.setOrgId(orgId);
             batch.setCampusId(cid);
-            batch.setMchId(cfg.mchId());
+            batch.setMchId(merchant);
             batch.setBillDate(billDate);
             batch.setBillType(type);
             batch.setTotalCount(0);
@@ -122,7 +141,7 @@ public class PayReconcileService {
         } else {
             batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
                     .eq(PayReconcileBatch::getId, batch.getId())
-                    .set(PayReconcileBatch::getMchId, cfg.mchId())
+                    .set(PayReconcileBatch::getMchId, merchant)
                     .set(PayReconcileBatch::getStatus, STATUS_DOWNLOADED));
         }
         try {
@@ -131,13 +150,13 @@ public class PayReconcileService {
             diffMapper.delete(new LambdaQueryWrapper<PayReconcileDiff>()
                     .eq(PayReconcileDiff::getBatchId, batch.getId())
                     .eq(PayReconcileDiff::getStatus, "OPEN"));
-            List<PayOrder> localOrders = localOrders(orgId, cid, billDate);
-            List<PayReconcileDiff> diffs = compare(orgId, cid, cfg.mchId(), batch.getId(), billRows, localOrders);
+            List<PayOrder> localOrders = localOrders(orgId, cid, billDate, alipay);
+            List<PayReconcileDiff> diffs = compare(orgId, cid, merchant, batch.getId(), billRows, localOrders);
             BigDecimal totalAmount = billRows.stream().map(row -> nz(row.amount()))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             batchMapper.update(null, new LambdaUpdateWrapper<PayReconcileBatch>()
                     .eq(PayReconcileBatch::getId, batch.getId())
-                    .set(PayReconcileBatch::getMchId, cfg.mchId())
+                    .set(PayReconcileBatch::getMchId, merchant)
                     .set(PayReconcileBatch::getTotalCount, billRows.size())
                     .set(PayReconcileBatch::getTotalAmount, totalAmount)
                     .set(PayReconcileBatch::getLocalCount, localOrders.size())
@@ -147,7 +166,7 @@ public class PayReconcileService {
             if (!diffs.isEmpty()) {
                 todoService.createIfAbsent(orgId, cid, "PAY_RECONCILE_DIFF",
                         "支付对账有 " + diffs.size() + " 笔差异",
-                        billDate + " 微信账单与本地支付单存在 " + diffs.size() + " 笔差异，请到财务 → 支付对账处理。",
+                        billDate + " " + channelLabel + "账单与本地支付单存在 " + diffs.size() + " 笔差异，请到财务 → 支付对账处理。",
                         "PAY_BATCH", batch.getId(), financeOf(orgId), LocalDateTime.now().plusDays(2));
                 BigDecimal diffAmount = diffs.stream().map(d -> nz(d.getWechatAmount()))
                         .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -171,14 +190,41 @@ public class PayReconcileService {
     }
 
     /**
-     * 拉账单：真实环境走微信「申请交易账单」，mock 环境用本地支付单 + 注入行拼出 CSV 行集。
-     * 每个校区用自己的商户号 / 密钥下载账单，不跨商户合并。
+     * 拉账单：billType=ALIPAY 走支付宝交易账单（下载 zip 解出明细 CSV）；其余走微信交易账单。
+     * mock 环境用本地支付单 + 注入行拼出 CSV 行集；每个校区用自己的商户 / 应用账单，不跨商户合并。
      */
     private List<BillRow> loadBill(Long orgId, Long campusId, LocalDate billDate, String billType) {
+        if (BILL_TYPE_ALIPAY.equals(billType)) {
+            AlipayConfigService.AlipayConfig acfg = alipayConfigService.config(orgId, campusId);
+            if (acfg.mockEnabled()) {
+                List<BillRow> rows = new ArrayList<>();
+                for (PayOrder payOrder : localOrders(orgId, campusId, billDate, true)) {
+                    boolean paid = PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())
+                            || alipayClient.isMockPaid(payOrder.getOutTradeNo());
+                    if (!paid) {
+                        continue;
+                    }
+                    BigDecimal amount = PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())
+                            ? EnrollmentService.nz(payOrder.getAmount())
+                            : alipayClient.queryOrder(acfg, payOrder.getOutTradeNo()).amount();
+                    rows.add(new BillRow(payOrder.getOutTradeNo(),
+                            payOrder.getTransactionId() == null ? "MOCKALI" + payOrder.getOutTradeNo()
+                                    : payOrder.getTransactionId(), "SUCCESS", amount, BigDecimal.ZERO,
+                            payOrder.getOrderId()));
+                }
+                rows.addAll(MOCK_ROWS.getOrDefault(mockKey(orgId, campusId, billDate), List.of()));
+                return rows;
+            }
+            String csv = alipayClient.downloadBill(acfg, billDate);
+            if (csv == null || csv.isBlank()) {
+                throw new BizException(400, "支付宝账单尚未生成，请稍后再试（账单一般在次日 9 点后生成）");
+            }
+            return parseAlipayBill(csv, orgId);
+        }
         PayConfigService.PayConfig cfg = payConfigService.config(orgId, campusId);
         if (cfg.mockEnabled()) {
             List<BillRow> rows = new ArrayList<>();
-            for (PayOrder payOrder : localOrders(orgId, campusId, billDate)) {
+            for (PayOrder payOrder : localOrders(orgId, campusId, billDate, false)) {
                 boolean paid = PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())
                         || client.isMockPaid(payOrder.getOutTradeNo());
                 if (!paid) {
@@ -250,6 +296,106 @@ public class PayReconcileService {
     }
 
     /**
+     * 解析支付宝交易账单 CSV（GBK 由客户端解码）：按表头定位列，只取「交易付款」成功行；
+     * 金额优先取订单金额，其次商家实收；手续费不参与 FEE 差异（支付宝服务费按产品签约后扣，不在此口径）。
+     */
+    private List<BillRow> parseAlipayBill(String csv, Long orgId) {
+        List<BillRow> rows = new ArrayList<>();
+        if (csv == null) {
+            return rows;
+        }
+        String[] lines = csv.split("\\r?\\n");
+        Map<String, Integer> index = new LinkedHashMap<>();
+        int headerIndex = -1;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (line == null) {
+                continue;
+            }
+            String clean = line.replace("\uFEFF", "").replace("`", "").trim();
+            String unquoted = clean.startsWith("#") ? clean.substring(1).trim() : clean;
+            if (unquoted.contains("商户订单号") && unquoted.contains("支付宝交易号")) {
+                headerIndex = i;
+                String[] headers = splitCsv(unquoted);
+                for (int j = 0; j < headers.length; j++) {
+                    String name = headers[j].replace("`", "").trim();
+                    index.put(name, j);
+                    index.putIfAbsent(name.replaceAll("\\s+", ""), j);
+                }
+                break;
+            }
+        }
+        if (headerIndex < 0) {
+            log.warn("alipay bill header not found org={}", orgId);
+            return rows;
+        }
+        for (int i = headerIndex + 1; i < lines.length; i++) {
+            String line = lines[i];
+            if (line == null || line.isBlank() || line.startsWith("#")) {
+                continue;
+            }
+            String[] cells = splitCsv(line);
+            String outTradeNo = alipayCell(cells, index, "商户订单号");
+            String transactionId = alipayCell(cells, index, "支付宝交易号");
+            if (outTradeNo.isBlank() || transactionId.isBlank()) {
+                continue;
+            }
+            String bizType = alipayCell(cells, index, "业务类型");
+            // 仅支付入账行参与支付对账；交易退款等服务费行忽略
+            if (!bizType.isBlank() && !bizType.contains("交易付款")) {
+                continue;
+            }
+            BigDecimal amount = money(alipayCell(cells, index, "订单金额（元）"));
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+                amount = money(alipayCell(cells, index, "订单金额(元)"));
+            }
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+                amount = money(alipayCell(cells, index, "商家实收（元）"));
+            }
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+                amount = money(alipayCell(cells, index, "商家实收(元)"));
+            }
+            rows.add(new BillRow(outTradeNo, transactionId, "SUCCESS", amount, BigDecimal.ZERO, null));
+        }
+        return rows;
+    }
+
+    private static String[] splitCsv(String line) {
+        List<String> cells = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQuote = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '"') {
+                if (inQuote && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                    cur.append('"');
+                    i++;
+                } else {
+                    inQuote = !inQuote;
+                }
+            } else if (c == ',' && !inQuote) {
+                cells.add(cur.toString().trim());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        cells.add(cur.toString().trim());
+        return cells.toArray(new String[0]);
+    }
+
+    private static String alipayCell(String[] cells, Map<String, Integer> index, String column) {
+        Integer at = index.get(column);
+        if (at == null) {
+            at = index.get(column.replaceAll("\\s+", ""));
+        }
+        if (at == null || at >= cells.length) {
+            return "";
+        }
+        return cells[at].replace("`", "").trim();
+    }
+
+    /**
      * 五类差异比对（规格 1.8.2）
      */
     private List<PayReconcileDiff> compare(Long orgId, Long campusId, String mchId, Long batchId,
@@ -268,13 +414,13 @@ public class PayReconcileService {
             PayOrder payOrder = local.get(row.outTradeNo());
             if (payOrder == null) {
                 diffs.add(diff(orgId, campusId, mchId, batchId, "LONG", row.outTradeNo(), row.transactionId(),
-                        row.orderId(), row.amount(), null, "微信有、本地无：补单或挂无主收款待办"));
+                        row.orderId(), row.amount(), null, "账单有、本地无：补单或挂无主收款待办"));
                 continue;
             }
             if (!PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())) {
                 diffs.add(diff(orgId, campusId, mchId, batchId, "ONE_SIDE", row.outTradeNo(), row.transactionId(),
                         payOrder.getOrderId(), row.amount(), EnrollmentService.nz(payOrder.getAmount()),
-                        "本地 " + payOrder.getStatus() + "、微信已 SUCCESS，补单补齐业务状态"));
+                        "本地 " + payOrder.getStatus() + "、渠道账单已 SUCCESS，补单补齐业务状态"));
                 continue;
             }
             if (row.amount().compareTo(EnrollmentService.nz(payOrder.getAmount())) != 0) {
@@ -296,7 +442,7 @@ public class PayReconcileService {
             if (PayOrderService.STATUS_SUCCESS.equals(payOrder.getStatus())) {
                 diffs.add(diff(orgId, campusId, mchId, batchId, "SHORT", payOrder.getOutTradeNo(),
                         payOrder.getTransactionId(), payOrder.getOrderId(), null,
-                        EnrollmentService.nz(payOrder.getAmount()), "本地已成功、微信账单无：先查单，确认无则冲正"));
+                        EnrollmentService.nz(payOrder.getAmount()), "本地已成功、渠道账单无：先查单，确认无则冲正"));
             }
         }
         for (PayReconcileDiff item : diffs) {
@@ -325,14 +471,21 @@ public class PayReconcileService {
         return diff;
     }
 
-    private List<PayOrder> localOrders(Long orgId, Long campusId, LocalDate billDate) {
+    private List<PayOrder> localOrders(Long orgId, Long campusId, LocalDate billDate, boolean alipay) {
         LocalDateTime start = billDate.atStartOfDay();
         LocalDateTime end = billDate.plusDays(1).atStartOfDay();
-        List<PayOrder> rows = new ArrayList<>(payOrderMapper.selectList(new LambdaQueryWrapper<PayOrder>()
+        LambdaQueryWrapper<PayOrder> query = new LambdaQueryWrapper<PayOrder>()
                 .eq(PayOrder::getOrgId, orgId)
                 .eq(PayOrder::getCampusId, PayConfigService.normalizeCampus(campusId))
                 .and(w -> w.between(PayOrder::getCreatedAt, start, end)
-                        .or().between(PayOrder::getPaidAt, start, end))));
+                        .or().between(PayOrder::getPaidAt, start, end));
+        if (alipay) {
+            query.eq(PayOrder::getProvider, PayOrderService.PROVIDER_ALIPAY);
+        } else {
+            query.and(w -> w.isNull(PayOrder::getProvider)
+                    .or().ne(PayOrder::getProvider, PayOrderService.PROVIDER_ALIPAY));
+        }
+        List<PayOrder> rows = new ArrayList<>(payOrderMapper.selectList(query));
         rows.sort(Comparator.comparing(PayOrder::getId));
         return rows;
     }
@@ -374,11 +527,16 @@ public class PayReconcileService {
         boolean lockedMonth = monthCloseService.isLocked(diff.getOrgId(),
                 MonthCloseService.monthOf(order.getCreatedAt()));
         if (payOrder == null) {
+            PayReconcileBatch batch = batchMapper.selectById(diff.getBatchId());
+            boolean alipayDiff = batch != null && BILL_TYPE_ALIPAY.equals(batch.getBillType());
             PayOrder created = new PayOrder();
             created.setOrgId(diff.getOrgId());
             created.setCampusId(diffCampus);
+            created.setProvider(alipayDiff ? PayOrderService.PROVIDER_ALIPAY : PayOrderService.PROVIDER_WECHAT);
             created.setMchId(diff.getMchId() == null
-                    ? payConfigService.config(diff.getOrgId(), diffCampus).mchId() : diff.getMchId());
+                    ? (alipayDiff ? alipayConfigService.config(diff.getOrgId(), diffCampus).appId()
+                            : payConfigService.config(diff.getOrgId(), diffCampus).mchId())
+                    : diff.getMchId());
             created.setOrderId(order.getId());
             created.setOutTradeNo(diff.getOutTradeNo());
             created.setTransactionId(diff.getTransactionId());

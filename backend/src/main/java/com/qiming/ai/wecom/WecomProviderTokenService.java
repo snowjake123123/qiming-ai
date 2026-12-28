@@ -494,6 +494,20 @@ public class WecomProviderTokenService {
         return config == null ? "" : safe(config.getSuiteId());
     }
 
+    /** suite_ticket 是否已收到（服务商登录换取 suite_access_token 的前提） */
+    public boolean suiteTicketReady() {
+        WecomProviderConfig config = config();
+        return config != null && notBlank(config.getSuiteTicket());
+    }
+
+    /** suite_access_token 是否处于可用缓存状态（未过期） */
+    public boolean suiteTokenReady() {
+        WecomProviderConfig config = config();
+        return config != null && notBlank(config.getSuiteAccessToken())
+                && config.getSuiteTokenExpireAt() != null
+                && config.getSuiteTokenExpireAt().isAfter(LocalDateTime.now());
+    }
+
     /**
      * 服务商代开发/第三方应用网页授权：code 换成员身份（userid + 所属企业 corpid）
      */

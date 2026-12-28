@@ -23,6 +23,7 @@ import java.time.LocalDateTime;
 public class PayReconcileJob {
 
     private final PayConfigService payConfigService;
+    private final com.qiming.ai.service.AlipayConfigService alipayConfigService;
     private final PayReconcileService payReconcileService;
     private final PayReconcileBatchMapper batchMapper;
 
@@ -34,24 +35,33 @@ public class PayReconcileJob {
             if (!cfg.reconcileEnabled() || !payConfigService.cronDue(cfg, now)) {
                 continue;
             }
-            Long orgId = cfg.orgId();
-            Long campusId = cfg.campusId();
-            LocalDate billDate = now.toLocalDate().minusDays(1);
-            try {
-                Long exists = batchMapper.selectCount(new LambdaQueryWrapper<PayReconcileBatch>()
-                        .eq(PayReconcileBatch::getOrgId, orgId)
-                        .eq(PayReconcileBatch::getCampusId, campusId)
-                        .eq(PayReconcileBatch::getBillDate, billDate)
-                        .eq(PayReconcileBatch::getBillType, "ALL"));
-                if (exists != null && exists > 0) {
-                    continue;
-                }
-                payReconcileService.run(orgId, campusId, billDate, "ALL");
-                log.info("pay reconcile auto run org={} campus={} date={}", orgId, campusId, billDate);
-            } catch (Exception e) {
-                log.warn("pay reconcile auto run failed org={} campus={} date={}: {}",
-                        orgId, campusId, billDate, e.getMessage());
+            autoRun(cfg.orgId(), cfg.campusId(), now, "ALL");
+        }
+        // 支付宝校区账单（billType = ALIPAY）：与微信批次相互独立，互不覆盖
+        for (com.qiming.ai.service.AlipayConfigService.AlipayConfig cfg : alipayConfigService.reconcileCampusConfigs()) {
+            if (!cfg.reconcileEnabled() || !alipayConfigService.cronDue(cfg, now)) {
+                continue;
             }
+            autoRun(cfg.orgId(), cfg.campusId(), now, PayReconcileService.BILL_TYPE_ALIPAY);
+        }
+    }
+
+    private void autoRun(Long orgId, Long campusId, LocalDateTime now, String billType) {
+        LocalDate billDate = now.toLocalDate().minusDays(1);
+        try {
+            Long exists = batchMapper.selectCount(new LambdaQueryWrapper<PayReconcileBatch>()
+                    .eq(PayReconcileBatch::getOrgId, orgId)
+                    .eq(PayReconcileBatch::getCampusId, campusId)
+                    .eq(PayReconcileBatch::getBillDate, billDate)
+                    .eq(PayReconcileBatch::getBillType, billType));
+            if (exists != null && exists > 0) {
+                return;
+            }
+            payReconcileService.run(orgId, campusId, billDate, billType);
+            log.info("pay reconcile auto run org={} campus={} date={} type={}", orgId, campusId, billDate, billType);
+        } catch (Exception e) {
+            log.warn("pay reconcile auto run failed org={} campus={} date={} type={}: {}",
+                    orgId, campusId, billDate, billType, e.getMessage());
         }
     }
 }

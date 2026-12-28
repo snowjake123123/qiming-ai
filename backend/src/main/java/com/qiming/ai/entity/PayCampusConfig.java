@@ -31,7 +31,10 @@ public class PayCampusConfig {
     private String privateKey;
     /** AES-GCM 密文（ENC1: 前缀），只写不读 */
     private String apiV3Key;
+    /** 微信支付公钥 / 平台证书（PEM，验签用）：新商户号推荐填微信支付公钥 pub_key.pem，老系统兼容平台证书 */
     private String platformCert;
+    /** 微信支付公钥 ID（PUB_KEY_ID_...，公钥模式回调头 Wechatpay-Serial 会带此值） */
+    private String publicKeyId;
     private String notifyUrl;
     private String refundNotifyUrl;
     private String h5Domain;

@@ -127,6 +127,14 @@
         配置状态：企业微信{{ loginConfigMeta.wecomConfigured ? '已就绪' : '未就绪' }} · 微信公众号{{ loginConfigMeta.wechatConfigured ? '已就绪' : '未就绪' }} · PC 微信扫码{{ loginConfigMeta.wechatPcQrConfigured ? '已就绪' : '未配置（可选）' }}
         <span v-if="loginConfigDirty" class="dirty-badge" style="margin-left: 8px">已修改未保存</span>
       </div>
+      <div v-if="loginConfigMeta.wecomLoginMode === 'PROVIDER'" class="info-line" style="margin-top: 8px">
+        企业微信登录方式：服务商模式 · 企业授权{{ loginConfigMeta.wecomProviderAuthorized ? '已授权' : '未授权' }} ·
+        suite_ticket {{ loginConfigMeta.wecomSuiteReady ? '已收到' : '未收到（每 10 分钟推送一次，未收到前无法登录）' }}
+        · suite_access_token {{ loginConfigMeta.wecomSuiteTokenReady ? '有效' : '待刷新' }}
+      </div>
+      <div v-else class="info-line" style="margin-top: 8px">
+        企业微信登录方式：自营模式 · 自建应用扫码 / 工作台免登
+      </div>
       <div class="row" style="margin-top: 12px">
         <button type="button" class="btn btn-primary"
                 :disabled="loginConfigSaving || loginConfigLoading || !loginConfigDirty" @click="saveLoginConfig">
@@ -134,6 +142,100 @@
         </button>
         <button type="button" class="btn btn-ghost" :disabled="loginConfigSaving || !loginConfigDirty"
                 @click="resetLoginConfigForm">恢复</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px" id="set-login-logs">
+      <div class="row">
+        <div>
+          <div class="card-title">登录日志</div>
+          <div class="small muted" style="margin-top: 4px">
+            记录账号密码、企业微信、微信登录结果与失败原因；连续失败自动生成「系统告警」。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-ghost" :disabled="loginLogsLoading" @click="loadLoginLogs">
+          {{ loginLogsLoading ? '刷新中…' : '刷新' }}
+        </button>
+        <button type="button" class="btn btn-sm btn-primary" @click="exportLoginLogs">导出 CSV</button>
+      </div>
+      <div v-if="loginLogsError" class="unit-error" style="margin-top: 10px">{{ loginLogsError }}</div>
+      <div class="login-log-summary" style="margin-top: 10px">
+        今日登录 <b>{{ loginLogsSummary.todayTotal || 0 }}</b> 次 ·
+        失败 <b :class="{ 'text-danger': loginLogsSummary.todayFailed > 0 }">{{ loginLogsSummary.todayFailed || 0 }}</b> 次 ·
+        告警 <b :class="{ 'text-danger': loginLogsSummary.alertCount > 0 }">{{ loginLogsSummary.alertCount || 0 }}</b> 条
+      </div>
+      <div class="login-log-table-wrap">
+        <table class="login-log-table">
+          <thead><tr><th>时间</th><th>账号</th><th>方式</th><th>结果</th><th>IP</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr v-for="log in loginLogs" :key="log.id" :class="{ 'is-alert': log.provider === 'ALERT', 'is-failed': !log.success }">
+              <td class="mono">{{ formatLogTime(log.createdAt) }}</td>
+              <td>{{ log.username || '—' }}</td>
+              <td>{{ log.providerLabel }}</td>
+              <td>
+                <span class="tag" :class="log.provider === 'ALERT' ? 'tag-cinnabar' : (log.success ? 'tag-jade' : 'tag-amber')">
+                  {{ log.provider === 'ALERT' ? '告警' : (log.success ? '成功' : '失败') }}
+                </span>
+              </td>
+              <td class="mono">{{ log.ip || '—' }}</td>
+              <td class="login-log-msg" :title="log.message || ''">{{ log.message || '—' }}</td>
+            </tr>
+            <tr v-if="!loginLogs.length && !loginLogsLoading">
+              <td colspan="6" class="small muted" style="text-align: center; padding: 14px">暂无登录日志</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px" id="set-staff-bind">
+      <div class="row">
+        <div>
+          <div class="card-title">员工绑定管理</div>
+          <div class="small muted" style="margin-top: 4px">
+            查看员工企业微信 / 微信绑定状态；解绑后该员工旧登录凭证立即失效，需重新绑定。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <input v-model.trim="staffBindKeyword" class="input" style="width: 180px" placeholder="搜索姓名 / 账号 / 手机"
+               @keyup.enter="loadStaffBindings" />
+        <button type="button" class="btn btn-sm btn-primary" :disabled="staffBindLoading" @click="loadStaffBindings">
+          {{ staffBindLoading ? '查询中…' : '查询' }}
+        </button>
+      </div>
+      <div v-if="staffBindError" class="unit-error" style="margin-top: 10px">{{ staffBindError }}</div>
+      <div class="login-log-table-wrap">
+        <table class="login-log-table">
+          <thead><tr><th>员工</th><th>账号</th><th>角色</th><th>企业微信</th><th>微信</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="item in staffBindings" :key="item.userId">
+              <td>{{ item.name || '—' }}</td>
+              <td class="mono">{{ item.username }}</td>
+              <td>{{ item.role }}</td>
+              <td>
+                <span v-if="item.wecom?.bound" class="tag tag-jade">已绑定</span>
+                <span v-else class="small muted">未绑定</span>
+                <span v-if="item.wecom?.bound" class="small muted"> {{ item.wecom.account }} · {{ formatLogTime(item.wecom.boundAt) }}</span>
+              </td>
+              <td>
+                <span v-if="item.wechat?.bound" class="tag tag-jade">已绑定</span>
+                <span v-else class="small muted">未绑定</span>
+                <span v-if="item.wechat?.bound" class="small muted"> {{ item.wechat.account }} · {{ formatLogTime(item.wechat.boundAt) }}</span>
+              </td>
+              <td>
+                <button v-if="item.wecom?.bound" type="button" class="btn-link" :disabled="staffBindSaving"
+                        @click="adminUnbind(item, 'wecom')">解绑企微</button>
+                <button v-if="item.wechat?.bound" type="button" class="btn-link" :disabled="staffBindSaving"
+                        style="margin-left: 8px" @click="adminUnbind(item, 'wechat')">解绑微信</button>
+                <span v-if="!item.wecom?.bound && !item.wechat?.bound" class="small muted">—</span>
+              </td>
+            </tr>
+            <tr v-if="!staffBindings.length && !staffBindLoading">
+              <td colspan="6" class="small muted" style="text-align: center; padding: 14px">暂无员工绑定数据</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -537,8 +639,8 @@
         </div>
         <div class="info-tile">
           <b>前台扫码收款</b>
-          <p>前台老师在 PC 收款、线下扫码与日结对账；按校区各一套，总部与校区互不影响。</p>
-          <p class="small muted">常见缺口：AppID、商户号、证书序列号、商户私钥、APIv3 密钥、平台证书或回调地址。</p>
+          <p>前台老师在 PC 收款、线下扫码与日结对账；按校区各一套，支持微信支付 APIv3 与支付宝（校区支付宝配置）。</p>
+          <p class="small muted">常见缺口：微信 AppID / 商户号 / 商户证书序列号 / 商户私钥 / APIv3 密钥 / 微信支付公钥（+公钥 ID）；支付宝 AppID / 应用私钥 / 支付宝公钥。</p>
         </div>
       </div>
       <div class="small muted" style="margin-top: 10px">
@@ -809,11 +911,22 @@
         </div>
       </div>
 
-      <div class="field" style="margin-top: 10px">
-        <label>微信支付平台证书 / 公钥（验签用）</label>
-        <textarea v-model="v3Form.platformCert" rows="3" class="textarea secret-input"
-                  :placeholder="v3Form.platformCertFromEnv ? '由环境变量提供'
-                    : '粘贴平台证书 PEM（BEGIN CERTIFICATE）或微信支付公钥 PEM'"></textarea>
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>微信支付公钥（验签用，推荐）</label>
+          <textarea v-model="v3Form.platformCert" rows="3" class="textarea secret-input"
+                    :placeholder="v3Form.platformCertFromEnv ? '由环境变量提供'
+                      : '粘贴微信支付公钥 pub_key.pem 内容（BEGIN PUBLIC KEY）'"></textarea>
+          <div class="small muted">
+            新商户号默认「微信支付公钥」模式：商户平台 → API 安全 → 微信支付公钥，申请并下载 pub_key.pem 与公钥 ID 后粘贴到这里。
+            平台证书仅老系统兼容（5 年过期，需 CertificateDownloader.jar 或 /v3/certificates 下载轮换），新接入无需准备。
+          </div>
+        </div>
+        <div class="field">
+          <label>微信支付公钥 ID（PUB_KEY_ID_...）</label>
+          <input v-model.trim="v3Form.publicKeyId" class="input mono" placeholder="如 PUB_KEY_ID_0112345678901234" />
+          <div class="small muted">与微信支付公钥成对填写；回调签名头 Wechatpay-Serial 会带此公钥 ID。老平台证书模式留空。</div>
+        </div>
       </div>
 
       <div class="field-row" style="margin-top: 10px">
@@ -878,6 +991,139 @@
 
       <div class="small muted" style="margin-top: 12px">
         保存时做连通性自检：用该配置查询一笔不存在的订单，返回 ORDER_NOT_EXIST 视为可用；自检失败会强制关闭支付入口并提示原因。
+      </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px" id="set-alipay">
+      <div class="row">
+        <div>
+          <div class="card-title">
+            前台扫码收款（支付宝）
+            <span v-if="unitDirtyCount('pay-alipay')" class="dirty-badge">已修改 {{ unitDirtyCount('pay-alipay') }} 项</span>
+            <span class="scope-tag">前台收款 / 手机网站 · 按校区</span>
+          </div>
+          <div class="small muted" style="margin-top: 4px">
+            谁在用：前台老师在 PC 用支付宝收款码收款，家长手机浏览器走支付宝手机网站支付，T+1 支付宝账单对账与退款；按校区独立一套支付宝应用，总部与各校区互不影响。
+            应用私钥只写不读，页面仅回显掩码；支付宝公钥用于回调验签。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <select :value="alipayCampusId" class="select" style="width: 150px" @change="onAlipayCampusChange">
+          <option :value="0">总部</option>
+          <option v-for="c in campuses" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+        <span v-if="alipayLoaded" class="tag" :class="alipayForm.ready ? 'tag-jade' : 'tag-plain'">
+          {{ alipayForm.configured ? (alipayForm.ready ? '可下单' : '未就绪') : '未配置' }}
+        </span>
+        <button class="btn btn-sm" :disabled="alipayLoading" @click="reloadUnit('pay-alipay')">
+          {{ alipayLoading ? '读取中…' : '重新读取' }}
+        </button>
+        <button class="btn btn-sm" :disabled="alipayChecking" @click="checkAlipayConfig">
+          {{ alipayChecking ? '自检中…' : '逐校区自检' }}
+        </button>
+        <button v-if="alipayCampusId !== 0" class="btn btn-sm" :disabled="alipayCopying" @click="copyAlipayFromHq">
+          {{ alipayCopying ? '复制中…' : '从总部复制' }}
+        </button>
+        <button class="btn btn-sm btn-ghost" type="button" :aria-expanded="!alipayCollapsed"
+                @click="alipayCollapsed = !alipayCollapsed">
+          {{ alipayCollapsed ? '展开配置' : '收起配置' }}
+        </button>
+      </div>
+
+      <div class="info-line" style="margin-top: 10px">
+        {{ alipayMissingText }}
+      </div>
+
+      <div v-if="alipayCollapsed" class="small muted" style="margin-top: 8px">
+        已折叠 · {{ alipayCampusId === 0 ? '总部' : (alipayForm.campusName || '当前校区') }} · 支付宝应用配置{{ alipayForm.enabled ? ' · 已启用' : ' · 未启用' }}
+      </div>
+      <div v-show="!alipayCollapsed">
+
+      <div v-if="unitStatus['pay-alipay'] === 'error'" class="unit-error">
+        读取失败：{{ unitLoadError['pay-alipay'] }}。保存已禁用，避免把默认值写回该校区支付宝配置。
+        <button class="btn btn-sm" type="button" @click="reloadUnit('pay-alipay')">重试读取</button>
+      </div>
+      <div v-if="alipayInfo" class="info-line" style="margin-top: 10px">{{ alipayInfo }}</div>
+      <div v-if="unitSaveError['pay-alipay']" class="pay-error">{{ unitSaveError['pay-alipay'] }}</div>
+      <div v-if="alipayError" class="pay-error">{{ alipayError }}</div>
+      <div v-else-if="alipayForm.selfCheck && !alipayForm.selfCheck.ok" class="pay-error">
+        自检未通过：{{ alipayForm.selfCheck.message }}
+      </div>
+      <div v-else-if="alipayCheckResult" class="info-line" style="margin-top: 8px">
+        {{ alipayCheckResult.campusName }}自检：{{ alipayCheckResult.message }}
+      </div>
+
+      <div class="field-row" style="margin-top: 14px">
+        <div class="field">
+          <label>启用支付宝</label>
+          <select v-model="alipayForm.enabled" class="select">
+            <option :value="true">启用</option>
+            <option :value="false">关闭</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>支付宝应用 AppID</label>
+          <input v-model.trim="alipayForm.appId" class="input" placeholder="如 2021000000000000" />
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>应用私钥（RSA2）</label>
+          <textarea v-model="alipayForm.privateKey" rows="3" class="textarea secret-input"
+                    autocomplete="new-password" spellcheck="false"
+                    :placeholder="alipayForm.hasPrivateKey ? '已配置（' + alipayForm.privateKeyMasked + '），留空保持不变' : '粘贴支付宝应用私钥（RSA2，PKCS#8）'"></textarea>
+          <div class="small muted">只写不读：保存后不再回显原文，接口仅返回是否已配置。</div>
+        </div>
+        <div class="field">
+          <label>支付宝公钥（验签用）</label>
+          <textarea v-model="alipayForm.publicKey" rows="3" class="textarea secret-input"
+                    autocomplete="new-password" spellcheck="false"
+                    placeholder="粘贴支付宝公钥（RSA2，开放平台下载）"></textarea>
+          <div class="small muted">用于支付回调验签；未配置时无法接收支付宝回调。</div>
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>支付回调地址</label>
+          <input id="f-alipay-notifyUrl" v-model.trim="alipayForm.notifyUrl" class="input"
+                 :class="{ 'input-invalid': alipayErrors.notifyUrl }" @blur="validateAlipayField('notifyUrl')"
+                 placeholder="https://域名/api/pay/notify/alipay" />
+          <div v-if="alipayErrors.notifyUrl" class="field-error">{{ alipayErrors.notifyUrl }}</div>
+          <div v-else class="small muted">留空使用默认回调：{{ alipayForm.effectiveNotifyUrl || 'https://域名/api/pay/notify/alipay' }}</div>
+        </div>
+        <div class="field">
+          <label>收银台商户简称（可选）</label>
+          <input v-model.trim="alipayForm.brandName" class="input" placeholder="展示给家长的商户简称" />
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-top: 10px">
+        <div class="field">
+          <label>自动日结</label>
+          <select v-model="alipayForm.reconcileEnabled" class="select">
+            <option :value="true">开启</option>
+            <option :value="false">关闭</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>日结执行时间（cron 或 HH:mm）</label>
+          <input v-model.trim="alipayForm.reconcileCron" class="input" placeholder="0 0 10 * * ? 或 10:00" />
+        </div>
+      </div>
+
+      <div v-if="alipayForm.mockAvailable" class="field" style="margin-top: 10px">
+        <label>模拟支付（仅本地 profile 生效）</label>
+        <select v-model="alipayForm.mockEnabled" class="select">
+          <option :value="false">关闭</option>
+          <option :value="true">开启（不产生真实资金流水）</option>
+        </select>
+      </div>
+
+      <div class="small muted" style="margin-top: 12px">
+        保存时做连通性自检：用该配置查询一笔不存在的支付宝订单，返回交易不存在（ACQ.TRADE_NOT_EXIST）视为可用；自检失败会强制关闭该校区支付宝入口并提示原因。
       </div>
       </div>
     </div>
@@ -1319,7 +1565,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import { api } from '../../api'
+import { api, downloadCsv } from '../../api'
 import { permissionApi } from '../../api/permission'
 import { actionPermApi } from '../../api/actionPermission'
 import { useAuthStore } from '../../stores/auth'
@@ -1624,9 +1870,22 @@ const v3MissingText = computed(() => {
   if (!v3Form.serialNo) items.push('证书序列号')
   if (!(v3Form.hasPrivateKey || v3Form.privateKey)) items.push('商户私钥')
   if (!(v3Form.hasApiV3Key || v3Form.apiV3Key)) items.push('APIv3 密钥')
-  if (!(v3Form.platformCert || v3Form.platformCertFromEnv)) items.push('平台证书/公钥（已保存的不回显，如已配置可忽略）')
+  if (!(v3Form.platformCert || v3Form.platformCertFromEnv)) items.push('微信支付公钥（已保存的不回显，如已配置可忽略）')
+  if (v3Form.publicKeyId && !(v3Form.platformCert || v3Form.platformCertFromEnv)) items.push('微信支付公钥内容（已填公钥 ID）')
   if (!v3Form.notifyUrl) items.push('支付回调地址')
   if (!items.length) return '当前校区必填参数完整；保存时会联网自检，失败会强制关闭入口。'
+  return `当前校区缺：${items.join('、')}。补全并保存后才会通过自检并可收款。`
+})
+
+// 校区支付宝缺口：私钥只认已保存标记，支付宝公钥必填（回调验签）
+const alipayMissingText = computed(() => {
+  if (!alipayLoaded.value) return '配置未读取，暂不能判断缺口'
+  if (!alipayForm.enabled) return '当前校区未启用支付宝收款；启用前需先补齐应用参数。'
+  const items = []
+  if (!alipayForm.appId) items.push('支付宝应用 AppID')
+  if (!(alipayForm.hasPrivateKey || alipayForm.privateKey)) items.push('应用私钥')
+  if (!alipayForm.publicKey) items.push('支付宝公钥（回调验签）')
+  if (!items.length) return '当前校区支付宝必填参数完整；保存时会联网自检，失败会强制关闭入口。'
   return `当前校区缺：${items.join('、')}。补全并保存后才会通过自检并可收款。`
 })
 
@@ -1702,7 +1961,7 @@ const buildPaymentPayload = () => ({
 // ===== 微信支付 APIv3：字段与 PayConfigService.view / save 严格对应（14 项，按校区独立保存） =====
 const emptyV3 = () => ({
   campusId: 0, configured: false, campusName: '',
-  enabled: false, appId: '', mchId: '', serialNo: '', privateKey: '', apiV3Key: '', platformCert: '',
+  enabled: false, appId: '', mchId: '', serialNo: '', privateKey: '', apiV3Key: '', platformCert: '', publicKeyId: '',
   notifyUrl: '', refundNotifyUrl: '', h5Domain: '', brandName: '',
   reconcileEnabled: true, reconcileCron: '0 0 10 * * ?', offlineEnabled: true, mockEnabled: false,
   hasPrivateKey: false, privateKeyMasked: '', privateKeyFromEnv: false,
@@ -1763,6 +2022,7 @@ const TAB_SECTIONS = {
   pay: [
     { id: 'pay', label: '家长端在线支付' },
     { id: 'v3', label: '前台扫码收款' },
+    { id: 'alipay', label: '校区支付宝' },
     { id: 'contract', label: '合同模板' }
   ],
   access: [
@@ -1773,7 +2033,9 @@ const TAB_SECTIONS = {
   display: [
     { id: 'appearance', label: '主题（仅本机）' },
     { id: 'tv', label: '投屏链接' },
-    { id: 'login', label: '登录方式' }
+    { id: 'login', label: '登录方式' },
+    { id: 'login-logs', label: '登录日志' },
+    { id: 'staff-bind', label: '员工绑定' }
   ],
   advanced: [
     { id: 'other', label: '语音连通诊断' },
@@ -1784,10 +2046,11 @@ const TAB_SECTIONS = {
 const SECTION_ELEMENT = {
   lead: 'set-lead', referral: 'set-referral', points: 'set-points',
   attendance: 'set-attendance', 'attendance-rules': 'set-attendance-rules',
-  pay: 'set-pay', v3: 'set-v3', contract: 'set-contract',
+  pay: 'set-pay', v3: 'set-v3', alipay: 'set-alipay', contract: 'set-contract',
   perm: 'set-perm', 'action-perm': 'set-action-perm',
   menus: 'set-perm', actions: 'set-action-perm', enforce: 'set-action-enforce',
   appearance: 'set-appearance', tv: 'set-tv', login: 'set-login',
+  'login-logs': 'set-login-logs', 'staff-bind': 'set-staff-bind',
   other: 'set-other', links: 'set-links', repair: 'set-repair'
 }
 // 旧书签 #set-xxx → 新 tab/section；保留全部历史锚点，避免 404 或落空
@@ -1801,6 +2064,7 @@ const LEGACY_HASH = {
   'set-attendance-rules': ['rules', 'attendance-rules'],
   'set-pay': ['pay', 'pay'],
   'set-v3': ['pay', 'v3'],
+  'set-alipay': ['pay', 'alipay'],
   'set-contract': ['pay', 'contract'],
   'set-perm': ['access', 'menus'],
   'set-action-perm': ['access', 'actions'],
@@ -1811,16 +2075,16 @@ const LEGACY_HASH = {
 }
 // 旧版左侧导航的分区名（没有对应 URL，但历史外链可能带 ?section=）
 const LEGACY_SECTION_TAB = {
-  appearance: 'display', tv: 'display', login: 'display',
+  appearance: 'display', tv: 'display', login: 'display', 'login-logs': 'display', 'staff-bind': 'display',
   lead: 'rules', referral: 'rules', points: 'rules',
   attendance: 'rules', 'attendance-rules': 'rules',
-  pay: 'pay', v3: 'pay', contract: 'pay',
+  pay: 'pay', v3: 'pay', alipay: 'pay', contract: 'pay',
   perm: 'access', 'action-perm': 'access', menus: 'access', actions: 'access', enforce: 'access',
   other: 'advanced', links: 'advanced', repair: 'advanced'
 }
 const UNIT_TAB = {
   'org-rules': 'rules', 'points-rules': 'rules',
-  'payment-v2': 'pay', 'pay-v3': 'pay', contract: 'pay',
+  'payment-v2': 'pay', 'pay-v3': 'pay', 'pay-alipay': 'pay', contract: 'pay',
   'role-perm': 'access', 'action-perms': 'access', 'action-enforce': 'access'
 }
 const route = useRoute()
@@ -1920,7 +2184,7 @@ const jumpTo = async (section) => {
 }
 const UNIT_SECTION = {
   'org-rules': 'lead', 'points-rules': 'points',
-  'payment-v2': 'pay', 'pay-v3': 'v3', contract: 'contract',
+  'payment-v2': 'pay', 'pay-v3': 'v3', 'pay-alipay': 'alipay', contract: 'contract',
   'role-perm': 'menus', 'action-perms': 'actions', 'action-enforce': 'enforce'
 }
 // 保存条 chip 只做定位，不直接保存，避免像状态徽标却触发写操作
@@ -1950,6 +2214,7 @@ watch(() => route.fullPath, async () => {
 // 深链直接落在折叠卡时自动展开，避免“到了分区却看不到配置”
 watch(activeSection, (section) => {
   if (section === 'v3') v3Collapsed.value = false
+  if (section === 'alipay') alipayCollapsed.value = false
   if (section === 'contract') contractCollapsed.value = false
 }, { immediate: true })
 const onThemeChange = (event) => {
@@ -1979,6 +2244,7 @@ const applyV3Config = (data) => {
     privateKey: '',
     apiV3Key: '',
     platformCert: data?.platformCert || '',
+    publicKeyId: data?.publicKeyId || '',
     notifyUrl: data?.notifyUrl || '',
     refundNotifyUrl: data?.refundNotifyUrl || '',
     h5Domain: data?.h5Domain || '',
@@ -2013,6 +2279,7 @@ const buildV3Payload = () => ({
   privateKey: v3Form.privateKey || '',
   apiV3Key: v3Form.apiV3Key || '',
   platformCert: v3Form.platformCert || '',
+  publicKeyId: v3Form.publicKeyId || '',
   notifyUrl: v3Form.notifyUrl || '',
   refundNotifyUrl: v3Form.refundNotifyUrl || '',
   h5Domain: v3Form.h5Domain || '',
@@ -2072,6 +2339,141 @@ const copyV3FromHq = async () => {
     v3Error.value = e.message || '复制总部配置失败'
   } finally {
     v3Copying.value = false
+  }
+}
+
+// ===== 校区支付宝（新版校区级支付体系）：字段与 AlipayConfigService.view / save 对应，按校区独立保存 =====
+const emptyCampusAlipay = () => ({
+  campusId: 0, configured: false, campusName: '',
+  enabled: false, appId: '', privateKey: '', publicKey: '', notifyUrl: '', effectiveNotifyUrl: '', brandName: '',
+  reconcileEnabled: true, reconcileCron: '0 0 10 * * ?', mockEnabled: false,
+  hasPrivateKey: false, privateKeyMasked: '', hasPublicKey: false,
+  mockAvailable: false, ready: false, selfCheck: { ok: true, message: '' }
+})
+const alipayForm = reactive(emptyCampusAlipay())
+const alipayCampusId = ref(0)
+const alipayLoading = ref(false)
+const alipaySaving = ref(false)
+const alipayChecking = ref(false)
+const alipayCopying = ref(false)
+const alipayLoaded = ref(false)
+const alipayError = ref('')
+const alipayErrors = reactive({})
+const alipayInfo = ref('')
+const alipayCheckResult = ref(null)
+const alipayCollapsed = ref(true)
+
+const validateAlipayField = (key) => {
+  const value = String(alipayForm[key] || '').trim()
+  let message = ''
+  if (key === 'notifyUrl') {
+    if (value && !isHttpUrl(value)) message = '需为 http(s) 开头的完整公网地址，例如 https://域名/api/pay/notify/alipay'
+  }
+  if (message) alipayErrors[key] = message
+  else delete alipayErrors[key]
+  return !message
+}
+const validateAlipay = () => ['notifyUrl']
+  .map((key) => validateAlipayField(key))
+  .every(Boolean)
+
+const loadAlipayConfig = async () => {
+  alipayLoading.value = true
+  alipayInfo.value = ''
+  alipayCheckResult.value = null
+  try {
+    applyAlipayConfig(await paymentAdminApi.getAlipayConfig(alipayCampusId.value))
+  } finally {
+    alipayLoading.value = false
+  }
+}
+
+const applyAlipayConfig = (data) => {
+  Object.assign(alipayForm, emptyCampusAlipay(), {
+    campusId: data?.campusId ?? alipayCampusId.value,
+    configured: data?.configured !== false,
+    campusName: data?.campusName || '',
+    enabled: Boolean(data?.enabled),
+    appId: data?.appId || '',
+    privateKey: '',
+    publicKey: data?.publicKey || '',
+    notifyUrl: data?.notifyUrl || '',
+    effectiveNotifyUrl: data?.effectiveNotifyUrl || '',
+    brandName: data?.brandName || '',
+    reconcileEnabled: data?.reconcileEnabled !== false,
+    reconcileCron: data?.reconcileCron || '0 0 10 * * ?',
+    mockEnabled: Boolean(data?.mockEnabled),
+    hasPrivateKey: Boolean(data?.hasPrivateKey),
+    privateKeyMasked: data?.privateKeyMasked || '',
+    hasPublicKey: Boolean(data?.hasPublicKey),
+    mockAvailable: Boolean(data?.mockAvailable),
+    ready: Boolean(data?.ready),
+    selfCheck: data?.selfCheck || { ok: true, message: '' }
+  })
+  alipayInfo.value = data?.tip || (alipayCampusId.value !== 0 && data?.configured === false
+    ? '该校区尚未配置支付宝，可点「从总部复制」后再改为本校区应用。' : '')
+  alipayLoaded.value = true
+}
+
+const buildAlipayPayload = () => ({
+  campusId: alipayCampusId.value,
+  enabled: Boolean(alipayForm.enabled),
+  appId: alipayForm.appId || '',
+  privateKey: alipayForm.privateKey || '',
+  publicKey: alipayForm.publicKey || '',
+  notifyUrl: alipayForm.notifyUrl || '',
+  brandName: alipayForm.brandName || '',
+  reconcileEnabled: Boolean(alipayForm.reconcileEnabled),
+  reconcileCron: alipayForm.reconcileCron || '',
+  mockEnabled: Boolean(alipayForm.mockEnabled)
+})
+
+const onAlipayCampusChange = async (event) => {
+  const nextCampusId = Number(event.target.value) || 0
+  if (nextCampusId === alipayCampusId.value) return
+  const canLeave = await confirmDiscardUnit('pay-alipay', '切换校区')
+  if (!canLeave) {
+    event.target.value = alipayCampusId.value
+    return
+  }
+  alipayCampusId.value = nextCampusId
+  await reloadUnit('pay-alipay', { force: true })
+}
+
+const checkAlipayConfig = async () => {
+  alipayChecking.value = true
+  alipayError.value = ''
+  try {
+    alipayCheckResult.value = await paymentAdminApi.selfCheckAlipayConfig(alipayCampusId.value)
+    notify(`${alipayCheckResult.value.campusName}自检：${alipayCheckResult.value.ok ? '通过' : '未通过'}`)
+  } catch (e) {
+    alipayError.value = e.message || '自检失败'
+  } finally {
+    alipayChecking.value = false
+  }
+}
+
+const copyAlipayFromHq = async () => {
+  if (!alipayCampusId.value) return
+  const confirmed = await openDialog({
+    title: '从总部复制支付宝配置',
+    message: `将用总部的支付宝应用、密钥与回调地址覆盖校区「${alipayForm.campusName || alipayCampusId.value}」当前已保存的支付宝配置。复制后请核对 AppID 是否为本校区独立应用，再启用。`,
+    confirmText: '覆盖并复制',
+    danger: true
+  })
+  if (!confirmed) return
+  alipayCopying.value = true
+  alipayError.value = ''
+  try {
+    const view = await paymentAdminApi.copyAlipayFromHq(alipayCampusId.value)
+    applyAlipayConfig(view)
+    markUnitReady('pay-alipay')
+    alipayInfo.value = '已从总部复制支付宝配置，请核对 AppID 是否为本校区独立应用后再启用'
+    notify('已从总部复制支付宝配置')
+  } catch (e) {
+    alipayError.value = e.message || '复制总部配置失败'
+  } finally {
+    alipayCopying.value = false
   }
 }
 
@@ -2392,6 +2794,68 @@ const saveLoginConfig = async () => {
   }
 }
 
+// ===== 登录日志 =====
+const loginLogs = ref([])
+const loginLogsSummary = ref({})
+const loginLogsLoading = ref(false)
+const loginLogsError = ref('')
+const formatLogTime = (value) => String(value || '').replace('T', ' ').slice(0, 19)
+const loadLoginLogs = async () => {
+  loginLogsLoading.value = true
+  loginLogsError.value = ''
+  try {
+    const data = await api.loginLogs({ limit: 50 })
+    loginLogs.value = data?.items || []
+    loginLogsSummary.value = data?.summary || {}
+  } catch (e) {
+    loginLogsError.value = e.message || '读取登录日志失败'
+  } finally {
+    loginLogsLoading.value = false
+  }
+}
+const exportLoginLogs = async () => {
+  try {
+    const stamp = new Date().toISOString().slice(0, 10)
+    await downloadCsv('/settings/login-logs/export', `登录日志-${stamp}.csv`)
+    notify('登录日志已导出')
+  } catch (e) {
+    notify(e.message || '导出失败')
+  }
+}
+
+// ===== 员工绑定管理 =====
+const staffBindings = ref([])
+const staffBindKeyword = ref('')
+const staffBindLoading = ref(false)
+const staffBindSaving = ref(false)
+const staffBindError = ref('')
+const loadStaffBindings = async () => {
+  staffBindLoading.value = true
+  staffBindError.value = ''
+  try {
+    const data = await api.staffOAuthBindings({ keyword: staffBindKeyword.value || undefined })
+    staffBindings.value = data?.items || []
+  } catch (e) {
+    staffBindError.value = e.message || '读取员工绑定失败'
+  } finally {
+    staffBindLoading.value = false
+  }
+}
+const adminUnbind = async (item, provider) => {
+  const label = provider === 'wecom' ? '企业微信' : '微信'
+  if (!window.confirm(`确定强制解绑员工「${item.name || item.username}」的${label}吗？解绑后其旧登录凭证会失效。`)) return
+  staffBindSaving.value = true
+  try {
+    await api.adminUnbindOAuth(item.userId, provider)
+    notify(`已解绑${label}`)
+    await loadStaffBindings()
+  } catch (e) {
+    notify(e.message || '解绑失败')
+  } finally {
+    staffBindSaving.value = false
+  }
+}
+
 const load = async () => {
   try {
     stats.value = await api.leadStats()
@@ -2490,12 +2954,13 @@ onMounted(async () => {
     reloadUnit('points-rules', { force: true }),
     reloadUnit('payment-v2', { force: true }),
     reloadUnit('pay-v3', { force: true }),
+    reloadUnit('pay-alipay', { force: true }),
     reloadUnit('contract', { force: true }),
     reloadUnit('role-perm', { force: true }),
     reloadUnit('action-perms', { force: true })
   ])
   await loadPoints()
-  await Promise.all([loadRedemptions(), load(), loadLoginConfig()])
+  await Promise.all([loadRedemptions(), load(), loadLoginConfig(), loadLoginLogs(), loadStaffBindings()])
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }
@@ -2775,6 +3240,7 @@ const unitMeta = {
   'points-rules': { label: '积分规则', scope: '打卡 / 作业 / 活动分值', card: 'set-points' },
   'payment-v2': { label: '家长端支付', scope: '微信 / 支付宝凭证与回调', card: 'set-pay' },
   'pay-v3': { label: '校区 APIv3', scope: '当前校区 14 项商户配置', card: 'set-v3' },
+  'pay-alipay': { label: '校区支付宝', scope: '当前校区支付宝应用与密钥', card: 'set-alipay' },
   'contract': { label: '合同模板', scope: '未签合同模板内容', card: 'set-contract' },
   'role-perm': { label: '角色菜单与字段', scope: '当前角色菜单 / 导出 / 手机号', card: 'set-perm' },
   'action-perms': { label: '角色动作权限', scope: '当前角色动作矩阵', card: 'set-action-perm' },
@@ -2829,6 +3295,7 @@ const snapshotOf = {
     privateKey: v3Form.privateKey || '',
     apiV3Key: v3Form.apiV3Key || '',
     platformCert: v3Form.platformCert || '',
+    publicKeyId: v3Form.publicKeyId || '',
     notifyUrl: v3Form.notifyUrl || '',
     refundNotifyUrl: v3Form.refundNotifyUrl || '',
     h5Domain: v3Form.h5Domain || '',
@@ -2837,6 +3304,18 @@ const snapshotOf = {
     reconcileCron: v3Form.reconcileCron || '',
     offlineEnabled: Boolean(v3Form.offlineEnabled),
     mockEnabled: Boolean(v3Form.mockEnabled)
+  }),
+  'pay-alipay': () => ({
+    campusId: alipayCampusId.value,
+    enabled: Boolean(alipayForm.enabled),
+    appId: alipayForm.appId || '',
+    privateKey: alipayForm.privateKey || '',
+    publicKey: alipayForm.publicKey || '',
+    notifyUrl: alipayForm.notifyUrl || '',
+    brandName: alipayForm.brandName || '',
+    reconcileEnabled: Boolean(alipayForm.reconcileEnabled),
+    reconcileCron: alipayForm.reconcileCron || '',
+    mockEnabled: Boolean(alipayForm.mockEnabled)
   }),
   'contract': () => ({ content: contractForm.content || '' }),
   'role-perm': () => ({
@@ -2885,6 +3364,7 @@ const unitErrorMaps = {
   'points-rules': pointsErrors,
   'payment-v2': paymentErrors,
   'pay-v3': v3Errors,
+  'pay-alipay': alipayErrors,
   'contract': contractErrors,
   'role-perm': permErrors,
   'action-perms': permErrors,
@@ -2975,6 +3455,7 @@ const unitLoaders = {
   'points-rules': () => loadPointsRules(),
   'payment-v2': () => loadPaymentConfig(),
   'pay-v3': () => loadV3Config(),
+  'pay-alipay': () => loadAlipayConfig(),
   'contract': () => loadContractTemplate(),
   'role-perm': () => loadPermissions(),
   'action-perms': () => loadActionPerms()
@@ -3060,6 +3541,7 @@ const unitValidators = {
   'points-rules': () => validatePoints(),
   'payment-v2': () => validatePayment(),
   'pay-v3': () => validateV3(),
+  'pay-alipay': () => validateAlipay(),
   'contract': () => validateContract(),
   'role-perm': () => validateRolePerm(),
   'action-perms': () => validatePermReason(),
@@ -3106,6 +3588,21 @@ const unitSavers = {
       return warnings
     } finally {
       v3Saving.value = false
+    }
+  },
+  'pay-alipay': async () => {
+    alipaySaving.value = true
+    try {
+      const view = await paymentAdminApi.saveAlipayConfig(buildAlipayPayload())
+      applyAlipayConfig(view)
+      alipayError.value = ''
+      const warnings = []
+      if (view?.selfCheck && !view.selfCheck.ok) {
+        warnings.push({ field: 'selfCheck', message: `自检未通过，已强制关闭支付宝入口：${view.selfCheck.message}` })
+      }
+      return warnings
+    } finally {
+      alipaySaving.value = false
     }
   },
   'contract': async () => {
@@ -3511,4 +4008,15 @@ onBeforeUnmount(() => {
   .scope-tag { display: block; margin: 4px 0 0; }
   .dirty-badge { margin-left: 6px; }
 }
+.login-log-summary { font-size: 12.5px; color: var(--ink-2); }
+.login-log-summary b { color: var(--pine-deep); }
+.login-log-summary .text-danger { color: var(--cinnabar); }
+.login-log-table-wrap { margin-top: 10px; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.login-log-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 720px; }
+.login-log-table th, .login-log-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.login-log-table th { color: var(--ink-3); font-weight: 600; background: var(--paper); white-space: nowrap; }
+.login-log-table tbody tr:last-child td { border-bottom: 0; }
+.login-log-table tr.is-alert { background: rgba(176, 58, 46, .08); }
+.login-log-table tr.is-failed:not(.is-alert) { background: rgba(196, 140, 30, .06); }
+.login-log-msg { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

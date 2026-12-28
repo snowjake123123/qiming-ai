@@ -23,5 +23,11 @@ export const paymentAdminApi = {
   // 逐校区自检：不保存配置，只回传该校区当前是否可用
   selfCheckV3Config: (campusId) => http.post('/pay/config/self-check', null, { params: { campusId } }),
   // 从总部复制 14 项参数到该校区
-  copyV3FromHq: (campusId) => http.post('/pay/config/copy-hq', { campusId })
+  copyV3FromHq: (campusId) => http.post('/pay/config/copy-hq', { campusId }),
+
+  // 支付宝校区级配置（新版校区级支付体系，按校区独立保存）：私钥只写不读，返回掩码与 has 标记
+  getAlipayConfig: (campusId) => http.get('/pay/alipay-config', { params: { campusId } }),
+  saveAlipayConfig: (payload) => http.put('/pay/alipay-config', payload),
+  selfCheckAlipayConfig: (campusId) => http.post('/pay/alipay-config/self-check', null, { params: { campusId } }),
+  copyAlipayFromHq: (campusId) => http.post('/pay/alipay-config/copy-hq', { campusId })
 }

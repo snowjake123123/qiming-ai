@@ -109,6 +109,9 @@ export const api = {
   oauthWechatSignedBindInfo: (token) => http.get(`/auth/oauth/wechat/signed-bind/${token}`),
   settingsLoginConfig: () => http.get('/settings/login-config'),
   saveSettingsLoginConfig: (payload) => http.put('/settings/login-config', payload),
+  loginLogs: (params) => http.get('/settings/login-logs', { params }),
+  staffOAuthBindings: (params) => http.get('/settings/oauth-bindings', { params }),
+  adminUnbindOAuth: (userId, provider) => http.post(`/settings/oauth-bindings/${userId}/unbind`, { provider }),
   classes: () => http.get('/classes'),
 
   dashboard: () => http.get('/dashboard/overview'),
@@ -417,6 +420,11 @@ export const api = {
   savePayConfig: (payload) => http.put('/pay/config', payload),
   paySelfCheckConfig: (campusId) => http.post('/pay/config/self-check', null, { params: { campusId } }),
   payCopyHqConfig: (campusId) => http.post('/pay/config/copy-hq', { campusId }),
+  // 支付宝校区级配置（新版校区级支付体系）：私钥只写不读，返回掩码与 has 标记
+  payAlipayConfig: (params) => http.get('/pay/alipay-config', { params }),
+  savePayAlipayConfig: (payload) => http.put('/pay/alipay-config', payload),
+  payAlipaySelfCheck: (campusId) => http.post('/pay/alipay-config/self-check', null, { params: { campusId } }),
+  payAlipayCopyHq: (campusId) => http.post('/pay/alipay-config/copy-hq', { campusId }),
   payChannels: (params) => http.get('/pay/channels', { params }),
   prepay: (payload) => http.post('/pay/prepay', payload),
   payStatus: (outTradeNo) => http.get(`/pay/orders/${outTradeNo}`),

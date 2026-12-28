@@ -88,6 +88,7 @@ public class LoginSchemaMigration implements ApplicationRunner {
                     + "created_at DATETIME)");
             try {
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_oauth_binding_user ON sys_oauth_binding (org_id, user_id)");
+                jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_oauth_binding_union ON sys_oauth_binding (org_id, provider, union_id)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_oauth_bind_invite_student ON sys_oauth_bind_invite (org_id, student_id)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_login_log_org ON sys_login_log (org_id, id)");
             } catch (Exception ignored) {

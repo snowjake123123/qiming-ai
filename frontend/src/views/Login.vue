@@ -112,6 +112,17 @@
           </div>
         </div>
 
+        <div class="guide-toggle-row">
+          <button type="button" class="btn-link" @click="guideOpen = !guideOpen">
+            {{ guideOpen ? '收起首次使用引导' : '首次使用？查看登录引导' }}
+          </button>
+        </div>
+        <div v-if="guideOpen" class="guide-panel">
+          <div><b>员工</b>：先用账号密码登录 → 进入「账号绑定」绑定企业微信 / 微信 → 之后可扫码或在企业微信工作台免登。</div>
+          <div style="margin-top: 6px"><b>家长</b>：打开老师发的邀请链接 / 扫描邀请二维码 / 输入 6 位绑定码 → 微信授权后自动绑定并登录；也可先用手机号登录后在「账号绑定」自助绑定微信。</div>
+          <div style="margin-top: 6px" class="muted">绑定 / 解绑、修改密码后旧登录凭证会立即失效，需要重新登录。</div>
+        </div>
+
         <div class="tip">
           <span>家长请用「手机号」登录，初始密码为手机号后 6 位；忘记密码请联系校区重置</span>
         </div>
@@ -151,6 +162,7 @@ const inviteToken = ref(String(route.query.invite || '').trim())
 const signedBindToken = ref(String(route.query.bind || '').trim())
 const inviteInfo = ref(null)
 const isDesktop = ref(typeof window !== 'undefined' && window.innerWidth >= 860)
+const guideOpen = ref(false)
 const wechatLoginLabel = computed(() => (isDesktop.value && loginConfig.value?.wechatPcQrEnabled
   ? '微信扫码登录' : '微信登录'))
 
@@ -426,6 +438,8 @@ const bindByInviteToken = () => {
 .acc.wide b, .acc.wide span { display: inline; color: var(--pine-deep); }
 .acc.wide:hover { border-color: var(--pine); }
 .tip { margin-top: 18px; font-size: 11.5px; color: var(--ink-3); text-align: center; }
+.guide-toggle-row { margin-top: 14px; text-align: center; }
+.guide-panel { margin-top: 8px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: var(--r-sm); background: var(--paper); font-size: 12px; color: var(--ink-2); line-height: 1.6; }
 .notice-line { background: var(--jade-soft); border: 1px solid #B9D4C5; color: var(--pine-deep); border-radius: var(--r-sm); padding: 10px 13px; font-size: 12.5px; }
 .oauth-block { margin-top: 16px; }
 .oauth-divider { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 11.5px; margin-bottom: 10px; }
