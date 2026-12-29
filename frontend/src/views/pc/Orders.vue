@@ -534,70 +534,90 @@
           单号 {{ payTarget.orderNo }} · 应收 ￥{{ money(payTarget.netAmount) }} · 已收 ￥{{ money(payTarget.paid) }} ·
           欠 ￥{{ money(payTarget.unpaid) }}
         </div>
-        <div v-if="!Number(payTarget.discount)" class="field">
-          <label>可选优惠（收款时补选，会重新折算应收）</label>
-          <select v-model="payForm.promotionId" class="select" @change="loadPayPreview">
-            <option :value="null">不使用优惠方案</option>
-            <option v-for="p in payPreview" :key="p.id" :value="p.id">
-              {{ p.name }} · {{ promotionRuleText(p) }} · 优惠 ￥{{ money(p.discount) }}
-            </option>
-          </select>
-          <div class="small muted" style="margin-top: 6px">{{ payPreviewHint }}</div>
+
+        <!-- 线下 / 线上分开操作：线上只出收款二维码，线下只登记已收到的款项 -->
+        <div class="pay-tabs" role="tablist" aria-label="收款方式">
+          <button type="button" role="tab" class="pay-tab" :class="{ on: payTab === 'online' }"
+                  :aria-selected="payTab === 'online'" @click="payTab = 'online'">
+            <b>线上收款</b>
+            <span class="pay-tab-sub">微信 / 支付宝二维码</span>
+          </button>
+          <button type="button" role="tab" class="pay-tab" :class="{ on: payTab === 'offline' }"
+                  :aria-selected="payTab === 'offline'" @click="payTab = 'offline'">
+            <b>线下收款</b>
+            <span class="pay-tab-sub">现金 / 刷卡 / 转账登记</span>
+          </button>
         </div>
-        <div v-else class="info-line">
-          本单优惠 ￥{{ money(payTarget.discount) }}{{ payTarget.promotionName ? '（' + payTarget.promotionName + '）' : '' }}
-          <span v-if="payTarget.giftDesc"> · 赠：{{ payTarget.giftDesc }}</span>
-        </div>
-        <div class="field-row">
-          <div class="field"><label>本次收款</label><input v-model.number="payForm.amount" type="number" min="0" class="input" /></div>
-          <div class="field">
-            <label>收款方式</label>
-            <select v-model="payForm.payMethod" class="select">
-              <option v-for="m in payMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
-            </select>
-          </div>
-        </div>
-        <div class="row">
-          <button class="btn" @click="payOpen = false">取消</button>
-          <span class="spacer"></span>
-          <button class="btn btn-primary" :disabled="saving" @click="submitPay">{{ saving ? '提交中…' : '确认收款' }}</button>
-        </div>
-        <!-- 扫码收款（微信 / 支付宝）：按校区配置显示，家长扫码后本页自动刷新 -->
-        <div v-if="payChannels.wechatNative || payChannels.alipay" style="margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 12px">
-          <div class="row">
-            <b class="small">扫码收款</b>
-            <span class="spacer"></span>
-            <div class="row" style="gap: 6px">
-              <button v-if="payChannels.wechatNative" class="btn btn-sm"
+
+        <template v-if="payTab === 'online'">
+          <template v-if="onlineAvailable">
+            <div class="info-line">
+              按订单当前欠费 <b class="mono">￥{{ money(payTarget.unpaid) }}</b> 生成收款码，家长扫码支付成功后自动入账、发课时并生成合同。
+            </div>
+            <div class="pay-channel-row">
+              <button v-if="payChannels.wechatNative" type="button" class="btn pay-channel-btn"
                       :class="{ 'btn-primary': payProvider === 'WECHAT' }" :disabled="onlinePaying"
                       @click="startNativePay('WECHAT')">
                 {{ onlinePaying && payProvider === 'WECHAT' ? '生成中…' : '微信收款码' }}
               </button>
-              <button v-if="payChannels.alipay" class="btn btn-sm"
+              <button v-if="payChannels.alipay" type="button" class="btn pay-channel-btn"
                       :class="{ 'btn-primary': payProvider === 'ALIPAY' }" :disabled="onlinePaying"
                       @click="startNativePay('ALIPAY')">
                 {{ onlinePaying && payProvider === 'ALIPAY' ? '生成中…' : '支付宝收款码' }}
               </button>
+              <button v-if="payChannels.mock && onlinePay" type="button" class="btn btn-sm btn-ghost"
+                      :disabled="onlinePaying" @click="mockOnlinePay">模拟支付成功</button>
             </div>
-            <button v-if="payChannels.mock && onlinePay" class="btn btn-sm btn-ghost" :disabled="onlinePaying"
-                    @click="mockOnlinePay">模拟支付成功</button>
+            <div v-if="onlinePay" class="online-pay-box">
+              <img v-if="onlinePay.qrImage" :src="onlinePay.qrImage"
+                   :alt="onlinePay.provider === 'ALIPAY' ? '支付宝收款二维码' : '微信收款二维码'"
+                   class="online-qr" />
+              <div class="small" style="margin-top: 8px">
+                {{ onlinePay.provider === 'ALIPAY' ? '支付宝' : '微信' }} · ￥{{ money(onlinePay.amount) }} ·
+                {{ onlinePayStatusText(onlinePay.status) }}
+              </div>
+              <div class="small muted">支付单号 {{ onlinePay.outTradeNo }}</div>
+            </div>
+            <div v-else class="small muted">
+              选择渠道生成收款二维码，家长扫码后本页会自动刷新；如需收款时补选优惠或改价，请先补录订单或改用「线下收款」。
+            </div>
+          </template>
+          <div v-else class="info-line">
+            该校区在线支付未开通（或未配置商户号 / 支付宝应用），请切换到「线下收款」登记，不影响收款。
           </div>
-          <div v-if="onlinePay" style="margin-top: 10px">
-            <img v-if="onlinePay.qrImage" :src="onlinePay.qrImage"
-                 :alt="onlinePay.provider === 'ALIPAY' ? '支付宝收款二维码' : '微信收款二维码'"
-                 style="width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 8px" />
-            <div class="small muted" style="margin-top: 6px">
-              {{ onlinePay.provider === 'ALIPAY' ? '支付宝' : '微信' }}支付单 {{ onlinePay.outTradeNo }} ·
-              {{ onlinePay.status === 'PREPAID' ? '等待家长扫码' : onlinePay.status }}
+        </template>
+
+        <template v-else>
+          <div v-if="!Number(payTarget.discount)" class="field">
+            <label>可选优惠（收款时补选，会重新折算应收）</label>
+            <select v-model="payForm.promotionId" class="select" @change="loadPayPreview">
+              <option :value="null">不使用优惠方案</option>
+              <option v-for="p in payPreview" :key="p.id" :value="p.id">
+                {{ p.name }} · {{ promotionRuleText(p) }} · 优惠 ￥{{ money(p.discount) }}
+              </option>
+            </select>
+            <div class="small muted" style="margin-top: 6px">{{ payPreviewHint }}</div>
+          </div>
+          <div v-else class="info-line">
+            本单优惠 ￥{{ money(payTarget.discount) }}{{ payTarget.promotionName ? '（' + payTarget.promotionName + '）' : '' }}
+            <span v-if="payTarget.giftDesc"> · 赠：{{ payTarget.giftDesc }}</span>
+          </div>
+          <div class="field-row">
+            <div class="field"><label>本次收款</label><input v-model.number="payForm.amount" type="number" min="0" class="input" /></div>
+            <div class="field">
+              <label>收款方式</label>
+              <select v-model="payForm.payMethod" class="select">
+                <option v-for="m in payMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
+              </select>
             </div>
           </div>
-          <div v-else class="small muted" style="margin-top: 6px">
-            在线收款会按订单欠费金额生成收款二维码（微信 / 支付宝），付款成功后自动发放课时并生成合同。
+          <div class="small muted">线下收款只登记已收到的款项（现金、刷卡、转账等），不会生成二维码；家长现场扫码请切到「线上收款」。</div>
+          <div class="row">
+            <button class="btn" @click="payOpen = false">取消</button>
+            <span class="spacer"></span>
+            <button class="btn btn-primary" :disabled="saving" @click="submitPay">{{ saving ? '提交中…' : '确认收款' }}</button>
           </div>
-        </div>
-        <div v-else class="info-line" style="margin-top: 14px">
-          该校区在线支付未开通（或未配置商户号 / 支付宝应用），可继续用线下收款登记，不受影响。
-        </div>
+        </template>
       </div>
     </Drawer>
 
@@ -832,7 +852,7 @@
                     <div class="small muted">{{ payTypeLabel(p.payType) }}</div>
                   </td>
                   <td class="mono">￥{{ money(p.amount) }}</td>
-                  <td><span class="tag" :class="p.status === 'PAID' ? 'tag-jade' : 'tag-amber'">{{ p.statusLabel }}</span></td>
+                  <td><span class="tag" :class="p.statusTone || (p.status === 'PAID' ? 'tag-jade' : 'tag-amber')">{{ p.statusLabel }}</span></td>
                   <td class="small muted">{{ p.outTradeNo }}</td>
                 </tr>
               </tbody>
@@ -1123,6 +1143,11 @@ const payPreviewHint = ref('')
 
 // ===== 扫码在线收款（微信 APIv3 / 支付宝，校区级）：未配置时不显示入口 =====
 const payChannels = ref({})
+const payTab = ref('online')
+const onlineAvailable = computed(() => Boolean(payChannels.value?.wechatNative || payChannels.value?.alipay))
+const onlinePayStatusText = (status) => ({
+  PREPAID: '等待家长扫码', SUCCESS: '已支付', CLOSED: '已关闭', FAILED: '支付失败', CREATED: '生成中'
+}[status] || status || '')
 const payProvider = ref('WECHAT')
 const onlinePay = ref(null)
 const onlinePaying = ref(false)
@@ -1138,12 +1163,7 @@ const pollOnlinePay = async () => {
   const outTradeNo = onlinePay.value?.outTradeNo
   if (!outTradeNo) return
   let times = 0
-  onlinePayTimer = setInterval(async () => {
-    times += 1
-    if (times > 80) {
-      stopOnlinePoll()
-      return
-    }
+  const checkOnce = async () => {
     try {
       const data = await api.payStatus(outTradeNo)
       if (data) onlinePay.value = data
@@ -1152,11 +1172,22 @@ const pollOnlinePay = async () => {
         notify('支付成功，课时已发放')
         payOpen.value = false
         onlinePay.value = null
+        const paidOrderId = payTarget.value?.id || null
         await Promise.all([loadOrders(), loadRefunds(), loadStudents()])
+        // 详情抽屉还开着时同步刷新订单快照与收款/合同/发票记录，避免仍显示「去收款」
+        if (paidOrderId) await syncDetailOrder(paidOrderId, data)
       } else if (['CLOSED', 'FAILED'].includes(data?.status)) {
         stopOnlinePoll()
       }
     } catch (e) { /* 轮询失败不打断，下一轮继续 */ }
+  }
+  onlinePayTimer = setInterval(async () => {
+    times += 1
+    if (times > 80) {
+      stopOnlinePoll()
+      return
+    }
+    await checkOnce()
   }, 3000)
 }
 const startNativePay = async (provider = 'WECHAT') => {
@@ -1336,8 +1367,82 @@ const openDetail = async (order) => {
     loadOrderRevokes(order.id)])
 }
 
+// 新版支付单（微信 APIv3 / 支付宝，pay_order）与旧版支付记录合并成同一张支付记录表
+const normalizePayOrderRow = (p) => {
+  const provider = p.provider || 'WECHAT'
+  const toneMap = {
+    SUCCESS: { status: 'PAID', statusLabel: '已支付', statusTone: 'tag-jade' },
+    PREPAID: { status: 'PENDING', statusLabel: '待支付', statusTone: 'tag-amber' },
+    CREATED: { status: 'PENDING', statusLabel: '待支付', statusTone: 'tag-amber' },
+    CLOSED: { status: 'CLOSED', statusLabel: '已关闭', statusTone: 'tag-plain' },
+    FAILED: { status: 'FAILED', statusLabel: '支付失败', statusTone: 'tag-amber' }
+  }
+  const st = toneMap[p.status] || { status: p.status || '', statusLabel: p.status || '未知', statusTone: 'tag-amber' }
+  return {
+    id: `pay-${p.payOrderId}`,
+    outTradeNo: p.outTradeNo,
+    channel: provider,
+    channelLabel: provider === 'ALIPAY' ? '支付宝' : '微信支付',
+    payType: p.channel || '',
+    amount: p.amount,
+    status: st.status,
+    statusLabel: st.statusLabel,
+    statusTone: st.statusTone,
+    createdAt: p.createdAt || p.paidAt || '',
+    paidAt: p.paidAt || '',
+    remark: p.tip || ''
+  }
+}
+
 const loadPayments = async (orderId) => {
-  try { payments.value = await paymentApi.byOrder(orderId) } catch (e) { payments.value = [] }
+  const [legacy, unified] = await Promise.all([
+    paymentApi.byOrder(orderId).catch(() => []),
+    api.payOrdersOfOrder(orderId).catch(() => ({ payOrders: [] }))
+  ])
+  const legacyRows = (legacy || []).map((p) => ({
+    ...p,
+    statusTone: p.status === 'PAID' ? 'tag-jade'
+      : (p.status === 'EXCEPTION' ? 'tag-cinnabar' : (p.status === 'REFUNDED' ? 'tag-plain' : 'tag-amber'))
+  }))
+  const unifiedRows = ((unified && unified.payOrders) || []).map(normalizePayOrderRow)
+  // 新版在前、按单号去重，避免同一笔支付在新旧两套表里重复展示
+  const seen = new Set()
+  const merged = []
+  for (const row of [...unifiedRows, ...legacyRows]) {
+    const key = row.outTradeNo || String(row.id)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(row)
+  }
+  merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+  payments.value = merged
+}
+// 支付/收款成功后，若详情抽屉还开着，同步刷新订单快照与关联数据，避免仍显示「去收款」
+const syncDetailOrder = async (orderId, hint = null) => {
+  if (!detailOpen.value || !detailOrder.value || detailOrder.value.id !== orderId) return
+  const current = orders.value.find((o) => o.id === orderId)
+  if (current) {
+    detailOrder.value = current
+  } else if (hint) {
+    // 当前筛选（如只看未收款）把已收清订单过滤掉时，用支付单回传的订单状态兜底更新详情
+    const paid = Number(hint.orderPaid ?? detailOrder.value.paid) || 0
+    const net = Number(detailOrder.value.netAmount || 0)
+    detailOrder.value = {
+      ...detailOrder.value,
+      status: hint.orderStatus || detailOrder.value.status,
+      paid,
+      received: paid,
+      unpaid: Math.max(0, net - paid),
+      payMethod: hint.provider || detailOrder.value.payMethod,
+      paidAt: hint.paidAt || detailOrder.value.paidAt
+    }
+  }
+  await Promise.all([
+    loadPayments(orderId),
+    loadContracts(orderId),
+    loadInvoices(orderId),
+    loadOrderRevokes(orderId)
+  ])
 }
 const loadContracts = async (orderId) => {
   try { orderContracts.value = await contractApi.byOrder(orderId) } catch (e) { orderContracts.value = [] }
@@ -1346,7 +1451,7 @@ const loadInvoices = async (orderId) => {
   try { orderInvoices.value = await invoiceApi.list({ orderId }) } catch (e) { orderInvoices.value = [] }
 }
 
-const payTypeLabel = (t) => ({ NATIVE: '扫码支付', H5: '手机网站支付', OFFLINE: '线下收款', MOCK: '模拟支付' }[t] || t || '-')
+const payTypeLabel = (t) => ({ NATIVE: '扫码支付', H5: '手机网站支付', JSAPI: '公众号支付', OFFLINE: '线下收款', MOCK: '模拟支付' }[t] || t || '-')
 
 // 生成合同：已签署的订单后端会拒绝，提示直接回显给校方
 const generateContract = async () => {
@@ -1996,7 +2101,7 @@ const submitEdit = async () => {
 const packageLabel = (s) => ({ ACTIVE: '进行中', EXHAUSTED: '已用完', PENDING: '待激活', REFUNDED: '已退单' }[s] || '已过期')
 const packageTone = (s) => ({ ACTIVE: 'tag-jade', PENDING: 'tag-amber', REFUNDED: 'tag-plain' }[s] || 'tag-plain')
 
-const openPay = (order) => {
+const openPay = async (order) => {
   payTarget.value = order
   payForm.amount = Number(order.unpaid) || 0
   payForm.payMethod = order.payMethod || 'WECHAT'
@@ -2008,19 +2113,26 @@ const openPay = (order) => {
   stopOnlinePoll()
   onlinePay.value = null
   payProvider.value = payChannels.value?.wechatNative ? 'WECHAT' : 'ALIPAY'
+  payTab.value = onlineAvailable.value ? 'online' : 'offline'
   // 收银台按订单所属校区显示可用通道：该校区未配置时只保留线下收款
-  loadPayChannels(order)
   loadPayPreview()
+  await loadPayChannels(order)
+  // 通道按当前订单校区读取完成后，在线可用默认落在「线上收款」，否则落在「线下收款」
+  if (payTarget.value?.id === order?.id) payTab.value = onlineAvailable.value ? 'online' : 'offline'
 }
 
+let payChannelsSeq = 0
 const loadPayChannels = async (order) => {
+  const seq = ++payChannelsSeq
+  let data = {}
   try {
-    payChannels.value = (await api.payChannels({ orderId: order?.id })) || {}
+    data = (await api.payChannels({ orderId: order?.id })) || {}
   } catch (e) {
-    payChannels.value = {}
+    data = {}
   }
-  payProvider.value = payChannels.value?.wechatNative ? 'WECHAT'
-    : (payChannels.value?.alipay ? 'ALIPAY' : 'WECHAT')
+  if (seq !== payChannelsSeq) return
+  payChannels.value = data
+  payProvider.value = data?.wechatNative ? 'WECHAT' : (data?.alipay ? 'ALIPAY' : 'WECHAT')
 }
 
 // 收款时补选优惠：重新折算应收并把本次收款改成新的欠费金额
@@ -2058,6 +2170,7 @@ const loadPayPreview = async () => {
 const submitPay = async () => {
   saving.value = true
   try {
+    const orderId = payTarget.value?.id
     await api.payOrder(payTarget.value.id, {
       amount: Number(payForm.amount) || 0,
       payMethod: payForm.payMethod,
@@ -2066,6 +2179,7 @@ const submitPay = async () => {
     notify('收款已记录')
     payOpen.value = false
     await loadOrders()
+    if (orderId) await syncDetailOrder(orderId)
   } catch (e) {
     notify(e.message)
   } finally {
@@ -2291,4 +2405,15 @@ onUnmounted(stopOnlinePoll)
 .combo-item b { font-size: 13px; }
 .combo-item span { font-size: 11.5px; color: var(--ink-3); }
 .combo-empty { padding: 10px 11px; font-size: 12px; color: var(--ink-3); }
+/* 收款抽屉：线上（二维码）/ 线下（登记）两个 tab */
+.pay-tabs { display: flex; gap: 6px; padding: 4px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
+.pay-tab { flex: 1; border: 0; background: transparent; border-radius: var(--r-sm); padding: 8px 10px; cursor: pointer; color: var(--ink-3); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.pay-tab b { font-size: 13.5px; font-weight: 600; }
+.pay-tab-sub { font-size: 11px; }
+.pay-tab.on { background: var(--card); color: var(--pine-deep); box-shadow: var(--shadow-1); }
+.pay-tab.on .pay-tab-sub { color: var(--pine-deep); opacity: 0.8; }
+.pay-channel-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pay-channel-btn { min-width: 132px; }
+.online-pay-box { display: flex; flex-direction: column; align-items: center; padding: 14px 12px; border: 1px dashed var(--line-2); border-radius: 10px; background: var(--paper); text-align: center; }
+.online-qr { width: 200px; height: 200px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 </style>

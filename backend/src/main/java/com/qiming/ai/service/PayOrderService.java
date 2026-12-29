@@ -135,7 +135,9 @@ public class PayOrderService {
         PayOrder pending = latestPending(orgId, orderId);
         if (pending != null) {
             boolean expired = pending.getExpireAt() != null && pending.getExpireAt().isBefore(LocalDateTime.now());
-            if (!expired && pv.equals(providerOf(pending)) && ch.equals(pending.getChannel())
+            // 补录改价 / 收款时补选优惠后欠费会变：金额不一致的旧待支付单不能复用，否则二维码还是旧金额
+            boolean sameAmount = EnrollmentService.nz(pending.getAmount()).compareTo(unpaid) == 0;
+            if (!expired && sameAmount && pv.equals(providerOf(pending)) && ch.equals(pending.getChannel())
                     && pending.getPrepayId() != null) {
                 // W15：重复点击「立即支付」复用同一 PREPAID 单，不产生多笔预支付；JSAPI 需重新带回调起参数
                 return view(pending, CHANNEL_JSAPI.equals(ch));
@@ -713,6 +715,7 @@ public class PayOrderService {
         view.put("prepayId", payOrder.getPrepayId());
         view.put("codeUrl", payOrder.getCodeUrl());
         view.put("expireAt", payOrder.getExpireAt());
+        view.put("createdAt", payOrder.getCreatedAt());
         view.put("paidAt", payOrder.getPaidAt());
         view.put("mock", mock);
         view.put("tip", switch (payOrder.getStatus() == null ? "" : payOrder.getStatus()) {
@@ -726,7 +729,12 @@ public class PayOrderService {
         if (CHANNEL_NATIVE.equals(payOrder.getChannel())
                 && payOrder.getCodeUrl() != null && !payOrder.getCodeUrl().isBlank()) {
             try {
-                byte[] png = qrCodeService.png(payOrder.getCodeUrl(), 360);
+                String qrContent = payOrder.getCodeUrl();
+                // 支付宝电脑网站支付收银台链接很长（带签名），直接编进二维码会过密难扫；改用短链 302 跳转
+                if (alipay && qrContent.startsWith("https://openapi.alipay.com/gateway.do")) {
+                    qrContent = alipayConfigService.publicBaseUrl() + "/api/pay/alipay/redirect/" + payOrder.getOutTradeNo();
+                }
+                byte[] png = qrCodeService.png(qrContent, 360);
                 qrImage = "data:image/png;base64," + Base64.getEncoder().encodeToString(png);
             } catch (Exception e) {
                 log.warn("pay qr image failed: {}", e.getMessage());

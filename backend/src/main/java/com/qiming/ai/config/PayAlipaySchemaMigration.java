@@ -31,7 +31,31 @@ public class PayAlipaySchemaMigration implements ApplicationRunner {
         ensureIndex("uk_pay_alipay_campus_config", "pay_alipay_config", "(org_id, campus_id)", true);
         addPayOrderProvider();
         backfillProvider();
-        log.info("pay alipay schema ready: pay_alipay_config / pay_order.provider");
+        widenCodeUrl();
+        log.info("pay alipay schema ready: pay_alipay_config / pay_order.provider / code_url");
+    }
+
+    /**
+     * 支付宝手机网站支付（wap.pay）与电脑网站支付（page.pay）的签名跳转链接约 900+ 字符，
+     * 原 code_url VARCHAR(256) 存不下；放宽为 TEXT，H2 / MySQL 两种语法都尝试，迁移幂等。
+     */
+    private void widenCodeUrl() {
+        String[] ddls = {
+                "ALTER TABLE pay_order ALTER COLUMN code_url SET DATA TYPE TEXT",
+                "ALTER TABLE pay_order MODIFY COLUMN code_url TEXT",
+                "ALTER TABLE pay_order ALTER COLUMN code_url SET DATA TYPE VARCHAR(4000)",
+                "ALTER TABLE pay_order MODIFY COLUMN code_url VARCHAR(4000)"
+        };
+        for (String ddl : ddls) {
+            try {
+                jdbcTemplate.execute(ddl);
+                log.info("pay_order.code_url widened for Alipay signed URLs");
+                return;
+            } catch (Exception ignored) {
+                // 尝试下一种方言
+            }
+        }
+        log.warn("pay_order.code_url 未能扩容，支付宝长链接可能写入失败");
     }
 
     private void createConfigTable() {

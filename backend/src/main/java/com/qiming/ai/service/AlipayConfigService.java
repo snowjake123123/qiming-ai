@@ -121,6 +121,8 @@ public class AlipayConfigService {
         view.put("appId", cfg.appId());
         view.put("privateKeyMasked", mask(cfg.privateKey()));
         view.put("hasPrivateKey", notBlank(cfg.privateKey()));
+        // 由应用私钥推导出的「应用公钥」：不是机密，用于复制到支付宝开放平台「接口加签方式 → 应用公钥」
+        view.put("appPublicKey", deriveAppPublicKey(cfg.privateKey()));
         view.put("publicKey", cfg.publicKey());
         view.put("hasPublicKey", notBlank(cfg.publicKey()));
         view.put("notifyUrl", cfg.notifyUrl());
@@ -525,6 +527,28 @@ public class AlipayConfigService {
     }
 
     /**
+     * 由应用私钥推导应用公钥（X.509 SPKI 的 Base64，无 PEM 头）。
+     * 支付宝开放平台上传「应用公钥」时用的就是这个格式，方便用户直接复制，避免把支付宝公钥传错。
+     */
+    private String deriveAppPublicKey(String privateKeyPem) {
+        if (!notBlank(privateKeyPem)) {
+            return "";
+        }
+        PrivateKey privateKey = PayConfigService.parsePrivateKey(privateKeyPem);
+        if (privateKey instanceof java.security.interfaces.RSAPrivateCrtKey rsa) {
+            try {
+                java.security.interfaces.RSAPublicKey publicKey = (java.security.interfaces.RSAPublicKey)
+                        java.security.KeyFactory.getInstance("RSA").generatePublic(
+                                new java.security.spec.RSAPublicKeySpec(rsa.getModulus(), rsa.getPublicExponent()));
+                return Base64.getEncoder().encodeToString(publicKey.getEncoded());
+            } catch (Exception e) {
+                log.debug("alipay app public key derive failed: {}", e.getMessage());
+            }
+        }
+        return "";
+    }
+
+    /**
      * 机构真实总部校区：优先名为「总部」的启用校区，否则取默认启用校区（排序最靠前）；
      * 机构还没有真实校区时返回 null（由调用方退回 campus_id=0 的机构级兜底配置）。
      */
@@ -552,6 +576,11 @@ public class AlipayConfigService {
 
     public static long normalizeCampus(Long campusId) {
         return campusId == null || campusId < 0 ? HQ_CAMPUS_ID : campusId;
+    }
+
+    /** 对外访问根地址（不带结尾斜杠），用于拼二维码短链等 */
+    public String publicBaseUrl() {
+        return trimSlash(publicBaseUrl);
     }
 
     private long parseCampus(Object raw) {

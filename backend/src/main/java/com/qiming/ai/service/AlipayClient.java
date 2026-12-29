@@ -31,7 +31,8 @@ import java.util.zip.ZipInputStream;
 /**
  * 支付宝开放平台客户端（RSA2）：新版校区级支付体系使用。
  *
- * <p>支持：电脑网站扫码（alipay.trade.precreate）、手机网站支付（alipay.trade.wap.pay 跳转）、
+ * <p>支持：电脑扫码收款（优先 alipay.trade.precreate 当面付，未签约时自动改用 alipay.trade.page.pay 电脑网站支付收银台链接）、
+ * 手机网站支付（alipay.trade.wap.pay 跳转）、
  * 查单（alipay.trade.query）、关单（alipay.trade.close）、退款（alipay.trade.refund 同步返回）、
  * 交易账单下载（alipay.data.dataservice.bill.downloadurl.query）与异步通知验签。</p>
  *
@@ -84,8 +85,11 @@ public class AlipayClient {
     // ==================== 预下单 ====================
 
     /**
-     * 预下单：NATIVE → alipay.trade.precreate 返回 qr_code（支付宝扫码链接）；
-     * H5 → alipay.trade.wap.pay 返回带签名的网关跳转地址。
+     * 预下单：
+     * NATIVE → 优先 alipay.trade.precreate（当面付）返回直接支付二维码；
+     * 未签约当面付（ACQ.ACCESS_FORBIDDEN）时自动改用 alipay.trade.page.pay（电脑网站支付）收银台链接，
+     * 由 PayOrderService 转成短链二维码，避免把长签名 URL 直接编进二维码导致过密扫不出；
+     * H5 → alipay.trade.wap.pay（手机网站支付）返回带签名的网关跳转地址。
      */
     public PrepayResult prepay(AlipayConfigService.AlipayConfig cfg, String outTradeNo, String subject,
                                String channel, java.math.BigDecimal amount) {
@@ -106,12 +110,37 @@ public class AlipayClient {
         }
         biz.put("product_code", "FACE_TO_FACE_PAYMENT");
         TreeMap<String, String> params = signedParams(cfg, "alipay.trade.precreate", biz, true);
-        JsonNode node = request(cfg, params, "alipay_trade_precreate_response");
-        String qr = node.path("qr_code").asText(null);
-        if (qr == null || qr.isBlank()) {
-            throw new AlipayApiException("PREPAY_FAILED", "支付宝预下单未返回 qr_code");
+        try {
+            JsonNode node = request(cfg, params, "alipay_trade_precreate_response");
+            // 先校验业务返回码，避免把「无权限 / 参数错误」吞成「未返回 qr_code」
+            checkNode(node, "支付宝预下单");
+            String qr = node.path("qr_code").asText(null);
+            if (qr != null && !qr.isBlank()) {
+                return new PrepayResult(qr, null);
+            }
+            log.warn("alipay precreate returned empty qr_code, fallback to alipay.trade.page.pay");
+        } catch (AlipayApiException e) {
+            if (!isProductPermissionError(e)) {
+                String msg = e.getMessage();
+                throw new AlipayApiException(e.getCode(), msg == null || msg.isBlank() ? "支付宝预下单失败" : msg);
+            }
+            log.info("alipay precreate not permitted ({}), fallback to alipay.trade.page.pay", e.getCode());
         }
-        return new PrepayResult(qr, null);
+        // 没有当面付权限：改用电脑网站支付收银台链接（需应用开通「电脑网站支付」）
+        Map<String, Object> pageBiz = new LinkedHashMap<>();
+        pageBiz.put("out_trade_no", outTradeNo);
+        pageBiz.put("total_amount", amount.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
+        pageBiz.put("subject", clip(subject == null || subject.isBlank() ? "课程报名" : subject, 128));
+        pageBiz.put("product_code", "FAST_INSTANT_TRADE_PAY");
+        TreeMap<String, String> pageParams = signedParams(cfg, "alipay.trade.page.pay", pageBiz, true);
+        return new PrepayResult(PROD_GATEWAY + "?" + encodeParams(pageParams), null);
+    }
+
+    private boolean isProductPermissionError(AlipayApiException e) {
+        String code = e.getCode() == null ? "" : e.getCode();
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        return code.contains("ACCESS_FORBIDDEN") || msg.contains("ACCESS_FORBIDDEN")
+                || code.contains("insufficient-isv-permissions") || msg.contains("权限不足");
     }
 
     // ==================== 查单 / 关单 ====================
@@ -305,8 +334,23 @@ public class AlipayClient {
                     || e.getCode().contains("TRADE_NOT_EXIST") || e.getMessage().contains("TRADE_NOT_EXIST"))) {
                 return new AlipayConfigService.CheckResult(true, "配置连通性检查通过（查询返回交易不存在）");
             }
-            return new AlipayConfigService.CheckResult(false, "连通性检查失败：" + e.getMessage());
+            return new AlipayConfigService.CheckResult(false, "连通性检查失败：" + selfCheckErrorHint(e));
         }
+    }
+
+    /** 把支付宝网关高频配置报错翻译成可操作的中文提示，避免用户误以为是自己填的支付宝公钥不对 */
+    private String selfCheckErrorHint(AlipayApiException e) {
+        String code = e.getCode() == null ? "" : e.getCode();
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (code.contains("missing-signature-config") || msg.contains("未配置对应签名算法的公钥或者证书")) {
+            return "支付宝开放平台还没有为该应用配置「应用公钥」（普通公钥 RSA2 模式）。"
+                    + "请到支付宝开放平台 → 应用 → 开发设置 → 接口加签方式，上传与当前「应用私钥」配对的「应用公钥」并保存；"
+                    + "页面下方可复制本系统由应用私钥推导出的应用公钥。注意不是填「支付宝公钥」，且需确认是正式环境应用";
+        }
+        if (code.contains("invalid-signature") || msg.contains("无效签名")) {
+            return "支付宝验签失败：请核对 AppID、应用私钥与开放平台上传的「应用公钥」是否属于同一个应用（正式 / 沙箱环境不能混用）";
+        }
+        return msg.isBlank() ? "支付宝接口调用失败" : msg;
     }
 
     // ==================== mock 控制（仅本地） ====================

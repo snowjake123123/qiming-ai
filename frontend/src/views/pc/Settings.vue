@@ -913,6 +913,20 @@
         </div>
       </div>
 
+      <div class="field" style="margin-top: 10px">
+        <label>应用公钥（上传到支付宝开放平台用，不填在这里）</label>
+        <div class="row" style="gap: 8px; align-items: flex-start">
+          <textarea class="textarea mono" rows="2" readonly
+                    :value="alipayForm.appPublicKey || '保存应用私钥后会自动生成，可复制到支付宝开放平台'"
+                    style="flex: 1; word-break: break-all"></textarea>
+          <button type="button" class="btn btn-sm" :disabled="!alipayForm.appPublicKey" @click="copyAlipayAppPublicKey">复制</button>
+        </div>
+        <div class="small muted">
+          这把公钥由上面的「应用私钥」推导，需粘贴到支付宝开放平台 → 应用 → 开发设置 → 接口加签方式（普通公钥 RSA2）→「应用公钥」并保存；
+          开放平台保存后再返回给你的「支付宝公钥」才填到上面的「支付宝公钥（验签用）」，两把公钥不要填反。
+        </div>
+      </div>
+
       <div class="field-row" style="margin-top: 10px">
         <div class="field">
           <label>支付回调地址</label>
@@ -952,6 +966,7 @@
 
       <div class="small muted" style="margin-top: 12px">
         保存时做连通性自检：用该配置查询一笔不存在的支付宝订单，返回交易不存在（ACQ.TRADE_NOT_EXIST）视为可用；自检失败会强制关闭该校区支付宝入口并提示原因。
+        电脑扫码收款优先使用「当面付」，未签约时自动改用「电脑网站支付」收银台二维码；家长端手机支付使用「手机网站支付」，在开放平台产品中心为应用开通对应产品即可。
       </div>
       </div>
     </div>
@@ -2201,7 +2216,7 @@ const copyV3FromHq = async () => {
 // ===== 校区支付宝（新版校区级支付体系）：字段与 AlipayConfigService.view / save 对应，按校区独立保存 =====
 const emptyCampusAlipay = () => ({
   campusId: 0, configured: false, campusName: '',
-  enabled: false, appId: '', privateKey: '', publicKey: '', notifyUrl: '', effectiveNotifyUrl: '', brandName: '',
+  enabled: false, appId: '', privateKey: '', appPublicKey: '', publicKey: '', notifyUrl: '', effectiveNotifyUrl: '', brandName: '',
   reconcileEnabled: true, reconcileCron: '0 0 10 * * ?', mockEnabled: false,
   hasPrivateKey: false, privateKeyMasked: '', hasPublicKey: false,
   mockAvailable: false, ready: false, selfCheck: { ok: true, message: '' }
@@ -2218,6 +2233,28 @@ const alipayErrors = reactive({})
 const alipayInfo = ref('')
 const alipayCheckResult = ref(null)
 const alipayCollapsed = ref(true)
+
+const copyAlipayAppPublicKey = async () => {
+  const text = alipayForm.appPublicKey || ''
+  if (!text) return
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const area = document.createElement('textarea')
+      area.value = text
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      document.execCommand('copy')
+      document.body.removeChild(area)
+    }
+    notify('应用公钥已复制，请粘贴到支付宝开放平台「接口加签方式 → 应用公钥」')
+  } catch (e) {
+    notify('复制失败，请手动选中公钥复制')
+  }
+}
 
 const validateAlipayField = (key) => {
   const value = String(alipayForm[key] || '').trim()
@@ -2252,6 +2289,7 @@ const applyAlipayConfig = (data) => {
     enabled: Boolean(data?.enabled),
     appId: data?.appId || '',
     privateKey: '',
+    appPublicKey: data?.appPublicKey || '',
     publicKey: data?.publicKey || '',
     notifyUrl: data?.notifyUrl || '',
     effectiveNotifyUrl: data?.effectiveNotifyUrl || '',

@@ -203,6 +203,30 @@ public class PayController {
         return Result.ok(view);
     }
 
+    /**
+     * 支付宝电脑网站支付二维码落地页（公开接口，无需登录）：扫码后 302 跳到支付宝收银台。
+     * 二维码里只放短链，避免把几百字符的签名收银台 URL 直接编进二维码导致过密扫不出。
+     */
+    @GetMapping("/alipay/redirect/{outTradeNo}")
+    public org.springframework.http.ResponseEntity<String> alipayRedirect(@PathVariable String outTradeNo) {
+        PayOrder payOrder = payOrderService.findByOutTradeNo(outTradeNo);
+        boolean usable = payOrder != null
+                && PayOrderService.PROVIDER_ALIPAY.equals(PayOrderService.providerOf(payOrder))
+                && PayOrderService.CHANNEL_NATIVE.equals(payOrder.getChannel())
+                && payOrder.getCodeUrl() != null
+                && payOrder.getCodeUrl().startsWith("https://openapi.alipay.com/gateway.do?")
+                && (PayOrderService.STATUS_CREATED.equals(payOrder.getStatus())
+                || PayOrderService.STATUS_PREPAID.equals(payOrder.getStatus()));
+        if (!usable) {
+            return org.springframework.http.ResponseEntity.status(org.springframework.http.HttpStatus.GONE)
+                    .contentType(new org.springframework.http.MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8))
+                    .body("<!doctype html><meta charset=\"utf-8\"><title>支付单已失效</title>"
+                            + "<p style=\"font-family:sans-serif;padding:24px\">支付单已失效或已完成支付，请回到校区页面刷新订单状态。</p>");
+        }
+        return org.springframework.http.ResponseEntity.status(org.springframework.http.HttpStatus.FOUND)
+                .location(java.net.URI.create(payOrder.getCodeUrl())).build();
+    }
+
     // ==================== mock（仅本地 profile + 配置开关） ====================
 
     /** 模拟「家长在微信完成支付」，随后由主动查单补偿或 mock notify 拉齐业务 */
