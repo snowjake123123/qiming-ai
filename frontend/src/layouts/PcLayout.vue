@@ -1,5 +1,5 @@
 <template>
-  <div class="shell" :class="{ 'platform-console': isPlatformConsole }">
+  <div class="shell" :class="{ 'platform-console': isPlatformConsole, 'side-collapsed': sideCollapsed }">
     <!-- 键盘用户首个焦点即可跳过侧栏直达正文 -->
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <!-- 全局提示的屏幕阅读器播报区（视觉隐藏但仍可被朗读） -->
@@ -17,6 +17,13 @@
             <span v-if="isPlatformConsole" class="platform-brand-sub">平台控制台</span>
           </div>
         </router-link>
+        <button type="button" class="side-toggle" :class="{ collapsed: sideCollapsed }"
+                :aria-label="sideCollapsed ? '展开左侧菜单' : '隐藏左侧菜单'"
+                :aria-expanded="sideCollapsed ? 'false' : 'true'"
+                :title="sideCollapsed ? '展开左侧菜单' : '隐藏左侧菜单'"
+                @click="toggleSide">
+          <Icon name="sidebar" :size="16" />
+        </button>
         <nav class="board-tabs" aria-label="业务板块">
           <button v-for="group in visibleGroups" :key="group.title" type="button" class="board-tab"
                   :class="{ on: group.title === activeBoardTitle }"
@@ -139,17 +146,21 @@
           <router-link to="/m/home" class="btn btn-sm btn-block" style="margin-bottom: 8px">
             <Icon name="user" :size="14" /> 切换到手机端
           </router-link>
-          <div class="user-row">
-            <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
-            <div class="meta">
-              <b>{{ auth.user?.name }}</b>
-              <span>{{ roleName(auth.user?.role) }} · {{ auth.user?.title }}</span>
+          <div class="user-card">
+            <div class="user-row">
+              <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
+              <div class="meta">
+                <b :title="auth.user?.name">{{ auth.user?.name }}</b>
+                <span :title="userMetaText">{{ userMetaText }}</span>
+              </div>
             </div>
-            <router-link to="/account/bind" class="btn btn-sm btn-ghost" title="企业微信 / 微信绑定">绑定</router-link>
-            <button class="btn btn-sm btn-ghost" title="修改密码" @click="pwdOpen = true">改密</button>
-            <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
-              <Icon name="logout" :size="15" />
-            </button>
+            <div class="user-actions">
+              <router-link to="/account/bind" class="btn btn-sm btn-ghost" title="企业微信 / 微信绑定">绑定</router-link>
+              <button type="button" class="btn btn-sm btn-ghost" title="修改密码" @click="pwdOpen = true">改密</button>
+              <button type="button" class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
+                <Icon name="logout" :size="14" />退出
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -248,16 +259,21 @@
             <router-link to="/m/home" class="btn btn-sm btn-block" style="margin-bottom: 8px" @click="menuOpen = false">
               <Icon name="user" :size="14" /> 切换到手机端
             </router-link>
-            <div class="user-row">
-              <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
-              <div class="meta">
-                <b>{{ auth.user?.name }}</b>
-                <span>{{ roleName(auth.user?.role) }}</span>
+            <div class="user-card">
+              <div class="user-row">
+                <div class="avatar" :style="{ background: 'var(--pine)' }">{{ auth.user?.name?.slice(0, 1) || '启' }}</div>
+                <div class="meta">
+                  <b :title="auth.user?.name">{{ auth.user?.name }}</b>
+                  <span :title="userMetaText">{{ userMetaText }}</span>
+                </div>
               </div>
-              <button class="btn btn-sm btn-ghost" @click="menuOpen = false; pwdOpen = true">改密</button>
-              <button class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
-                <Icon name="logout" :size="15" />
-              </button>
+              <div class="user-actions">
+                <router-link to="/account/bind" class="btn btn-sm btn-ghost" @click="menuOpen = false">绑定</router-link>
+                <button type="button" class="btn btn-sm btn-ghost" @click="menuOpen = false; pwdOpen = true">改密</button>
+                <button type="button" class="btn btn-sm btn-ghost" aria-label="退出登录" title="退出登录" @click="logout">
+                  <Icon name="logout" :size="14" />退出
+                </button>
+              </div>
             </div>
           </div>
         </aside>
@@ -281,7 +297,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { permissionApi } from '../api/permission'
@@ -661,6 +677,20 @@ const toggleTheme = () => {
   theme.value = applyTheme(next)
   notify(next === LEGACY ? '已切换到经典松绿' : '已切换到 Calm 蓝')
 }
+const SIDE_COLLAPSE_KEY = 'qm_side_collapsed'
+const sideCollapsed = ref(localStorage.getItem(SIDE_COLLAPSE_KEY) === '1')
+const toggleSide = async () => {
+  sideCollapsed.value = !sideCollapsed.value
+  localStorage.setItem(SIDE_COLLAPSE_KEY, sideCollapsed.value ? '1' : '0')
+  notify(sideCollapsed.value ? '左侧菜单已隐藏' : '左侧菜单已展开')
+  await nextTick()
+  window.dispatchEvent(new Event('resize'))
+}
+const userMetaText = computed(() => {
+  const role = auth.user?.roleLabel || roleName(auth.user?.role) || ''
+  const title = auth.user?.title || ''
+  return title ? `${role} · ${title}` : role
+})
 const menuOpen = ref(false)
 const pwdOpen = ref(false)
 const pwdSaving = ref(false)
@@ -967,11 +997,18 @@ onBeforeUnmount(() => {
 /* 深松绿底上提高积分说明文字对比度（var(--sidebar-muted) 对比度 ≥ 4.5:1），字号同步提到 12.5px */
 .quota .small { color: var(--sidebar-muted); font-size: 12.5px; }
 .quota .progress { background: rgba(255,255,255,.12); }
-.user-row { display: flex; align-items: center; gap: 9px; }
+.user-card { display: flex; flex-direction: column; gap: 8px; }
+.user-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .user-row .meta { flex: 1; min-width: 0; }
-.user-row .meta b { display: block; font-size: 13px; color: var(--on-dark); }
-.user-row .meta span { font-size: 10.5px; color: var(--sidebar-muted); display: block; }
-.user-row .btn { color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
+.user-row .meta b { display: block; font-size: 13px; line-height: 1.45; color: var(--on-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-row .meta span { font-size: 10.5px; line-height: 1.45; color: var(--sidebar-muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-actions { display: flex; gap: 6px; }
+.user-actions .btn { flex: 1; min-width: 0; justify-content: center; gap: 4px; padding: 0 6px; color: var(--sidebar-item); border-color: rgba(255,255,255,.18); background: transparent; }
+.side-toggle { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border: 1px solid var(--line-2); border-radius: 8px; background: #fff; color: var(--ink-2); cursor: pointer; transition: .16s; }
+.side-toggle:hover { border-color: var(--pine); color: var(--pine-deep); background: #F7FBF8; }
+.side-toggle:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+.side-toggle.collapsed svg { transform: scaleX(-1); }
+.shell.side-collapsed .side { display: none; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .org-context-tag, .platform-console-chip { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .platform-console-chip { background: #3b2a12; color: #F5D79B; border: 1px solid #8a6a2f; font-weight: 600; }
@@ -1022,6 +1059,7 @@ onBeforeUnmount(() => {
   .top-action-text { display: none; }
   .top-action { padding: 0 9px; }
   .side { display: none; }
+  .side-toggle { display: none; }
   .menu-btn { display: inline-flex; }
   .topbar { padding: 8px 14px; gap: 10px; flex-wrap: nowrap; }
   .topbar-left { flex: 1 1 auto; flex-wrap: nowrap; gap: 10px; }
