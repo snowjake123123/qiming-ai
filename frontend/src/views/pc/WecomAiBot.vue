@@ -15,8 +15,6 @@
       </div>
     </div>
 
-    <ModuleTabs :items="moduleTabs" label="企微模块" />
-
     <div v-if="loading && !loaded" class="card empty">正在加载企微 AI 助理配置…</div>
 
     <template v-else>
@@ -561,13 +559,6 @@ import Icon from '../../components/Icon.vue'
 import Toast from '../../components/Toast.vue'
 import Chart from '../../components/Chart.vue'
 import Drawer from '../../components/Drawer.vue'
-import ModuleTabs from '../../components/ModuleTabs.vue'
-
-const moduleTabs = [
-  { label: '微信客服会话', to: '/pc/wecom' },
-  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-  { label: 'AI 助理', to: '/pc/wecom-ai-bot' }
-]
 
 const loading = ref(false)
 const loaded = ref(false)

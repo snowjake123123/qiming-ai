@@ -1131,8 +1131,7 @@ import WecomChannelAuth from '../../components/WecomChannelAuth.vue'
 // 客服账号是企微会话的账号与接待配置，合并成一个模块，顾问只看到会话页签
 const moduleTabs = [
   { label: '微信客服会话', to: '/pc/wecom' },
-  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-  { label: 'AI 助理', to: '/pc/wecom-ai-bot' }
+  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] }
 ]
 
 const config = ref({})

@@ -698,8 +698,7 @@ import ModuleTabs from '../../components/ModuleTabs.vue'
 const router = useRouter()
 const moduleTabs = [
   { label: '微信客服会话', to: '/pc/wecom' },
-  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] },
-  { label: 'AI 助理', to: '/pc/wecom-ai-bot' }
+  { label: '客服账号', to: '/pc/wecom-accounts', roles: ['BOSS', 'PLATFORM_ADMIN'] }
 ]
 
 const ready = ref(false)
