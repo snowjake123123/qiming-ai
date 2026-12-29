@@ -76,6 +76,8 @@ public class CoursewareService {
     private final SysTodoMapper todoMapper;
     private final CoursewareStorageService storage;
     private final CoursewareConvertService convertService;
+    private final CoursewareSceneService sceneService;
+    private final CoursewareSceneRenderer sceneRenderer;
     private final CoursewareAnnotationMapper annotationMapper;
     private final AiGateway aiGateway;
     private final JwtUtil jwtUtil;
@@ -287,6 +289,7 @@ public class CoursewareService {
         view.put("sourceName", v.getSourceName());
         view.put("parentVersionId", v.getParentVersionId());
         view.put("createdBy", v.getCreatedBy());
+        view.put("revision", v.getRevision() == null ? 0 : v.getRevision());
         view.put("createdAt", v.getCreatedAt());
         view.put("submittedAt", v.getSubmittedAt());
         view.put("reviewedAt", v.getReviewedAt());
@@ -371,6 +374,17 @@ public class CoursewareService {
         version.setStatus("APPROVED");
         version.setPageCount(pages);
         version.setMetaJson(readTempMetaJson(token, pages));
+        CoursewareScene tempScene = readTempScene(token, pages);
+        if (tempScene != null) {
+            VersionContent initial = new VersionContent("", new LinkedHashMap<>(), new LinkedHashMap<>());
+            initial.scene = tempScene;
+            try {
+                version.setContentJson(objectMapper.writeValueAsString(initial));
+            } catch (Exception e) {
+                log.warn("serialize temp scene failed: {}", e.getMessage());
+            }
+        }
+        version.setRevision(0);
         version.setNote(trimToNull(note));
         version.setSourceName(trimToNull(sourceName));
         version.setCreatedBy(UserContext.userId());
@@ -443,6 +457,7 @@ public class CoursewareService {
         version.setSourceName(sourceVersion.getSourceName());
         version.setContentJson(sourceVersion.getContentJson());
         version.setMetaJson(sourceVersion.getMetaJson());
+        version.setRevision(0);
         version.setCreatedBy(UserContext.userId());
         version.setCreatedAt(LocalDateTime.now());
         version.setUpdatedAt(LocalDateTime.now());
@@ -509,8 +524,22 @@ public class CoursewareService {
         version.setPageCount(pages);
         version.setNote(trimToNull(request.note()));
         version.setSourceName(replace ? trimToNull(request.sourceName()) : source.getSourceName());
-        version.setContentJson(source.getContentJson());
+        if (replace) {
+            CoursewareScene tempScene = readTempScene(request.token(), pages);
+            if (tempScene != null) {
+                VersionContent initial = new VersionContent("", new LinkedHashMap<>(), new LinkedHashMap<>());
+                initial.scene = tempScene;
+                try {
+                    version.setContentJson(objectMapper.writeValueAsString(initial));
+                } catch (Exception e) {
+                    log.warn("serialize replace scene failed: {}", e.getMessage());
+                }
+            }
+        } else {
+            version.setContentJson(source.getContentJson());
+        }
         version.setMetaJson(replace ? readTempMetaJson(request.token(), pages) : source.getMetaJson());
+        version.setRevision(0);
         version.setCreatedBy(UserContext.userId());
         version.setCreatedAt(LocalDateTime.now());
         version.setUpdatedAt(LocalDateTime.now());
@@ -527,31 +556,64 @@ public class CoursewareService {
 
     public Map<String, Object> updateContent(Long versionId, VersionContent content) {
         CoursewareVersion version = requireEditableVersion(versionId);
+        int currentRevision = version.getRevision() == null ? 0 : version.getRevision();
+        if (content != null && content.revision != null && content.revision != currentRevision) {
+            throw new BizException(409, "当前版本已被其他人修改（你的版本号 " + content.revision
+                    + "，最新 " + currentRevision + "），请刷新后再保存");
+        }
         VersionContent old = readContent(version.getContentJson());
         int pageCount = version.getPageCount() == null ? 0 : version.getPageCount();
         String summary = content != null && content.summary() != null
                 ? truncateText(content.summary().trim(), 2000) : (old == null ? null : old.summary());
         Map<String, String> notes = content != null && content.notes() != null
                 ? sanitizeNotes(content.notes(), pageCount) : (old == null ? null : old.notes());
-        Map<String, List<PageOverlay>> overlays = content != null && content.overlays() != null
-                ? sanitizeOverlays(content.overlays(), pageCount) : (old == null ? null : old.overlays());
+        CoursewareScene scene;
+        Map<String, List<PageOverlay>> overlays;
+        if (content != null && content.scene != null) {
+            sceneService.requireScenePageCount(content.scene, pageCount);
+            scene = sceneService.sanitize(content.scene, pageCount);
+            overlays = deriveOverlays(scene);
+        } else if (content != null && content.overlays != null) {
+            overlays = sanitizeOverlays(content.overlays(), pageCount);
+            scene = sceneService.fromLegacy(pageCount, overlays);
+        } else {
+            CoursewareScene existing = old == null ? null : old.scene;
+            overlays = old == null || old.overlays == null ? new LinkedHashMap<>() : old.overlays();
+            scene = sceneService.ensureScene(existing, pageCount, overlays);
+            overlays = deriveOverlays(scene);
+        }
         VersionContent merged = new VersionContent(summary,
-                notes == null ? new LinkedHashMap<>() : notes,
-                overlays == null ? new LinkedHashMap<>() : overlays);
+                notes == null ? new LinkedHashMap<>() : notes, overlays);
+        merged.scene = scene;
+        merged.revision = null;
         try {
             version.setContentJson(objectMapper.writeValueAsString(merged));
+            CoursewareDocMeta meta = readMeta(version);
+            normalizeMeta(meta, pageCount);
+            syncMetaTextsFromScene(meta, scene);
+            version.setMetaJson(objectMapper.writeValueAsString(meta));
         } catch (Exception e) {
             throw new BizException("内容保存失败");
         }
+        version.setRevision(currentRevision + 1);
         version.setUpdatedAt(LocalDateTime.now());
         versionMapper.updateById(version);
-        return versionBrief(version);
+        Map<String, Object> view = versionBrief(version);
+        view.put("summary", summary == null ? "" : summary);
+        view.put("notes", merged.notes);
+        view.put("overlays", merged.overlays);
+        view.put("revision", version.getRevision());
+        view.put("updatedAt", version.getUpdatedAt());
+        return view;
     }
 
     public static class VersionContent {
         public String summary;
         public Map<String, String> notes = new LinkedHashMap<>();
         public Map<String, List<PageOverlay>> overlays = new LinkedHashMap<>();
+        public CoursewareScene scene;
+        /** 客户端保存时携带的期望版本号，用于冲突检测；落库后不保留在 JSON 中 */
+        public Integer revision;
 
         public VersionContent() {
         }
@@ -966,7 +1028,8 @@ public class CoursewareService {
             page.put("media", mediaViews(version.getId(), meta, i));
             pages.add(page);
         }
-        VersionContent content = readContent(version.getContentJson());
+        VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, pageCount, content.overlays());
         Map<String, Object> watermark = new LinkedHashMap<>();
         watermark.put("name", UserContext.get().name());
         watermark.put("phoneTail", tail);
@@ -987,9 +1050,11 @@ public class CoursewareService {
         view.put("accessLogId", accessLog == null ? null : accessLog.getId());
         view.put("pages", pages);
         view.put("watermark", watermark);
-        view.put("notes", content == null || content.notes() == null ? Map.of() : content.notes());
-        view.put("summary", content == null ? "" : (content.summary() == null ? "" : content.summary()));
-        view.put("overlays", content == null || content.overlays() == null ? Map.of() : content.overlays());
+        view.put("notes", content.notes() == null ? Map.of() : content.notes());
+        view.put("summary", content.summary() == null ? "" : content.summary());
+        view.put("overlays", deriveOverlays(scene));
+        view.put("scene", scene);
+        view.put("revision", version.getRevision() == null ? 0 : version.getRevision());
         view.put("annotationSaveEnabled", annotationSaveEnabled && !platformPreview);
         return view;
     }
@@ -1083,12 +1148,19 @@ public class CoursewareService {
         if (base == null) {
             throw new BizException(404, "课件还没有封面");
         }
-        Path file = storage.pageFile(base.getDirRef(), 1);
-        if (!CoursewareWatermark.exists(file)) {
-            throw new BizException(404, "封面不存在");
+        try {
+            CoursewareScene scene = sceneForVersion(base);
+            byte[] jpg = sceneRenderer.renderPageJpg(scene, base, 0, 1280);
+            return CoursewareWatermark.stamp(jpg, "QIMINGAI · U" + UserContext.userId() + " · "
+                    + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")));
+        } catch (Exception e) {
+            Path file = storage.pageFile(base.getDirRef(), 1);
+            if (!CoursewareWatermark.exists(file)) {
+                throw new BizException(404, "封面不存在");
+            }
+            return CoursewareWatermark.stamp(file, "QIMINGAI · U" + UserContext.userId() + " · "
+                    + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")));
         }
-        return CoursewareWatermark.stamp(file, "QIMINGAI · U" + UserContext.userId() + " · "
-                + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd")));
     }
 
     // ---------------- 访问日志 ----------------
@@ -1180,6 +1252,7 @@ public class CoursewareService {
         CoursewareDocMeta meta = readMeta(version);
         normalizeMeta(meta, pageCount);
         VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, pageCount, content.overlays());
         String playToken = jwtUtil.generatePlayToken(UserContext.userId(), UserContext.orgId(),
                 version.getId(), null, playTokenMinutes);
         List<Map<String, Object>> pages = new ArrayList<>();
@@ -1203,12 +1276,39 @@ public class CoursewareService {
         view.put("pages", pages);
         view.put("notes", content.notes());
         view.put("summary", content.summary() == null ? "" : content.summary());
-        view.put("overlays", content.overlays());
+        view.put("overlays", deriveOverlays(scene));
+        view.put("scene", scene);
+        view.put("revision", version.getRevision() == null ? 0 : version.getRevision());
         view.put("pageTexts", meta.pageTexts);
         return view;
     }
 
     public record TextPageRequest(String title, List<String> bullets, Integer index) {
+    }
+
+    public record StructuredPageRequest(String title, List<String> bullets, Integer index, String layout,
+                                        CoursewareScene.Page page) {
+    }
+
+    /**
+     * 结构化新增页：支持前端模板 / 学科工具直接提交完整 scene 页面
+     */
+    public Map<String, Object> addStructuredPage(Long versionId, StructuredPageRequest request) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        String title = request == null ? null : trimToNull(request.title());
+        if (title == null) {
+            title = "新增页面";
+        }
+        title = truncateText(title, 40);
+        List<String> bullets = cleanBullets(request.bullets());
+        CoursewareScene.Page page = request != null && request.page() != null
+                ? request.page()
+                : sceneService.nativeTextPage(title, bullets, "classroom");
+        if (request != null && request.layout() != null && !request.layout().isBlank()) {
+            page.layout = truncateText(request.layout().trim(), 30);
+        }
+        return insertStructuredPage(versionId, request == null || request.index() == null ? null : request.index() - 1,
+                title, bullets, page);
     }
 
     public Map<String, Object> addTextPage(Long versionId, TextPageRequest request) {
@@ -1233,8 +1333,9 @@ public class CoursewareService {
         }
         int index = request.index() == null ? count + 1 : Math.max(1, Math.min(count + 1, request.index()));
         int[] ref = referenceSize(version.getDirRef(), count);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
         try {
-            insertTextPageAt(version, meta, content, index, title, bullets, ref, count);
+            insertTextPageAt(version, meta, content, scene, index, title, bullets, ref, count);
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -1261,6 +1362,7 @@ public class CoursewareService {
             throw new BizException("课件最多 300 页");
         }
         int insertAt = index == null ? count + 1 : Math.max(1, Math.min(count + 1, index));
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
         Path temp = null;
         try {
             temp = Files.createTempFile("cw-page-add-", ".jpg");
@@ -1272,7 +1374,8 @@ public class CoursewareService {
             meta.pageTexts.add(insertAt - 1, "");
             meta.media = shiftPageMapInsert(meta.media, insertAt);
             content.notes = shiftPageMapInsert(content.notes, insertAt);
-            content.overlays = shiftPageMapInsert(content.overlays, insertAt);
+            scene.pages.add(insertAt - 1, sceneService.imagePage());
+            content.scene = scene;
             version.setPageCount(count + 1);
             saveVersionEdits(version, meta, content);
             return editData(versionId);
@@ -1307,6 +1410,7 @@ public class CoursewareService {
         CoursewareDocMeta meta = readMeta(version);
         normalizeMeta(meta, count);
         VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
         Path temp = null;
         try {
             temp = Files.createTempFile("cw-page-replace-", ".jpg");
@@ -1316,7 +1420,13 @@ public class CoursewareService {
             Files.move(temp, storage.pageFile(version.getDirRef(), pageNo), StandardCopyOption.REPLACE_EXISTING);
             meta.pageTexts.set(pageNo - 1, "");
             meta.media.remove(String.valueOf(pageNo));
-            content.overlays.remove(String.valueOf(pageNo));
+            CoursewareScene.Page page = scene.pageAt(pageNo);
+            if (page != null) {
+                page.background.type = "image";
+                page.layout = "image";
+                page.elements = new ArrayList<>();
+            }
+            content.scene = scene;
             saveVersionEdits(version, meta, content);
             return editData(versionId);
         } catch (BizException e) {
@@ -1347,6 +1457,7 @@ public class CoursewareService {
         CoursewareDocMeta meta = readMeta(version);
         normalizeMeta(meta, count);
         VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
         try {
             Files.deleteIfExists(storage.pageFile(version.getDirRef(), pageNo));
             for (int n = pageNo + 1; n <= count; n++) {
@@ -1364,7 +1475,10 @@ public class CoursewareService {
         }
         meta.media = shiftPageMapDelete(meta.media, pageNo);
         content.notes = shiftPageMapDelete(content.notes, pageNo);
-        content.overlays = shiftPageMapDelete(content.overlays, pageNo);
+        if (pageNo - 1 < scene.pages.size()) {
+            scene.pages.remove(pageNo - 1);
+        }
+        content.scene = scene;
         version.setPageCount(count - 1);
         saveVersionEdits(version, meta, content);
         return editData(versionId);
@@ -1387,13 +1501,18 @@ public class CoursewareService {
         CoursewareDocMeta meta = readMeta(version);
         normalizeMeta(meta, count);
         VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
         try {
             Path a = storage.pageFile(version.getDirRef(), pageNo);
             Path b = storage.pageFile(version.getDirRef(), target);
             Path tmp = storage.versionDir(version.getDirRef()).resolve("p-swap-" + UUID.randomUUID().toString().replace("-", "") + ".jpg");
-            Files.move(a, tmp, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(b, a, StandardCopyOption.REPLACE_EXISTING);
-            Files.move(tmp, b, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(a)) {
+                Files.move(a, tmp, StandardCopyOption.REPLACE_EXISTING);
+                if (Files.exists(b)) {
+                    Files.move(b, a, StandardCopyOption.REPLACE_EXISTING);
+                }
+                Files.move(tmp, b, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (Exception e) {
             throw new BizException(500, "调整页序失败，请稍后重试");
         }
@@ -1402,9 +1521,194 @@ public class CoursewareService {
         meta.pageTexts.set(target - 1, textA);
         meta.media = swapPageMap(meta.media, pageNo, target);
         content.notes = swapPageMap(content.notes, pageNo, target);
-        content.overlays = swapPageMap(content.overlays, pageNo, target);
+        if (pageNo - 1 < scene.pages.size() && target - 1 < scene.pages.size()) {
+            CoursewareScene.Page tmpPage = scene.pages.get(pageNo - 1);
+            scene.pages.set(pageNo - 1, scene.pages.get(target - 1));
+            scene.pages.set(target - 1, tmpPage);
+        }
+        content.scene = scene;
         saveVersionEdits(version, meta, content);
         return editData(versionId);
+    }
+
+    /**
+     * 页面拖拽排序：order 为新顺序对应的旧页码数组（1-based）
+     */
+    public Map<String, Object> reorderPages(Long versionId, List<Integer> order) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        if (order == null || order.size() != count) {
+            throw new BizException("页序参数不完整，请刷新后重试");
+        }
+        Set<Integer> seen = new LinkedHashSet<>();
+        for (Integer no : order) {
+            if (no == null || no < 1 || no > count || !seen.add(no)) {
+                throw new BizException("页序参数不正确，请刷新后重试");
+            }
+        }
+        boolean same = true;
+        for (int i = 0; i < count; i++) {
+            if (order.get(i) != i + 1) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return editData(versionId);
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, count);
+        VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
+        Path dir = storage.versionDir(version.getDirRef());
+        Path tmpDir = dir.resolve("p-reorder-" + UUID.randomUUID().toString().replace("-", ""));
+        try {
+            Files.createDirectories(tmpDir);
+            for (int n = 1; n <= count; n++) {
+                Path src = storage.pageFile(version.getDirRef(), n);
+                if (Files.exists(src)) {
+                    Files.copy(src, tmpDir.resolve("old" + n + ".jpg"), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            for (int newNo = 1; newNo <= count; newNo++) {
+                int oldNo = order.get(newNo - 1);
+                Path from = tmpDir.resolve("old" + oldNo + ".jpg");
+                if (Files.exists(from)) {
+                    Files.copy(from, storage.pageFile(version.getDirRef(), newNo), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            storage.deleteDir(tmpDir);
+        } catch (Exception e) {
+            log.warn("reorder pages failed: {}", e.getMessage());
+            throw new BizException(500, "调整页序失败，请稍后重试");
+        }
+        meta.pageTexts = reorderList(meta.pageTexts, order);
+        meta.media = reorderMap(meta.media, order);
+        content.notes = reorderMap(content.notes, order);
+        scene.pages = reorderList(scene.pages, order);
+        content.scene = scene;
+        saveVersionEdits(version, meta, content);
+        return editData(versionId);
+    }
+
+    public Map<String, Object> duplicatePage(Long versionId, int pageNo) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        if (pageNo < 1 || pageNo > count) {
+            throw new BizException("页码超出范围");
+        }
+        if (count >= CoursewareScene.MAX_PAGES) {
+            throw new BizException("课件最多 300 页");
+        }
+        CoursewareDocMeta meta = readMeta(version);
+        normalizeMeta(meta, count);
+        VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
+        try {
+            shiftPagesUp(version.getDirRef(), count, pageNo + 1);
+            Path src = storage.pageFile(version.getDirRef(), pageNo);
+            if (Files.exists(src)) {
+                Files.copy(src, storage.pageFile(version.getDirRef(), pageNo + 1), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception e) {
+            log.warn("duplicate page file failed: {}", e.getMessage());
+            throw new BizException(500, "复制页面失败，请稍后重试");
+        }
+        String text = pageNo - 1 < meta.pageTexts.size() ? meta.pageTexts.get(pageNo - 1) : "";
+        meta.pageTexts.add(pageNo, text);
+        meta.media = shiftPageMapInsert(meta.media, pageNo + 1);
+        if (meta.media.containsKey(String.valueOf(pageNo))) {
+            meta.media.put(String.valueOf(pageNo + 1), meta.media.get(String.valueOf(pageNo)));
+        }
+        content.notes = shiftPageMapInsert(content.notes, pageNo + 1);
+        if (content.notes.containsKey(String.valueOf(pageNo))) {
+            content.notes.put(String.valueOf(pageNo + 1), content.notes.get(String.valueOf(pageNo)));
+        }
+        CoursewareScene.Page sourcePage = scene.pageAt(pageNo);
+        CoursewareScene.Page copy = new CoursewareScene.Page();
+        copy.id = sceneService.newId("pg");
+        if (sourcePage != null) {
+            copy.layout = sourcePage.layout;
+            copy.background.type = sourcePage.background.type;
+            copy.background.color = sourcePage.background.color;
+            copy.background.color2 = sourcePage.background.color2;
+            copy.background.angle = sourcePage.background.angle;
+            int z = 1;
+            for (CoursewareScene.Element el : sourcePage.elements) {
+                CoursewareScene.Element cloned = el.copy();
+                cloned.id = sceneService.newId("el");
+                cloned.z = z++;
+                copy.elements.add(cloned);
+            }
+        }
+        scene.pages.add(pageNo, copy);
+        content.scene = scene;
+        version.setPageCount(count + 1);
+        saveVersionEdits(version, meta, content);
+        return editData(versionId);
+    }
+
+    /**
+     * 插入一页结构化页面（AI 生成页 / 练习页等）：仍生成一张占位页图用于封面兜底，
+     * 实际编辑与播放使用传入的 scene 页面。
+     */
+    public Map<String, Object> insertStructuredPage(Long versionId, Integer afterPage, String title,
+                                                    List<String> bullets, CoursewareScene.Page customPage) {
+        CoursewareVersion version = requireEditableVersion(versionId);
+        CoursewareDocMeta meta = readMeta(version);
+        VersionContent content = contentSafe(version);
+        int count = version.getPageCount() == null ? 0 : version.getPageCount();
+        normalizeMeta(meta, count);
+        if (count >= CoursewareScene.MAX_PAGES) {
+            throw new BizException("课件最多 300 页");
+        }
+        int index = afterPage == null ? count + 1 : Math.max(1, Math.min(count + 1, afterPage + 1));
+        int[] ref = referenceSize(version.getDirRef(), count);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, count, content.overlays());
+        try {
+            insertTextPageAt(version, meta, content, scene, index, title, bullets, ref, count);
+            if (customPage != null) {
+                customPage.id = sceneService.newId("pg");
+                scene.pages.set(index - 1, customPage);
+                content.scene = scene;
+            }
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("insert structured page failed: {}", e.getMessage());
+            throw new BizException(500, "新增页面失败，请稍后重试");
+        }
+        saveVersionEdits(version, meta, content);
+        return editData(versionId);
+    }
+
+    private <T> List<T> reorderList(List<T> source, List<Integer> order) {
+        List<T> out = new ArrayList<>();
+        if (source == null) {
+            return out;
+        }
+        for (Integer oldNo : order) {
+            int idx = oldNo - 1;
+            if (idx >= 0 && idx < source.size()) {
+                out.add(source.get(idx));
+            }
+        }
+        return out;
+    }
+
+    private <T> Map<String, T> reorderMap(Map<String, T> source, List<Integer> order) {
+        Map<String, T> out = new LinkedHashMap<>();
+        if (source == null) {
+            return out;
+        }
+        for (int newIdx = 0; newIdx < order.size(); newIdx++) {
+            int oldNo = order.get(newIdx);
+            T value = source.get(String.valueOf(oldNo));
+            if (value != null) {
+                out.put(String.valueOf(newIdx + 1), value);
+            }
+        }
+        return out;
     }
 
     public record MediaFile(Path path, String contentType) {
@@ -1538,6 +1842,7 @@ public class CoursewareService {
         CoursewareDocMeta meta = readMeta(version);
         normalizeMeta(meta, originalCount);
         VersionContent content = contentSafe(version);
+        CoursewareScene scene = sceneService.ensureScene(content.scene, originalCount, content.overlays());
         int[] ref = referenceSize(version.getDirRef(), originalCount);
         int applied = 0;
         List<AiChange> newPages = new ArrayList<>();
@@ -1568,12 +1873,14 @@ public class CoursewareService {
                 if (!List.of("TOP", "BOTTOM", "CENTER").contains(style)) {
                     style = "BOTTOM";
                 }
-                String key = String.valueOf(page);
-                List<PageOverlay> list = content.overlays().computeIfAbsent(key, k -> new ArrayList<>());
-                if (list.size() >= 20) {
-                    list.remove(0);
+                CoursewareScene.Page target = scene.pageAt(page);
+                if (target == null) {
+                    continue;
                 }
-                list.add(overlayForStyle(text, style));
+                if (target.elements.size() >= CoursewareScene.MAX_ELEMENTS_PER_PAGE) {
+                    target.elements.remove(0);
+                }
+                target.elements.add(overlayElementForStyle(text, style, target));
                 applied++;
             } else if ("NEW_PAGE".equals(type)) {
                 newPages.add(ch);
@@ -1599,7 +1906,7 @@ public class CoursewareService {
             int after = ch.afterPage() == null ? originalCount : Math.max(1, Math.min(originalCount, ch.afterPage()));
             int index = Math.min(currentCount + 1, after + 1);
             try {
-                insertTextPageAt(version, meta, content, index, title, bullets, ref, currentCount);
+                insertTextPageAt(version, meta, content, scene, index, title, bullets, ref, currentCount);
                 currentCount++;
                 applied++;
             } catch (Exception e) {
@@ -1607,6 +1914,7 @@ public class CoursewareService {
                 throw new BizException(500, "AI 补充页生成失败，请稍后重试");
             }
         }
+        content.scene = scene;
         saveVersionEdits(version, meta, content);
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("versionId", version.getId());
@@ -1765,7 +2073,7 @@ public class CoursewareService {
         return views;
     }
 
-    private CoursewareVersion requireEditableVersion(Long versionId) {
+    public CoursewareVersion requireEditableVersion(Long versionId) {
         CoursewareVersion version = requireVersion(versionId);
         Courseware courseware = requireCourseware(version.getCoursewareId());
         boolean owner = Objects.equals(version.getCreatedBy(), UserContext.userId())
@@ -1779,7 +2087,7 @@ public class CoursewareService {
         return version;
     }
 
-    private void requirePlayerAccess(CoursewareVersion version, Courseware courseware) {
+    public void requirePlayerAccess(CoursewareVersion version, Courseware courseware) {
         String role = UserContext.get().role();
         if ("PARENT".equals(role) || !hasCoursewareAccess()) {
             throw new BizException(403, "当前角色未开通课件库菜单权限，请联系校长在「系统设置 · 角色与权限」中开启");
@@ -1807,7 +2115,122 @@ public class CoursewareService {
                 overlays.put(entry.getKey(), new ArrayList<>(entry.getValue() == null ? List.of() : entry.getValue()));
             }
         }
-        return new VersionContent(raw == null || raw.summary() == null ? "" : raw.summary(), notes, overlays);
+        VersionContent out = new VersionContent(raw == null || raw.summary() == null ? "" : raw.summary(), notes, overlays);
+        out.scene = raw == null ? null : raw.scene;
+        return out;
+    }
+
+    /**
+     * 从 scene 派生旧的 overlays 结构，保证 AI 建议、旧审核页等读取方兼容
+     */
+    private Map<String, List<PageOverlay>> deriveOverlays(CoursewareScene scene) {
+        Map<String, List<PageOverlay>> out = new LinkedHashMap<>();
+        if (scene == null || scene.pages == null) {
+            return out;
+        }
+        for (int i = 0; i < scene.pages.size(); i++) {
+            CoursewareScene.Page page = scene.pages.get(i);
+            if (page == null || page.elements == null) {
+                continue;
+            }
+            List<PageOverlay> list = new ArrayList<>();
+            for (CoursewareScene.Element el : page.elements) {
+                if (el == null || !"text".equals(el.type) || !el.visible
+                        || el.text == null || el.text.isBlank()) {
+                    continue;
+                }
+                list.add(new PageOverlay(el.id, el.text, el.x, el.y, el.w, el.fontSize,
+                        stripHash(el.color), stripHash(el.bg), el.bold));
+                if (list.size() >= 40) {
+                    break;
+                }
+            }
+            if (!list.isEmpty()) {
+                out.put(String.valueOf(i + 1), list);
+            }
+        }
+        return out;
+    }
+
+    private String stripHash(String hex) {
+        if (hex == null) {
+            return "";
+        }
+        String v = hex.trim();
+        return v.startsWith("#") ? v.substring(1) : v;
+    }
+
+    private void syncMetaTextsFromScene(CoursewareDocMeta meta, CoursewareScene scene) {
+        if (meta == null || scene == null || scene.pages == null) {
+            return;
+        }
+        for (int i = 0; i < scene.pages.size() && i < meta.pageTexts.size(); i++) {
+            CoursewareScene.Page page = scene.pages.get(i);
+            if (page == null || (page.background != null && "image".equals(page.background.type))) {
+                continue;
+            }
+            String text = sceneService.pageText(page);
+            if (text != null && !text.isBlank()) {
+                meta.pageTexts.set(i, truncateText(text, 2000));
+            }
+        }
+    }
+
+    private CoursewareScene readTempScene(String token, int pages) {
+        if (token == null || !token.matches("[a-zA-Z0-9]{8,64}")) {
+            return null;
+        }
+        Path file = storage.tempPages(token).resolve("scene.json");
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            CoursewareScene scene = objectMapper.readValue(Files.readString(file), CoursewareScene.class);
+            return sceneService.ensureScene(scene, pages, null);
+        } catch (Exception e) {
+            log.warn("read temp scene failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private CoursewareScene.Element overlayElementForStyle(String text, String style, CoursewareScene.Page target) {
+        int z = 1;
+        for (CoursewareScene.Element el : target.elements) {
+            z = Math.max(z, el.z + 1);
+        }
+        CoursewareScene.Element el = new CoursewareScene.Element();
+        el.id = sceneService.newId("el");
+        el.type = "text";
+        el.name = "AI 文字贴片";
+        el.text = text;
+        el.color = "#FFFFFF";
+        el.bg = "#0F172A";
+        el.fontSize = 2.6;
+        el.align = "center";
+        el.valign = "middle";
+        el.z = z;
+        switch (style == null ? "BOTTOM" : style) {
+            case "TOP" -> {
+                el.x = 8;
+                el.y = 6;
+                el.w = 84;
+                el.h = 9;
+            }
+            case "CENTER" -> {
+                el.x = 14;
+                el.y = 40;
+                el.w = 72;
+                el.h = 12;
+                el.fontSize = 3.0;
+            }
+            default -> {
+                el.x = 8;
+                el.y = 80;
+                el.w = 84;
+                el.h = 9;
+            }
+        }
+        return el;
     }
 
     private Map<String, String> sanitizeNotes(Map<String, String> notes, int pageCount) {
@@ -1882,11 +2305,17 @@ public class CoursewareService {
 
     private void saveVersionEdits(CoursewareVersion version, CoursewareDocMeta meta, VersionContent content) {
         try {
+            if (content.scene != null) {
+                content.scene = sceneService.sanitize(content.scene, version.getPageCount() == null ? 0 : version.getPageCount());
+                content.overlays = deriveOverlays(content.scene);
+            }
+            content.revision = null;
             version.setMetaJson(objectMapper.writeValueAsString(meta));
             version.setContentJson(objectMapper.writeValueAsString(content));
         } catch (Exception e) {
             throw new BizException(500, "课件内容保存失败");
         }
+        version.setRevision((version.getRevision() == null ? 0 : version.getRevision()) + 1);
         version.setUpdatedAt(LocalDateTime.now());
         versionMapper.updateById(version);
     }
@@ -1923,10 +2352,12 @@ public class CoursewareService {
     }
 
     private void insertTextPageAt(CoursewareVersion version, CoursewareDocMeta meta, VersionContent content,
-                                  int index, String title, List<String> bullets, int[] ref, int count) throws Exception {
+                                  CoursewareScene scene, int index, String title, List<String> bullets,
+                                  int[] ref, int count) throws Exception {
         Path dir = storage.versionDir(version.getDirRef());
         Path temp = dir.resolve("p-new-" + UUID.randomUUID().toString().replace("-", "") + ".jpg");
         try {
+            // 兼容旧封面 / 兜底页图：仍生成一张占位图；新编辑器与授课器按 scene 的结构化页面渲染
             CoursewarePageRenderer.render(temp, title, bullets, ref[0], ref[1], pageFontPath);
             shiftPagesUp(version.getDirRef(), count, index);
             Files.move(temp, storage.pageFile(version.getDirRef(), index), StandardCopyOption.REPLACE_EXISTING);
@@ -1940,7 +2371,8 @@ public class CoursewareService {
         meta.pageTexts.add(index - 1, buildPageText(title, bullets));
         meta.media = shiftPageMapInsert(meta.media, index);
         content.notes = shiftPageMapInsert(content.notes, index);
-        content.overlays = shiftPageMapInsert(content.overlays, index);
+        scene.pages.add(index - 1, sceneService.nativeTextPage(title, bullets, scene.theme));
+        content.scene = scene;
         version.setPageCount(count + 1);
     }
 
@@ -2311,7 +2743,7 @@ public class CoursewareService {
         return courseware;
     }
 
-    private CoursewareVersion requireVersion(Long id) {
+    public CoursewareVersion requireVersion(Long id) {
         CoursewareVersion version = id == null ? null : versionMapper.selectById(id);
         if (version == null) {
             throw new BizException(404, "课件版本不存在");
@@ -2319,7 +2751,17 @@ public class CoursewareService {
         return version;
     }
 
-    private boolean canManage(Courseware courseware) {
+    public CoursewareScene sceneForVersion(CoursewareVersion version) {
+        VersionContent content = contentSafe(version);
+        int pageCount = version.getPageCount() == null ? 0 : version.getPageCount();
+        return sceneService.ensureScene(content.scene, pageCount, content.overlays());
+    }
+
+    public VersionContent contentForVersion(CoursewareVersion version) {
+        return contentSafe(version);
+    }
+
+    public boolean canManage(Courseware courseware) {
         if (courseware == null) {
             return false;
         }

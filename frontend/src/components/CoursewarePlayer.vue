@@ -12,6 +12,7 @@
         </div>
         <div class="cw-actions">
           <button class="cw-btn" :class="{ on: boardMode }" @click="toggleBoard">{{ boardMode ? '收起批注' : '白板批注' }}</button>
+          <button class="cw-btn" :class="{ on: statsOpen }" @click="toggleStats">{{ statsOpen ? '收起统计' : '答题统计' }}</button>
           <button class="cw-btn" @click="notesOpen = !notesOpen">{{ notesOpen ? '收起备注' : '讲授备注' }}</button>
           <button class="cw-btn" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏授课' }}</button>
           <button class="cw-btn ghost" @click="close">退出授课</button>
@@ -21,14 +22,10 @@
       <div class="cw-stage">
         <button class="cw-nav prev" aria-label="上一页" @click="prev">‹</button>
         <div ref="canvasBox" class="cw-canvas" @click="onCanvasClick" @dblclick="toggleFullscreen">
-          <div v-if="imgUrl" class="cw-page-frame" :class="{ annotating: boardMode }" :style="frameStyle">
-            <img :key="imgUrl" :src="imgUrl" alt="课件页面" draggable="false"
-                 @error="onImgError" @load="onImgLoad" />
-            <div class="cw-overlays" aria-hidden="true">
-              <div v-for="ov in pageOverlays" :key="ov.id" class="cw-text-overlay" :style="overlayStyle(ov)">
-                {{ ov.text }}
-              </div>
-            </div>
+          <div v-if="data?.scene" class="cw-page-frame" :class="{ annotating: boardMode }" :style="frameStyle">
+            <SceneRenderer :scene="data.scene" :page-index="page - 1" :version-id="data.versionId"
+                           :play-token="data.playToken" mode="play" interactive
+                           :quiz-state="quizState" @quiz-select="onQuizSelect" />
             <canvas ref="boardCanvas" class="cw-board" :class="{ active: boardMode, lasering: tool === 'laser' }"
                     @pointerdown="onBoardPointerDown" @pointermove="onBoardPointerMove"
                     @pointerup="onBoardPointerUp" @pointercancel="onBoardPointerUp" @pointerleave="onBoardPointerUp"
@@ -123,6 +120,29 @@
           </button>
         </div>
       </aside>
+
+      <aside v-if="statsOpen" class="cw-notes cw-stats">
+        <div class="cw-notes-head">
+          <b>课堂答题统计</b>
+          <button class="cw-btn small ghost" @click="statsOpen = false">收起</button>
+        </div>
+        <div v-if="statsLoading" class="cw-tip">正在加载答题统计…</div>
+        <div v-else-if="!quizStats?.questions?.length" class="cw-note-text">当前课件还没有互动测验题。</div>
+        <template v-else>
+          <div class="cw-stat-total">共 {{ quizStats.totalResponses || 0 }} 人次作答 · 数据实时更新</div>
+          <div v-for="q in quizStats.questions" :key="q.pageNo + '#' + q.elementId" class="cw-stat-card">
+            <div class="cw-stat-head" @click="goto(q.pageNo)">
+              <b>P{{ q.pageNo }} · {{ q.question }}</b>
+              <span class="cw-stat-rate" :class="{ good: q.correctRate >= 60 }">正确率 {{ q.correctRate }}%（{{ q.correct }}/{{ q.total }}）</span>
+            </div>
+            <div v-for="(opt, oi) in q.options" :key="oi" class="cw-stat-opt">
+              <span class="cw-stat-opt-text">{{ letterOf(oi) }}. {{ opt }}</span>
+              <span class="cw-stat-bar"><i :style="{ width: barWidth(q, oi) }"></i></span>
+              <em>{{ q.optionCounts?.[String(oi)] || 0 }}</em>
+            </div>
+          </div>
+        </template>
+      </aside>
     </div>
   </Teleport>
 </template>
@@ -130,6 +150,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api } from '../api'
+import SceneRenderer from './SceneRenderer.vue'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -151,12 +172,14 @@ const noteDraft = ref('')
 const summary = ref('')
 const notesOpen = ref(false)
 const blurred = ref(false)
-const imgLoaded = ref(false)
 const errorText = ref('')
-const retried = ref(false)
 const fullscreen = ref(false)
 const saving = ref(false)
 const savedTip = ref('')
+const statsOpen = ref(false)
+const statsLoading = ref(false)
+const quizStats = ref(null)
+const quizState = reactive({})
 const tick = ref(0)
 const nowLabel = ref('')
 const startedAt = Date.now()
@@ -165,7 +188,6 @@ let reportedPage = 0
 
 // 画布适配
 const canvasBox = ref(null)
-const imgNatural = reactive({ w: 0, h: 0 })
 const canvasSize = reactive({ w: 0, h: 0 })
 let canvasObserver = null
 
@@ -201,20 +223,62 @@ const watermarkText = computed(() => {
   return [mark.name, mark.phoneTail ? `****${mark.phoneTail}` : '', nowLabel.value || mark.time, mark.code]
     .filter(Boolean).join('  ')
 })
-const imgUrl = computed(() => {
-  const item = data.value?.pages?.[page.value - 1]
-  if (!item || !data.value?.playToken) return ''
-  return api.coursewarePageUrl(item.url, data.value.playToken)
-})
-const pageOverlays = computed(() => data.value?.overlays?.[String(page.value)] || [])
 const frameStyle = computed(() => {
-  if (!imgNatural.w || !imgNatural.h || !canvasSize.w || !canvasSize.h) return { width: '0px', height: '0px' }
-  const scale = Math.min(canvasSize.w / imgNatural.w, canvasSize.h / imgNatural.h)
+  if (!data.value?.scene || !canvasSize.w || !canvasSize.h) return { width: '0px', height: '0px' }
+  const ratio = (data.value.scene.width || 1280) / (data.value.scene.height || 720)
+  let w = canvasSize.w
+  let h = w / ratio
+  if (h > canvasSize.h) { h = canvasSize.h; w = h * ratio }
   return {
-    width: `${Math.max(80, Math.round(imgNatural.w * scale))}px`,
-    height: `${Math.max(45, Math.round(imgNatural.h * scale))}px`
+    width: `${Math.max(80, Math.round(w))}px`,
+    height: `${Math.max(45, Math.round(h))}px`
   }
 })
+const currentPage = computed(() => data.value?.scene?.pages?.[page.value - 1] || null)
+const letterOf = (idx) => String.fromCharCode(65 + Number(idx || 0))
+const barWidth = (q, oi) => {
+  const count = q.optionCounts?.[String(oi)] || 0
+  return `${q.total ? Math.round((count / q.total) * 100) : 0}%`
+}
+const onQuizSelect = async (elementId, idx, selected) => {
+  if (!data.value || !currentPage.value) return
+  if (quizState[elementId]?.answered) return
+  const el = currentPage.value.elements?.find((e) => e.id === elementId)
+  if (!el) return
+  const answers = Array.isArray(selected) ? selected : [idx]
+  const correct = answers.length === 1 && answers[0] === el.answer
+  quizState[elementId] = { selected: answers, correct, answered: true, revealAnswer: true }
+  try {
+    await api.submitCoursewareQuizResponse(data.value.versionId, {
+      pageNo: page.value, elementId, answers
+    })
+  } catch (e) {
+    /* 答题统计失败不影响授课 */
+  }
+}
+const toggleStats = async () => {
+  statsOpen.value = !statsOpen.value
+  if (!statsOpen.value || !data.value?.versionId) return
+  statsLoading.value = true
+  try {
+    quizStats.value = await api.coursewareQuizStats(data.value.versionId)
+  } catch (e) {
+    errorText.value = e.message
+  } finally {
+    statsLoading.value = false
+  }
+}
+const syncBoardCanvas = () => {
+  const canvas = boardCanvas.value
+  if (!canvas) return
+  const w = Math.round(data.value?.scene?.width || 1280)
+  const h = Math.round(data.value?.scene?.height || 720)
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  redrawBoard()
+}
 
 const measureCanvasBox = () => {
   if (!canvasBox.value) return
@@ -237,21 +301,6 @@ const mediaUrl = computed(() => {
   return api.coursewarePageUrl(item.url, data.value.playToken)
 })
 const pageStrokes = computed(() => annotations[String(page.value)] || [])
-
-const overlayStyle = (ov) => ({
-  left: `${ov.x || 0}%`,
-  top: `${ov.y || 0}%`,
-  width: `${ov.w || 40}%`,
-  fontSize: `${ov.fontSize || 2.8}cqw`,
-  color: `#${ov.color || 'FFFFFF'}`,
-  background: ov.bg ? `#${ov.bg}D9` : 'transparent',
-  fontWeight: ov.bold ? 700 : 500,
-  padding: ov.bg ? '0.45em 0.65em' : '0.12em 0.28em',
-  borderRadius: '0.35em',
-  lineHeight: 1.35,
-  whiteSpace: 'pre-wrap',
-  boxSizing: 'border-box'
-})
 
 const markStyle = (index) => {
   const col = (index - 1) % 3
@@ -298,14 +347,15 @@ const loadAnnotations = async () => {
 const load = async () => {
   data.value = null
   errorText.value = ''
-  retried.value = false
-  imgLoaded.value = false
   page.value = 1
   jumpTo.value = 1
   boardMode.value = false
   tool.value = 'pen'
   mediaOpen.value = false
   mediaIndex.value = 0
+  statsOpen.value = false
+  quizStats.value = null
+  Object.keys(quizState).forEach((key) => { delete quizState[key] })
   laser.visible = false
   Object.keys(annotations).forEach((key) => { delete annotations[key] })
   saveAnnotations.value = false
@@ -316,11 +366,10 @@ const load = async () => {
     summary.value = payload.summary || ''
     noteDraft.value = notes.value['1'] || ''
     reportedPage = 0
-    imgNatural.w = 0
-    imgNatural.h = 0
     emit('load', payload)
     await nextTick()
     observeCanvasBox()
+    syncBoardCanvas()
     loadAnnotations()
   } catch (e) {
     errorText.value = e.message
@@ -349,54 +398,18 @@ const saveNote = async () => {
   }
 }
 
-const onImgError = async () => {
-  if (retried.value) {
-    errorText.value = '页面加载失败，请退出后重新打开课件'
-    data.value = null
-    return
-  }
-  retried.value = true
-  try {
-    const payload = await api.playCourseware(props.coursewareId, props.versionId || undefined, props.preview)
-    const current = page.value
-    data.value = payload
-    notes.value = payload.notes || {}
-    page.value = current
-  } catch (e) {
-    errorText.value = e.message
-    data.value = null
-  }
-}
-
-const onImgLoad = (event) => {
-  imgLoaded.value = true
-  const img = event.target
-  const canvas = boardCanvas.value
-  if (canvas && img?.naturalWidth) {
-    canvas.width = img.naturalWidth
-    canvas.height = img.naturalHeight
-  }
-  if (img?.naturalWidth) {
-    imgNatural.w = img.naturalWidth
-    imgNatural.h = img.naturalHeight
-  }
-  measureCanvasBox()
-  redrawBoard()
-}
-
 const goto = (target) => {
   const value = Number(target || 1)
   if (!total.value) return
   page.value = Math.min(total.value, Math.max(1, value))
   jumpTo.value = page.value
-  imgLoaded.value = false
   currentStroke = null
   laser.visible = false
   mediaOpen.value = false
   mediaIndex.value = 0
   syncNoteDraft()
   report()
-  if (notesOpen.value) nextTick()
+  nextTick(() => { syncBoardCanvas(); redrawBoard() })
 }
 
 const prev = () => goto(page.value - 1)
@@ -438,17 +451,7 @@ const toggleBoard = () => {
   boardMode.value = !boardMode.value
   if (boardMode.value) {
     tool.value = 'pen'
-    nextTick(() => {
-      const img = playerEl.value?.querySelector('.cw-page-frame img')
-      const canvas = boardCanvas.value
-      if (canvas && img?.naturalWidth) {
-        if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
-          canvas.width = img.naturalWidth
-          canvas.height = img.naturalHeight
-        }
-        redrawBoard()
-      }
-    })
+    nextTick(() => { syncBoardCanvas(); redrawBoard() })
   } else {
     currentStroke = null
     laser.visible = false
@@ -644,7 +647,8 @@ const onKey = (event) => {
     event.preventDefault()
     prev()
   } else if (event.key === 'Escape') {
-    if (notesOpen.value) notesOpen.value = false
+    if (statsOpen.value) statsOpen.value = false
+    else if (notesOpen.value) notesOpen.value = false
     else if (boardMode.value) boardMode.value = false
     else close()
   } else if ((event.ctrlKey || event.metaKey) && ['p', 's'].includes(event.key.toLowerCase())) {
@@ -671,20 +675,17 @@ watch(() => props.visible, (open) => {
   }
 })
 
-// 预加载下一页，翻页时不闪白
-watch(imgUrl, () => {
-  const nextPage = data.value?.pages?.[page.value]
-  if (nextPage && data.value?.playToken) {
-    const image = new Image()
-    image.src = api.coursewarePageUrl(nextPage.url, data.value.playToken)
-  }
-})
-
+// 预加载下一页的原页图背景，翻页时不闪白
 watch(page, () => {
   syncNoteDraft()
   laser.visible = false
   currentStroke = null
-  nextTick(() => redrawBoard())
+  nextTick(() => { syncBoardCanvas(); redrawBoard() })
+  const nextPage = data.value?.scene?.pages?.[page.value]
+  if (nextPage?.background?.type === 'image' && data.value?.playToken) {
+    const image = new Image()
+    image.src = api.coursewarePageUrl(`/api/coursewares/pages/${data.value.versionId}/${page.value + 1}`, data.value.playToken)
+  }
 })
 
 const teardown = () => {
@@ -789,6 +790,17 @@ defineExpose({ load })
 .cw-note-item.on { border-color: rgba(46,125,91,.7); background: rgba(46,125,91,.22); color: var(--on-dark); }
 .cw-note-item b { flex: none; font-size: 11px; color: var(--sidebar-muted); }
 .cw-note-item span { font-size: 12px; line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cw-stat-total { font-size: 11.5px; color: #9DB0A8; margin-bottom: 10px; }
+.cw-stat-card { border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.04); border-radius: 9px; padding: 9px 10px; margin-bottom: 9px; display: flex; flex-direction: column; gap: 5px; }
+.cw-stat-head { display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
+.cw-stat-head b { font-size: 12px; color: #F2F7F4; line-height: 1.45; }
+.cw-stat-rate { font-size: 11px; color: #FCA5A5; }
+.cw-stat-rate.good { color: #86EFAC; }
+.cw-stat-opt { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #CBD9D3; }
+.cw-stat-opt-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cw-stat-bar { width: 74px; height: 6px; border-radius: 999px; background: rgba(255,255,255,.12); overflow: hidden; flex: none; }
+.cw-stat-bar i { display: block; height: 100%; background: #5EEAD4; border-radius: 999px; }
+.cw-stat-opt em { flex: none; width: 20px; text-align: right; font-style: normal; color: #9DB0A8; }
 @media (max-width: 760px) {
   .cw-bar { padding: 10px 10px; }
   .cw-head b { max-width: 34vw; font-size: 14px; }

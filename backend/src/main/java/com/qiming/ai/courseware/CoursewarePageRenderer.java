@@ -152,7 +152,7 @@ public final class CoursewarePageRenderer {
         return lines;
     }
 
-    private static Font baseFont(String configuredPath) {
+    public static Font baseFont(String configuredPath) {
         List<String> candidates = new ArrayList<>();
         if (configuredPath != null && !configuredPath.isBlank()) {
             candidates.add(configuredPath);

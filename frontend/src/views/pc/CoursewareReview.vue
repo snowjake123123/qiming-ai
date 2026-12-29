@@ -124,13 +124,11 @@
               <span class="small muted">v{{ compare.item.baseVersionNo || '-' }} · {{ compare.base?.pageCount || 0 }} 页</span>
             </div>
             <div class="compare-canvas">
-              <div v-if="compareImage('base')" class="compare-page" :style="pageStyles.base">
-                <img :src="compareImage('base')" alt="基线页" @load="onCompareImgLoad('base', $event)" />
-                <div class="compare-overlays">
-                  <div v-for="ov in overlaysFor('base')" :key="ov.id" class="compare-ov" :style="overlayStyle(ov)">{{ ov.text }}</div>
-                </div>
+              <div v-if="compare.base?.scene && compare.page <= compare.base.pageCount" class="compare-page">
+                <SceneRenderer :scene="compare.base.scene" :page-index="compare.page - 1"
+                               :version-id="compare.base.versionId" :play-token="compare.base.playToken" mode="review" />
               </div>
-              <div v-else class="compare-empty">基线版本暂无页图</div>
+              <div v-else class="compare-empty">基线版本暂无此页</div>
             </div>
             <div class="compare-note small">
               <b>基线备注：</b>{{ compare.base?.notes?.[String(compare.page)] || '—' }}
@@ -142,16 +140,40 @@
               <span class="small muted">v{{ compare.item.versionNo }} · {{ compare.mine?.pageCount || 0 }} 页 · {{ compare.item.teacherName }}</span>
             </div>
             <div class="compare-canvas">
-              <div v-if="compareImage('mine')" class="compare-page" :style="pageStyles.mine">
-                <img :src="compareImage('mine')" alt="改版页" @load="onCompareImgLoad('mine', $event)" />
-                <div class="compare-overlays">
-                  <div v-for="ov in overlaysFor('mine')" :key="ov.id" class="compare-ov" :style="overlayStyle(ov)">{{ ov.text }}</div>
-                </div>
+              <div v-if="compare.mine?.scene && compare.page <= compare.mine.pageCount" class="compare-page">
+                <SceneRenderer :scene="compare.mine.scene" :page-index="compare.page - 1"
+                               :version-id="compare.mine.versionId" :play-token="compare.mine.playToken" mode="review" />
               </div>
-              <div v-else class="compare-empty">改版页加载中…</div>
+              <div v-else class="compare-empty">{{ compare.page > (compare.mine?.pageCount || 0) ? '本版已删除该页' : '改版页加载中…' }}</div>
             </div>
             <div class="compare-note small">
               <b>改版备注：</b>{{ compare.mine?.notes?.[String(compare.page)] || '—' }}
+            </div>
+          </div>
+        </div>
+
+        <div v-if="compare.diff" class="review-diff">
+          <div class="review-diff-head">
+            <b>改动明细</b>
+            <span class="small muted">
+              共 {{ compare.diff.summary.totalChanges }} 处变化：修改 {{ compare.diff.summary.changedPages }} 页 · 新增 {{ compare.diff.summary.addedPages }} 页 · 删除 {{ compare.diff.summary.removedPages }} 页
+            </span>
+          </div>
+          <div v-if="compare.diff.mineSummary" class="small" style="color: var(--ink-2)">改版说明：{{ compare.diff.mineSummary }}</div>
+          <div class="review-diff-list">
+            <button v-for="p in compare.diff.pages.filter(x => x.status !== 'same')" :key="p.pageNo"
+                    class="review-diff-row" :class="{ on: compare.page === p.pageNo }" @click="compare.page = p.pageNo">
+              <b>第 {{ p.pageNo }} 页</b>
+              <span class="tag" :class="p.status === 'added' ? 'tag-jade' : (p.status === 'removed' ? 'tag-cinnabar' : 'tag-amber')">
+                {{ { added: '新增', removed: '删除', changed: '修改' }[p.status] }}
+              </span>
+              <span class="review-diff-changes">{{ p.changes.join('；') }}</span>
+            </button>
+            <div v-if="!compare.diff.pages.some(x => x.status !== 'same')" class="small muted">与基线相比没有页面改动</div>
+          </div>
+          <div v-if="compare.diff.notes?.length" class="review-note-diffs">
+            <div v-for="n in compare.diff.notes" :key="n.pageNo" class="small">
+              <b>第 {{ n.pageNo }} 页备注：</b>{{ n.base || '—' }} → {{ n.mine || '—' }}
             </div>
           </div>
         </div>
@@ -186,6 +208,7 @@ import { api } from '../../api'
 import Drawer from '../../components/Drawer.vue'
 import Toast from '../../components/Toast.vue'
 import ModuleTabs from '../../components/ModuleTabs.vue'
+import SceneRenderer from '../../components/SceneRenderer.vue'
 
 const moduleTabs = [
   { label: '课件库', to: '/pc/coursewares' },
@@ -201,9 +224,8 @@ const stats = ref({})
 const tab = ref('pending')
 const compare = reactive({
   open: false, item: null, base: null, mine: null, page: 1,
-  comment: '', setAsBase: true, saving: false
+  comment: '', setAsBase: true, saving: false, diff: null
 })
-const pageStyles = reactive({ base: {}, mine: {} })
 
 const notify = (text) => {
   toast.value = text
@@ -234,45 +256,6 @@ const loadHistory = async () => {
   }
 }
 
-const compareImage = (side) => {
-  const payload = side === 'base' ? compare.base : compare.mine
-  if (!payload) return ''
-  const item = payload.pages?.[compare.page - 1]
-  if (!item) return ''
-  return api.coursewarePageUrl(item.url, payload.playToken)
-}
-
-const onCompareImgLoad = (side, event) => {
-  const img = event.target
-  const box = img.closest('.compare-canvas')
-  if (!img?.naturalWidth || !box || !box.clientWidth || !box.clientHeight) return
-  const scale = Math.min(box.clientWidth / img.naturalWidth, box.clientHeight / img.naturalHeight)
-  pageStyles[side] = {
-    width: `${Math.max(60, Math.round(img.naturalWidth * scale))}px`,
-    height: `${Math.max(40, Math.round(img.naturalHeight * scale))}px`
-  }
-}
-
-const overlaysFor = (side) => {
-  const payload = side === 'base' ? compare.base : compare.mine
-  if (!payload) return []
-  return payload.overlays?.[String(compare.page)] || []
-}
-
-const overlayStyle = (ov) => ({
-  left: `${ov.x || 0}%`,
-  top: `${ov.y || 0}%`,
-  width: `${ov.w || 40}%`,
-  fontSize: `${ov.fontSize || 2.8}cqw`,
-  color: `#${ov.color || 'FFFFFF'}`,
-  background: ov.bg ? `#${ov.bg}D9` : 'transparent',
-  fontWeight: ov.bold ? 700 : 500,
-  padding: ov.bg ? '0.45em 0.65em' : '0.12em 0.28em',
-  borderRadius: '0.35em',
-  lineHeight: 1.35,
-  whiteSpace: 'pre-wrap',
-  boxSizing: 'border-box'
-})
 
 const openCompare = async (item, rejectMode) => {
   compare.open = true
@@ -282,12 +265,14 @@ const openCompare = async (item, rejectMode) => {
   compare.setAsBase = true
   compare.base = null
   compare.mine = null
+  compare.diff = null
   try {
-    const requests = [api.playCourseware(item.coursewareId, item.versionId)]
+    const requests = [api.playCourseware(item.coursewareId, item.versionId), api.coursewareVersionDiff(item.versionId)]
     if (item.baseVersionId) requests.push(api.playCourseware(item.coursewareId, item.baseVersionId))
     const results = await Promise.all(requests)
     compare.mine = results[0]
-    compare.base = results[1] || null
+    compare.diff = results[1]
+    compare.base = results[2] || null
     if (rejectMode) compare.setAsBase = false
   } catch (e) {
     notify(e.message)
@@ -374,11 +359,17 @@ onMounted(async () => {
 .compare-col { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--paper-2, #F7F4EC); }
 .compare-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; background: var(--card); border-bottom: 1px solid var(--line); }
 .compare-head b { font-size: 13px; color: var(--pine-deep); }
-.compare-canvas { aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; background: #10161A; overflow: hidden; }
-.compare-page { position: relative; flex: none; container-type: inline-size; line-height: 0; }
-.compare-page img { width: 100%; height: 100%; object-fit: fill; display: block; }
-.compare-overlays { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.compare-ov { position: absolute; }
+.compare-canvas { aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; background: #10161A; overflow: hidden; }
+.compare-page { position: relative; width: 100%; height: 100%; flex: none; line-height: 0; }
+.review-diff { border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--paper-2, #F7F4EC); padding: 9px 11px; display: flex; flex-direction: column; gap: 6px; }
+.review-diff-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.review-diff-head b { font-size: 13px; color: var(--pine-deep); }
+.review-diff-list { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+.review-diff-row { display: flex; align-items: flex-start; gap: 6px; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 4px 5px; cursor: pointer; font-size: 11.5px; color: var(--ink-2); font-family: inherit; }
+.review-diff-row:hover, .review-diff-row.on { background: #fff; border-color: var(--line); }
+.review-diff-row b { flex: none; color: var(--ink); }
+.review-diff-changes { flex: 1; line-height: 1.5; }
+.review-note-diffs { display: flex; flex-direction: column; gap: 3px; border-top: 1px dashed var(--line); padding-top: 5px; }
 .compare-empty { color: var(--sidebar-muted); font-size: 12px; }
 .compare-note { padding: 8px 11px; min-height: 46px; max-height: 92px; overflow-y: auto; color: var(--ink-2); line-height: 1.55; }
 .check { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); }

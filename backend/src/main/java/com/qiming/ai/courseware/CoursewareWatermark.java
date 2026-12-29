@@ -29,6 +29,30 @@ public final class CoursewareWatermark {
             if (source == null) {
                 throw new BizException(500, "课件页图读取失败");
             }
+            return stampImage(source, mark);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(500, "课件页图生成失败：" + e.getMessage());
+        }
+    }
+
+    public static byte[] stamp(byte[] imageBytes, String mark) {
+        try {
+            BufferedImage source = ImageIO.read(new java.io.ByteArrayInputStream(imageBytes));
+            if (source == null) {
+                throw new BizException(500, "课件页图读取失败");
+            }
+            return stampImage(source, mark);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(500, "课件页图生成失败：" + e.getMessage());
+        }
+    }
+
+    private static byte[] stampImage(BufferedImage source, String mark) {
+        try {
             int width = source.getWidth();
             int height = source.getHeight();
             BufferedImage target = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);

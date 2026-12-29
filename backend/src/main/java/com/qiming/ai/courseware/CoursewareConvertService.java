@@ -54,6 +54,7 @@ public class CoursewareConvertService {
     private static final Pattern RELATIONSHIP = Pattern.compile("<Relationship\\b[^>]*>");
 
     private final CoursewareStorageService storage;
+    private final PptxSceneService pptxSceneService;
     private final ObjectMapper objectMapper;
 
     @Value("${qiming.courseware.soffice:}")
@@ -108,6 +109,15 @@ public class CoursewareConvertService {
                 }
                 if (Set.of("pptx", "pptm", "ppsx").contains(ext)) {
                     extractPptxMeta(source, pagesDir, pages, meta);
+                    try {
+                        CoursewareScene scene = pptxSceneService.parse(source, pagesDir, pages);
+                        if (scene != null && scene.pages != null && scene.pages.size() == pages) {
+                            Files.writeString(pagesDir.resolve("scene.json"),
+                                    objectMapper.writeValueAsString(scene), StandardCharsets.UTF_8);
+                        }
+                    } catch (Exception e) {
+                        log.warn("pptx editable scene skipped: {}", e.getMessage());
+                    }
                 } else {
                     meta.pageTexts = new ArrayList<>();
                 }

@@ -28,6 +28,8 @@ public class CoursewareVersion {
     private String contentJson;
     /** 逐页提取文本、内嵌音视频映射等扩展元数据 */
     private String metaJson;
+    /** 乐观锁版本号：每次保存内容 / 页面结构递增，用于多人编辑冲突提示 */
+    private Integer revision;
     /** 页图目录：orgId/coursewareId/versionId */
     private String dirRef;
     /** 原始文件名，仅记录不对外下载 */

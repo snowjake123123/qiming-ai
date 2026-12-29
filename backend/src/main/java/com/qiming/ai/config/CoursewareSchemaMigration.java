@@ -100,6 +100,52 @@ public class CoursewareSchemaMigration implements ApplicationRunner {
             } catch (Exception ignored) {
                 // 旧库已有该列
             }
+            addColumnIfMissing("courseware_version", "revision", "INT DEFAULT 0");
+            // MySQL 下 TEXT 只有 64KB，富 scene 可能超过；H2 会忽略不支持的 MODIFY 语法
+            try {
+                jdbcTemplate.execute("ALTER TABLE courseware_version MODIFY COLUMN content_json MEDIUMTEXT");
+                jdbcTemplate.execute("ALTER TABLE courseware_version MODIFY COLUMN meta_json MEDIUMTEXT");
+            } catch (Exception ignored) {
+                // H2 或无需扩容时忽略
+            }
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS courseware_asset ("
+                    + "id BIGINT PRIMARY KEY AUTO_INCREMENT,"
+                    + "org_id BIGINT NOT NULL,"
+                    + "courseware_id BIGINT,"
+                    + "name VARCHAR(200),"
+                    + "type VARCHAR(20),"
+                    + "mime VARCHAR(100),"
+                    + "size BIGINT DEFAULT 0,"
+                    + "storage_path VARCHAR(300),"
+                    + "created_by BIGINT,"
+                    + "created_at DATETIME)");
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS courseware_comment ("
+                    + "id BIGINT PRIMARY KEY AUTO_INCREMENT,"
+                    + "org_id BIGINT NOT NULL,"
+                    + "courseware_id BIGINT,"
+                    + "version_id BIGINT NOT NULL,"
+                    + "page_no INT,"
+                    + "element_id VARCHAR(80),"
+                    + "user_id BIGINT,"
+                    + "content VARCHAR(1000),"
+                    + "mentions_json VARCHAR(500),"
+                    + "parent_id BIGINT,"
+                    + "resolved INT DEFAULT 0,"
+                    + "resolved_by BIGINT,"
+                    + "resolved_at DATETIME,"
+                    + "created_at DATETIME)");
+            jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS courseware_quiz_response ("
+                    + "id BIGINT PRIMARY KEY AUTO_INCREMENT,"
+                    + "org_id BIGINT NOT NULL,"
+                    + "courseware_id BIGINT,"
+                    + "version_id BIGINT NOT NULL,"
+                    + "user_id BIGINT NOT NULL,"
+                    + "page_no INT,"
+                    + "element_id VARCHAR(80),"
+                    + "answer_json VARCHAR(300),"
+                    + "correct INT DEFAULT 0,"
+                    + "created_at DATETIME,"
+                    + "updated_at DATETIME)");
             try {
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cw_org ON courseware (org_id, status)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwv_courseware ON courseware_version (courseware_id, owner_type, owner_id)");
@@ -107,12 +153,32 @@ public class CoursewareSchemaMigration implements ApplicationRunner {
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwg_courseware ON courseware_grant (courseware_id)");
                 jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwl_courseware ON courseware_access_log (org_id, courseware_id, created_at)");
                 jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cwa_version_user ON courseware_annotation (version_id, user_id)");
+                jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwasset_org ON courseware_asset (org_id, created_at)");
+                jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cwcomment_version ON courseware_comment (version_id, page_no)");
+                jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cwquiz_version_user ON courseware_quiz_response (version_id, page_no, element_id, user_id)");
             } catch (Exception ignored) {
                 // 索引已存在
             }
             log.info("courseware schema ready");
         } catch (Exception e) {
             log.warn("courseware schema create failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * H2 / MySQL 通用的加列方式：先探测列是否存在，不存在再 ALTER，避免 MySQL 不支持 ADD COLUMN IF NOT EXISTS
+     */
+    private void addColumnIfMissing(String table, String column, String definition) {
+        try {
+            jdbcTemplate.queryForObject("SELECT " + column + " FROM " + table + " WHERE 1=0", Object.class);
+            return;
+        } catch (Exception ignored) {
+            // 列不存在，继续补列
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        } catch (Exception ignored) {
+            // 并发启动或旧库已存在
         }
     }
 }

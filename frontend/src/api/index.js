@@ -42,6 +42,7 @@ const handleUnauthorized = () => {
 
 http.interceptors.response.use(
   (response) => {
+    if (response.config?.responseType === 'blob') return response.data
     const body = response.data
     if (body && typeof body.code === 'number' && body.code !== 0) {
       if (body.code === 401) handleUnauthorized()
@@ -750,6 +751,43 @@ export const api = {
   deleteCoursewarePage: (versionId, pageNo) => http.delete(`/coursewares/versions/${versionId}/pages/${pageNo}`),
   moveCoursewarePage: (versionId, pageNo, direction) =>
     http.post(`/coursewares/versions/${versionId}/pages/${pageNo}/move`, { direction }),
+  addCoursewareStructuredPage: (versionId, payload) =>
+    http.post(`/coursewares/versions/${versionId}/pages/structured`, payload),
+  reorderCoursewarePages: (versionId, order) =>
+    http.post(`/coursewares/versions/${versionId}/pages/reorder`, { order }),
+  duplicateCoursewarePage: (versionId, pageNo) =>
+    http.post(`/coursewares/versions/${versionId}/pages/${pageNo}/duplicate`),
+  coursewareVersionDiff: (versionId) => http.get(`/coursewares/versions/${versionId}/diff`),
+  exportCoursewareVersion: (versionId, format) =>
+    http.get(`/coursewares/versions/${versionId}/export`, {
+      params: { format }, responseType: 'blob', timeout: 240000
+    }),
+  coursewareAssets: () => http.get('/coursewares/assets'),
+  uploadCoursewareAsset: (file, coursewareId) => {
+    const form = new FormData()
+    form.append('file', file, file.name || 'asset')
+    return http.post('/coursewares/assets', form, {
+      params: coursewareId ? { coursewareId } : {},
+      timeout: 240000
+    })
+  },
+  deleteCoursewareAsset: (id) => http.delete(`/coursewares/assets/${id}`),
+  coursewareAssetUrl: (id) =>
+    `${base}api/coursewares/assets/${id}/file?token=${encodeURIComponent(localStorage.getItem('qm_token') || '')}`,
+  coursewareComments: (versionId) => http.get(`/coursewares/versions/${versionId}/comments`),
+  addCoursewareComment: (versionId, payload) => http.post(`/coursewares/versions/${versionId}/comments`, payload),
+  resolveCoursewareComment: (versionId, commentId, resolved) =>
+    http.post(`/coursewares/versions/${versionId}/comments/${commentId}/resolve`, { resolved }),
+  deleteCoursewareComment: (versionId, commentId) =>
+    http.delete(`/coursewares/versions/${versionId}/comments/${commentId}`),
+  coursewareMentionUsers: (versionId) => http.get(`/coursewares/versions/${versionId}/mention-users`),
+  submitCoursewareQuizResponse: (versionId, payload) =>
+    http.post(`/coursewares/versions/${versionId}/quiz-response`, payload),
+  coursewareQuizStats: (versionId) => http.get(`/coursewares/versions/${versionId}/quiz-stats`),
+  aiGenerateCourseware: (versionId, payload) =>
+    http.post(`/coursewares/versions/${versionId}/ai-generate`, payload, { timeout: 180000 }),
+  aiBeautifyCourseware: (versionId, payload) =>
+    http.post(`/coursewares/versions/${versionId}/ai-beautify`, payload),
   aiSuggestCourseware: (versionId) => http.post(`/coursewares/versions/${versionId}/ai-suggest`),
   aiApplyCourseware: (versionId, payload) => http.post(`/coursewares/versions/${versionId}/ai-apply`, payload),
   coursewareAnnotations: (versionId) => http.get(`/coursewares/versions/${versionId}/annotations`),
