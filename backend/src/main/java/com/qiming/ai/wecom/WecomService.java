@@ -4235,7 +4235,17 @@ public class WecomService {
         if (isNew) {
             conversationStateMapper.insert(st);
         } else {
-            conversationStateMapper.updateById(st);
+            // updateById 默认忽略 null 字段，会导致恢复会话（hiddenAt=null）/取消置顶（pinnedAt=null）/清空备注不落库
+            conversationStateMapper.update(null, new LambdaUpdateWrapper<WecomConversationUserState>()
+                    .eq(WecomConversationUserState::getId, st.getId())
+                    .set(WecomConversationUserState::getPinned, st.getPinned())
+                    .set(WecomConversationUserState::getPinnedAt, st.getPinnedAt())
+                    .set(WecomConversationUserState::getMuted, st.getMuted())
+                    .set(WecomConversationUserState::getImportant, st.getImportant())
+                    .set(WecomConversationUserState::getMarkedUnread, st.getMarkedUnread())
+                    .set(WecomConversationUserState::getHiddenAt, st.getHiddenAt())
+                    .set(WecomConversationUserState::getRemark, st.getRemark())
+                    .set(WecomConversationUserState::getUpdatedAt, st.getUpdatedAt()));
         }
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("externalUserId", externalUserId);
