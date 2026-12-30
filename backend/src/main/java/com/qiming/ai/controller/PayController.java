@@ -303,6 +303,7 @@ public class PayController {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("compensate", payOrderService.compensateForMock());
         view.put("expired", payOrderService.expirePrepaid());
+        view.put("refundCompensate", payRefundService.compensate());
         return Result.ok(view);
     }
 

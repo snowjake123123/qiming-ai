@@ -657,7 +657,7 @@ public class AcademicController {
 
     public record RefundReviewRequest(String status, String refundMethod, String refundNo,
                                       BigDecimal amount, Integer refundLessons, String reviewRemark,
-                                      String reason) {
+                                      String reason, String voucherUrl) {
     }
 
     /**
@@ -772,9 +772,9 @@ public class AcademicController {
     }
 
     /**
-     * 退费审批：通过时登记退款方式与流水号，并扣回课时；驳回则订单保持原状
+     * 退费审批：通过时登记退款方式与流水号；线下退款当次扣回课时，线上原路退回在审批事务提交后再发起渠道退款。
+     * 控制器本身不开事务，确保渠道调用发生在审批事务之外，渠道成功不会因后续业务回滚而丢失记录。
      */
-    @Transactional
     @RequireAction("refund.approve")
     @PutMapping("/refunds/{id}/review")
     public Result<Map<String, Object>> reviewRefund(@PathVariable Long id, @RequestBody RefundReviewRequest request) {
@@ -785,22 +785,32 @@ public class AcademicController {
             throw new BizException("审批结果不合法");
         }
         Map<String, Object> result = approvalCenterService.reviewRefund(id, status, request.refundMethod(),
-                request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark());
-        // 微信原路退回：审批只锁单，这里紧接着发起退款；失败不撤销审批，退费单置 FAILED 可重试
+                request.refundNo(), request.amount(), request.refundLessons(), request.reviewRemark(),
+                request.voucherUrl());
+        // 原路退回：审批事务已提交（APPROVED），这里再发起渠道退款；失败不撤销审批，退费单置 FAILED 可重试
         if (Boolean.TRUE.equals(result.get("refundPending"))) {
             try {
                 Map<String, Object> payRefund = payRefundService.execute(id);
                 result.put("payRefund", payRefund);
-                result.put("refundStatus", payRefund.get("status"));
-                result.put("status", payRefund.get("status"));
+                String refundStatus = String.valueOf(payRefund.get("status"));
+                result.put("refundStatus", refundStatus);
+                result.put("status", refundStatus);
+                Object recycleError = payRefund.get("recycleError");
+                if (recycleError != null && !String.valueOf(recycleError).isBlank()) {
+                    result.put("refundError", "退款已成功，但权益回收处理失败：" + recycleError);
+                } else if (List.of("FAILED", "ABNORMAL").contains(refundStatus)) {
+                    Object failReason = payRefund.get("failReason");
+                    result.put("refundError", failReason == null ? "退款发起失败，可在退费台账重试" : String.valueOf(failReason));
+                }
             } catch (BizException e) {
+                result.put("refundStatus", "FAILED");
                 result.put("refundError", e.getMessage());
             }
         }
         return Result.ok(result);
     }
 
-    public record RefundBackfillRequest(String refundMethod, String refundNo) {
+    public record RefundBackfillRequest(String refundMethod, String refundNo, String voucherUrl) {
     }
 
     /**
@@ -823,7 +833,8 @@ public class AcademicController {
     public Result<Map<String, Object>> backfillRefund(@PathVariable Long id,
                                                       @RequestBody RefundBackfillRequest request) {
         requireManager("回填退费信息");
-        return Result.ok(approvalCenterService.backfillRefund(id, request.refundMethod(), request.refundNo()));
+        return Result.ok(approvalCenterService.backfillRefund(id, request.refundMethod(), request.refundNo(),
+                request.voucherUrl()));
     }
 
     /**
@@ -911,6 +922,7 @@ public class AcademicController {
             item.put("status", r.getStatus());
             item.put("refundMethod", r.getRefundMethod());
             item.put("refundNo", r.getRefundNo());
+            item.put("voucherUrl", r.getRefundVoucherUrl());
             item.put("backfillPending", backfillPending);
             item.put("applicantName", users.getOrDefault(r.getApplicantId(), ""));
             item.put("reviewerName", r.getReviewerId() == null ? "" : users.getOrDefault(r.getReviewerId(), ""));
@@ -974,6 +986,10 @@ public class AcademicController {
         view.put("status", r.getStatus());
         view.put("refundMethod", r.getRefundMethod());
         view.put("refundNo", r.getRefundNo());
+        view.put("voucherUrl", r.getRefundVoucherUrl());
+        view.put("refundChannel", r.getRefundChannel());
+        view.put("refundTime", r.getRefundTime());
+        view.put("payRefunds", payRefundService.listByRefundId(r.getId()));
         view.put("applicantName", users.getOrDefault(r.getApplicantId(), ""));
         view.put("reviewerName", r.getReviewerId() == null ? "" : users.getOrDefault(r.getReviewerId(), ""));
         view.put("reviewRemark", r.getReviewRemark());

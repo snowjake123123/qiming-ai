@@ -23,6 +23,7 @@ import java.util.Objects;
 public class SettingController {
 
     private final SettingService settingService;
+    private final com.qiming.ai.service.RefundPolicyService refundPolicyService;
     private final AsrService asrService;
     private final ScopeService scopeService;
     private final OAuthLoginService oauthLoginService;
@@ -48,6 +49,19 @@ public class SettingController {
         requireManager();
         // 返回保存后的实际生效值与 warnings，前端据此提示“已按 X 保存”
         return Result.ok(settingService.save(UserContext.orgId(), body));
+    }
+
+    /** 退费政策：家长端是否可在线申请退费、支付后可申请天数、原因最少字数 */
+    @GetMapping("/settings/refund-policy")
+    public Result<Map<String, Object>> refundPolicy() {
+        requireManager();
+        return Result.ok(refundPolicyService.get(UserContext.orgId()));
+    }
+
+    @PutMapping("/settings/refund-policy")
+    public Result<Map<String, Object>> saveRefundPolicy(@RequestBody Map<String, Object> body) {
+        requireManager();
+        return Result.ok(refundPolicyService.save(UserContext.orgId(), body));
     }
 
     /** 登录方式开关：默认关闭；仅校长 / 平台管理员可读写 */

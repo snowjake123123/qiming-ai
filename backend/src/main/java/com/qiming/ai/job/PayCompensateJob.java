@@ -31,13 +31,17 @@ public class PayCompensateJob {
         try {
             Map<String, Object> compensate = payOrderService.compensate();
             Map<String, Object> expired = payOrderService.expirePrepaid();
+            Map<String, Object> refundCompensate = payRefundService.compensate();
             int abnormal = payRefundService.markAbnormal();
-            if (number(compensate.get("fixed")) > 0 || number(expired.get("closed")) > 0 || abnormal > 0) {
-                log.info("pay compensate: {} expired: {} abnormalRefunds: {}", compensate, expired, abnormal);
+            if (number(compensate.get("fixed")) > 0 || number(expired.get("closed")) > 0 || abnormal > 0
+                    || number(refundCompensate.get("fixed")) > 0 || number(refundCompensate.get("recovered")) > 0) {
+                log.info("pay compensate: {} expired: {} refunds: {} abnormalRefunds: {}",
+                        compensate, expired, refundCompensate, abnormal);
             }
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("compensate", compensate);
             result.put("expired", expired);
+            result.put("refundCompensate", refundCompensate);
             result.put("abnormalRefunds", abnormal);
             return result;
         } catch (Exception e) {

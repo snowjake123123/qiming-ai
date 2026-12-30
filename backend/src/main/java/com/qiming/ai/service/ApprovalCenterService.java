@@ -61,7 +61,7 @@ public class ApprovalCenterService {
 
     private static final List<String> PENDING = List.of("PENDING");
     private static final List<String> LEAVE_DONE = List.of("APPROVED", "REJECTED");
-    private static final List<String> REFUND_DONE = List.of("DONE", "REJECTED", "APPROVED", "PROCESSING", "FAILED");
+    private static final List<String> REFUND_DONE = List.of("DONE", "REJECTED", "APPROVED", "PROCESSING", "FAILED", "ABNORMAL");
     private static final List<String> CHANGE_DONE = List.of("APPROVED", "REJECTED");
     private static final Map<String, String> CHANGE_LABELS = Map.of(
             "TRANSFER", "转班",
@@ -169,7 +169,7 @@ public class ApprovalCenterService {
         return switch (kind) {
             case TYPE_LEAVE -> reviewLeave(id, approve, remark, lessonId);
             case TYPE_REFUND -> reviewRefund(id, approve ? "DONE" : "REJECTED",
-                    refundMethod, refundNo, amount, refundLessons, remark);
+                    refundMethod, refundNo, amount, refundLessons, remark, null);
             case TYPE_CHANGE -> studentChangeService.review(id, approve, remark);
             default -> throw new BizException("审批类型不合法");
         };
@@ -286,7 +286,8 @@ public class ApprovalCenterService {
      */
     @Transactional
     public Map<String, Object> reviewRefund(Long id, String status, String refundMethod, String refundNo,
-                                            BigDecimal amount, Integer refundLessons, String reviewRemark) {
+                                            BigDecimal amount, Integer refundLessons, String reviewRemark,
+                                            String voucherUrl) {
         EduRefund refund = id == null ? null : refundMapper.selectById(id);
         if (refund == null || !Objects.equals(refund.getOrgId(), UserContext.orgId())) {
             throw new BizException("退费申请不存在");
@@ -344,6 +345,11 @@ public class ApprovalCenterService {
         }
         // 退款方式与凭证号按方式条件必填：电子渠道必须有凭证号，现金至少要有方式；
         // 未回填的旧退费单在台账里单列「待回填」，补齐前不允许进入日结
+        // 财务/销售发起的退费不能自己审批，必须由校长或平台管理员复核
+        if (refund.getApplicantId() != null && refund.getApplicantId().equals(UserContext.userId())
+                && !scopeService.isBoss() && !scopeService.isPlatformAdmin()) {
+            throw new BizException(403, "不能审批自己提交的退费申请，请由校长或平台管理员审批");
+        }
         String finalMethod = normalizeRefundMethod(refundMethod, refund.getRefundMethod());
         String finalNo = safe(refundNo).isBlank() ? safe(refund.getRefundNo()).trim() : safe(refundNo).trim();
         if ("-".equals(finalNo)) {
@@ -353,11 +359,12 @@ public class ApprovalCenterService {
             if (finalMethod.isBlank()) {
                 throw new BizException("请登记退款方式后再完成退费");
             }
-            // 微信原路退回由支付通道生成退款单号，无需人工填凭证号
+            // 原路退回由支付通道生成退款单号，无需人工填凭证号
             if (!"CASH".equals(finalMethod) && !"WECHAT_ONLINE".equals(finalMethod) && finalNo.isBlank()) {
                 throw new BizException("退款方式为 " + finalMethod + " 时，必须填写退款凭证号 / 流水号");
             }
         }
+        String finalVoucher = safe(voucherUrl).isBlank() ? refund.getRefundVoucherUrl() : safe(voucherUrl).trim();
         int finalLessons = refundLessons == null ? nz(refund.getLessons()) : refundLessons;
         // 课时入参同样不能为负：负数会让课包反向加课时
         if (finalLessons < 0) {
@@ -382,8 +389,8 @@ public class ApprovalCenterService {
         validateRefundAmountWithLessons(refundableLessons, finalLessons, remainingPaid, finalAmount);
         // 归属期在审批时最终确认：申请后该月可能已月结，审批时改走调整期入账
         MonthCloseService.RefundAttribution attribution = monthCloseService.resolveRefundAttribution(order);
-        // 微信原路退回：审批只锁单（APPROVED），课时回收 / 合同 / 座位放到退款成功回调里执行；
-        // 退款失败不改变任何业务状态，退费单置 FAILED 可重试
+        // 原路退回（微信 / 支付宝由原支付单自动识别）：审批只锁单（APPROVED），
+        // 课时回收 / 合同 / 座位放到退款成功回调或同步退款成功后执行；失败不改业务状态，置 FAILED 可重试
         if ("WECHAT_ONLINE".equals(finalMethod)) {
             PayOrder successPay = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
                     .eq(PayOrder::getOrgId, order.getOrgId())
@@ -391,7 +398,7 @@ public class ApprovalCenterService {
                     .eq(PayOrder::getStatus, "SUCCESS")
                     .orderByDesc(PayOrder::getId).last("limit 1"));
             if (successPay == null) {
-                throw new BizException(400, "该订单没有成功的微信支付记录，不能原路退回，请选择线下退款方式");
+                throw new BizException(400, "该订单没有成功的线上支付记录（微信/支付宝），不能原路退回，请选择线下退款方式");
             }
             int approved = refundMapper.update(null, new LambdaUpdateWrapper<EduRefund>()
                     .eq(EduRefund::getId, refund.getId())
@@ -401,6 +408,7 @@ public class ApprovalCenterService {
                     .set(EduRefund::getReviewerId, UserContext.userId())
                     .set(EduRefund::getReviewedAt, LocalDateTime.now())
                     .set(EduRefund::getReviewRemark, reviewRemark)
+                    .set(EduRefund::getRefundVoucherUrl, finalVoucher)
                     .set(EduRefund::getSourceMonth, attribution.sourceMonth())
                     .set(EduRefund::getEntryMonth, attribution.entryMonth())
                     .set(EduRefund::getIsAdjustment, attribution.adjustment() ? 1 : 0)
@@ -436,6 +444,7 @@ public class ApprovalCenterService {
                 .set(EduRefund::getIsAdjustment, attribution.adjustment() ? 1 : 0)
                 .set(EduRefund::getRefundMethod, finalMethod.isBlank() ? refund.getRefundMethod() : finalMethod)
                 .set(EduRefund::getRefundNo, finalNo.isBlank() ? refund.getRefundNo() : finalNo)
+                .set(EduRefund::getRefundVoucherUrl, finalVoucher)
                 .set(EduRefund::getAppliedAmount,
                         refund.getAppliedAmount() == null ? nzMoney(refund.getAmount()) : refund.getAppliedAmount())
                 .set(EduRefund::getAmount, finalAmount)
@@ -979,7 +988,7 @@ public class ApprovalCenterService {
      * 回填同样校验「电子渠道必须有凭证号」。
      */
     @Transactional
-    public Map<String, Object> backfillRefund(Long id, String refundMethod, String refundNo) {
+    public Map<String, Object> backfillRefund(Long id, String refundMethod, String refundNo, String voucherUrl) {
         EduRefund refund = id == null ? null : refundMapper.selectById(id);
         if (refund == null || !Objects.equals(refund.getOrgId(), UserContext.orgId())) {
             throw new BizException("退费申请不存在");
@@ -997,18 +1006,27 @@ public class ApprovalCenterService {
         }
         refund.setRefundMethod(method);
         refund.setRefundNo(no.isBlank() ? null : no);
+        if (!safe(voucherUrl).isBlank()) {
+            refund.setRefundVoucherUrl(safe(voucherUrl).trim());
+        }
         refundMapper.updateById(refund);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", refund.getId());
         result.put("refundMethod", refund.getRefundMethod());
         result.put("refundNo", refund.getRefundNo());
+        result.put("voucherUrl", refund.getRefundVoucherUrl());
         result.put("backfilled", true);
         return result;
     }
 
     private static String normalizeRefundMethod(String primary, String fallback) {
         String value = safe(primary).isBlank() ? safe(fallback) : safe(primary);
-        return value.toUpperCase();
+        String method = value.toUpperCase();
+        // 兼容不同入口传入的线上原路退回别名，统一落 WECHAT_ONLINE（实际渠道按原支付单 provider 识别）
+        if (List.of("ONLINE", "ONLINE_ORIGINAL", "ALIPAY_ONLINE", "WECHAT_ONLINE").contains(method)) {
+            return "WECHAT_ONLINE";
+        }
+        return method;
     }
 
     private static String appendRemark(String origin, String extra) {

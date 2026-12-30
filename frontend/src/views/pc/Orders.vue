@@ -56,7 +56,7 @@
     <div class="seg" style="margin-bottom: 12px">
       <button :class="{ on: tab === 'orders' }" @click="tab = 'orders'">收费订单 ({{ orders.length }})</button>
       <button :class="{ on: tab === 'hours' }" @click="switchHours">课时账户</button>
-      <button v-if="canCreateOrder" :class="{ on: tab === 'refunds' }" @click="switchRefunds">退费台账 ({{ refunds.length }})</button>
+      <button v-if="canViewRefunds" :class="{ on: tab === 'refunds' }" @click="switchRefunds">退费台账 ({{ refunds.length }})</button>
     </div>
 
     <div v-if="tab === 'orders'" class="card pad-sm">
@@ -144,7 +144,7 @@
                   <button v-if="canCreateOrder && ['UNPAID', 'PARTIAL'].includes(o.status)" class="btn btn-sm" @click="openPay(o)">收款</button>
                   <button v-if="canCreateOrder && o.status === 'UNPAID' && Number(o.paid) === 0"
                           class="btn btn-sm btn-ghost" @click="cancelEnroll(o)">取消报名</button>
-                  <button v-if="canCreateOrder && !['REFUNDED', 'CANCELLED'].includes(o.status)" class="btn btn-sm btn-ghost" @click="openRefund(o)">退费</button>
+                  <button v-if="canRefundApply && !['REFUNDED', 'CANCELLED'].includes(o.status)" class="btn btn-sm btn-ghost" @click="openRefund(o)">退费</button>
                 </div>
               </td>
             </tr>
@@ -238,12 +238,20 @@
                   {{ r.refundMethod ? methodLabel(r.refundMethod) : '-' }}
                   <span v-if="r.backfillPending" class="tag tag-cinnabar" style="margin-left: 4px">待回填</span>
                 </td>
-                <td class="small muted">{{ r.refundNo || '-' }}</td>
+                <td class="small muted">
+                  {{ r.refundNo || '-' }}
+                  <a v-if="r.voucherUrl" :href="api.fileUrl(r.voucherUrl)" target="_blank" rel="noopener"
+                     style="margin-left: 4px">凭证</a>
+                </td>
                 <td class="small muted">{{ r.applicantName || '-' }} / {{ r.reviewerName || '-' }}</td>
                 <td class="col-actions">
                   <button class="btn btn-sm btn-ghost" @click="openRefundDetail(r)">详情</button>
-                  <button v-if="canCreateOrder && r.backfillPending" class="btn btn-sm" @click="backfillRefundRow(r)">回填</button>
-                  <button v-if="canCreateOrder && r.status === 'PENDING'" class="btn btn-sm" @click="openReview(r)">审批</button>
+                  <button v-if="canRefundBackfill && r.backfillPending" class="btn btn-sm" @click="backfillRefundRow(r)">回填</button>
+                  <button v-if="canRefundApprove && r.status === 'PENDING'" class="btn btn-sm" @click="openReview(r)">审批</button>
+                  <button v-if="canRefundApprove && ['FAILED', 'ABNORMAL', 'PROCESSING'].includes(r.status)"
+                          class="btn btn-sm" :disabled="saving" @click="retryRefund(r)">
+                    {{ r.status === 'PROCESSING' ? '刷新状态' : '重试退款' }}
+                  </button>
                 </td>
               </tr>
             </tbody>
@@ -672,7 +680,23 @@
               <option v-for="m in refundMethods" :key="m.value" :value="m.value">{{ m.label }}</option>
             </select>
           </div>
-          <div class="field"><label>退款流水号</label><input v-model="reviewForm.refundNo" class="input" placeholder="财务凭证号" /></div>
+          <div class="field">
+            <label>退款流水号</label>
+            <input v-model="reviewForm.refundNo" class="input"
+                   :disabled="reviewForm.refundMethod === 'WECHAT_ONLINE'"
+                   :placeholder="reviewForm.refundMethod === 'WECHAT_ONLINE' ? '原路退回由支付通道生成，无需填写' : '财务凭证号'" />
+          </div>
+        </div>
+        <div class="small muted" v-if="reviewForm.refundMethod === 'WECHAT_ONLINE'">
+          原路退回会按原支付单自动识别微信 / 支付宝：审批通过后立即发起渠道退款，退款成功后自动回收课时并处理合同；失败可在台账重试。
+        </div>
+        <div class="field">
+          <label>退款凭证附件（线下退款建议上传，图片 / PDF）</label>
+          <div class="row">
+            <input type="file" accept="image/*,application/pdf" class="input" style="flex: 1" @change="uploadRefundVoucher" />
+            <a v-if="reviewForm.voucherUrl" :href="api.fileUrl(reviewForm.voucherUrl)" target="_blank"
+               rel="noopener" class="btn btn-sm btn-ghost">查看凭证</a>
+          </div>
         </div>
         <div class="field"><label>审批备注</label><input v-model="reviewForm.reviewRemark" class="input" placeholder="选填" /></div>
         <div class="field">
@@ -685,7 +709,7 @@
           <span class="spacer"></span>
           <button class="btn" :disabled="saving" @click="submitReview('REJECTED')">驳回</button>
           <button class="btn btn-primary" :disabled="saving" @click="submitReview('DONE')">
-            {{ saving ? '处理中…' : '通过并扣课时' }}
+            {{ saving ? '处理中…' : (reviewForm.refundMethod === 'WECHAT_ONLINE' ? '通过并发起退款' : '通过并扣课时') }}
           </button>
         </div>
       </div>
@@ -771,6 +795,17 @@
         </div>
         <div class="field"><label>申请原因</label><div class="small">{{ refundDetail.reason || '未填写' }}</div></div>
         <div class="field"><label>审批备注</label><div class="small">{{ refundDetail.reviewRemark || '无' }}</div></div>
+        <div v-if="refundDetail.voucherUrl" class="field">
+          <label>退款凭证附件</label>
+          <a :href="api.fileUrl(refundDetail.voucherUrl)" target="_blank" rel="noopener">查看凭证</a>
+        </div>
+        <div v-if="(refundDetail.payRefunds || []).length" class="field">
+          <label>渠道退款单</label>
+          <div v-for="p in refundDetail.payRefunds" :key="p.id" class="small" style="padding: 2px 0">
+            {{ p.outRefundNo }} · ￥{{ money(p.amount) }} · {{ payRefundStatusLabel(p.status) }}
+            <span v-if="p.failReason" style="color: var(--cinnabar)">（{{ p.failReason }}）</span>
+          </div>
+        </div>
         <div class="row">
           <button class="btn" @click="refundDetailOpen = false">关闭</button>
         </div>
@@ -972,7 +1007,8 @@
         <button class="btn btn-sm" @click="detailOpen = false">关闭</button>
         <button v-if="Number(detailOrder.unpaid) > 0" class="btn btn-sm btn-primary"
                 @click="openPay(detailOrder)">去收款</button>
-        <button v-else class="btn btn-sm btn-danger" @click="confirmRefund(detailOrder)">发起退费</button>
+        <button v-else-if="canRefundApply && !['REFUNDED', 'CANCELLED'].includes(detailOrder.status)"
+                class="btn btn-sm btn-danger" @click="confirmRefund(detailOrder)">发起退费</button>
       </div>
     </Drawer>
 
@@ -1054,8 +1090,26 @@ import { holdMin } from '../../utils/feedback'
 import { promotionRuleText } from '../../utils/promotion'
 
 const auth = useAuthStore()
-// 开单、收款、退费只有校长与平台管理员可用，老师 / 招生顾问只读自己范围内的数据
+// 开单、收款只有校长与平台管理员可用，老师 / 招生顾问只读自己范围内的数据
 const canCreateOrder = computed(() => ['BOSS', 'PLATFORM_ADMIN'].includes(auth.user?.role))
+const hasAction = (code) => (auth.user?.actions || []).includes(code)
+// 退费按动作权限开放：财务可发起/审批/回填，销售可发起；审批人与申请人不能是同一人（后端校验）
+const canRefundApply = computed(() => {
+  const role = auth.user?.role
+  if (['BOSS', 'PLATFORM_ADMIN'].includes(role)) return true
+  return ['FINANCE', 'SALES'].includes(role) && hasAction('refund.apply')
+})
+const canRefundApprove = computed(() => {
+  const role = auth.user?.role
+  if (['BOSS', 'PLATFORM_ADMIN'].includes(role)) return true
+  return role === 'FINANCE' && hasAction('refund.approve')
+})
+const canRefundBackfill = computed(() => {
+  const role = auth.user?.role
+  if (['BOSS', 'PLATFORM_ADMIN'].includes(role)) return true
+  return role === 'FINANCE' && hasAction('refund.backfill')
+})
+const canViewRefunds = computed(() => canRefundApply.value || canRefundApprove.value || canRefundBackfill.value)
 // 赠课撤销与后端白名单一致：发起与审批都开放给财务，不跟随开单权限
 const canRevokeGift = computed(() => ['BOSS', 'PLATFORM_ADMIN', 'FINANCE'].includes(auth.user?.role))
 
@@ -1232,6 +1286,10 @@ const refundStatus = ref('ALL')
 const refundStatusOptions = [
   { value: 'ALL', label: '全部' },
   { value: 'PENDING', label: '待审批' },
+  { value: 'APPROVED', label: '已审批待退款' },
+  { value: 'PROCESSING', label: '退款处理中' },
+  { value: 'FAILED', label: '退款失败' },
+  { value: 'ABNORMAL', label: '异常待核对' },
   { value: 'DONE', label: '已退款' },
   { value: 'REJECTED', label: '已驳回' }
 ]
@@ -1239,7 +1297,7 @@ const refundStatusOptions = [
 const reviewOpen = ref(false)
 const reviewTarget = ref(null)
 const reviewForm = reactive({
-  refundMethod: 'CASH', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: ''
+  refundMethod: 'CASH', refundNo: '', amount: 0, refundLessons: 0, reviewRemark: '', reason: '', voucherUrl: ''
 })
 
 // 退费详情只读：申请金额与审批金额分开看，审批后金额被改过也能追溯原始申请
@@ -1377,7 +1435,12 @@ const normalizePayOrderRow = (p) => {
     CLOSED: { status: 'CLOSED', statusLabel: '已关闭', statusTone: 'tag-plain' },
     FAILED: { status: 'FAILED', statusLabel: '支付失败', statusTone: 'tag-amber' }
   }
-  const st = toneMap[p.status] || { status: p.status || '', statusLabel: p.status || '未知', statusTone: 'tag-amber' }
+  let st = toneMap[p.status] || { status: p.status || '', statusLabel: p.status || '未知', statusTone: 'tag-amber' }
+  if (p.status === 'SUCCESS' && (p.refundStatus === 'REFUNDED' || Number(p.refunded || 0) >= Number(p.amount || 0))) {
+    st = { status: 'REFUNDED', statusLabel: '已退款', statusTone: 'tag-plain' }
+  } else if (p.status === 'SUCCESS' && (p.refundStatus === 'PARTIAL_REFUNDED' || Number(p.refunded || 0) > 0)) {
+    st = { status: 'PARTIAL_REFUNDED', statusLabel: '部分退款', statusTone: 'tag-amber' }
+  }
   return {
     id: `pay-${p.payOrderId}`,
     outTradeNo: p.outTradeNo,
@@ -1758,8 +1821,8 @@ const payMethods = [
   { value: 'CARD', label: '刷卡' },
   { value: 'TRANSFER', label: '银行转账' }
 ]
-// 退费审批多一个「微信原路退回」：审批只锁单，退款成功回调才回收课时 / 处理合同
-const refundMethods = [...payMethods, { value: 'WECHAT_ONLINE', label: '微信原路退回' }]
+// 原路退回按原支付单自动识别微信 / 支付宝：审批通过后发起渠道退款，成功后才回收课时 / 处理合同
+const refundMethods = [...payMethods, { value: 'WECHAT_ONLINE', label: '原路退回（微信/支付宝）' }]
 
 const filteredStudents = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
@@ -1867,7 +1930,7 @@ const refresh = async () => {
   try {
     const ok = await loadOrders()
     // 订单失败时不再单独拉退费台账，避免出现「收费订单 0 / 退费台账 27」的错位计数
-    if (ok && canCreateOrder.value) await loadRefunds()
+    if (ok && canViewRefunds.value) await loadRefunds()
     if (ok) notify('已刷新')
   } finally {
     await holdMin(started)
@@ -2258,8 +2321,17 @@ const backfillRefundRow = async (row) => {
     notify(e.message)
   }
 }
-const refundLabel = (s) => ({ PENDING: '待审批', DONE: '已退款', REJECTED: '已驳回' }[s] || s)
-const refundTone = (s) => ({ PENDING: 'tag-amber', DONE: 'tag-jade', REJECTED: 'tag-plain' }[s] || 'tag-plain')
+const refundLabel = (s) => ({
+  PENDING: '待审批', APPROVED: '已审批待退款', PROCESSING: '退款处理中',
+  FAILED: '退款失败', ABNORMAL: '异常待核对', DONE: '已退款', REJECTED: '已驳回'
+}[s] || s)
+const refundTone = (s) => ({
+  PENDING: 'tag-amber', APPROVED: 'tag-amber', PROCESSING: 'tag-amber',
+  FAILED: 'tag-cinnabar', ABNORMAL: 'tag-cinnabar', DONE: 'tag-jade', REJECTED: 'tag-plain'
+}[s] || 'tag-plain')
+const payRefundStatusLabel = (s) => ({
+  CREATED: '处理中', PROCESSING: '退款处理中', SUCCESS: '退款成功', FAILED: '退款失败', ABNORMAL: '退款异常'
+}[s] || s)
 
 const loadRefunds = async () => {
   try {
@@ -2301,7 +2373,22 @@ const openReview = (record) => {
   reviewForm.refundNo = record.refundNo || ''
   reviewForm.reviewRemark = ''
   reviewForm.reason = ''
+  reviewForm.voucherUrl = record.voucherUrl || ''
   reviewOpen.value = true
+}
+
+const uploadRefundVoucher = async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) return
+  try {
+    const result = await api.uploadFile(file)
+    reviewForm.voucherUrl = result?.url || ''
+    notify('退款凭证已上传')
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    event.target.value = ''
+  }
 }
 
 const submitReview = async (status) => {
@@ -2311,17 +2398,58 @@ const submitReview = async (status) => {
   }
   saving.value = true
   try {
-    await api.reviewRefund(reviewTarget.value.id, {
+    const res = await api.reviewRefund(reviewTarget.value.id, {
       status,
       amount: Number(reviewForm.amount) || 0,
       refundLessons: Number(reviewForm.refundLessons) || 0,
       refundMethod: reviewForm.refundMethod,
       refundNo: reviewForm.refundNo,
       reviewRemark: reviewForm.reviewRemark,
-      reason: reviewForm.reason
+      reason: reviewForm.reason,
+      voucherUrl: reviewForm.voucherUrl
     })
-    notify(status === 'DONE' ? '退费已通过，课时已扣回' : '已驳回该退费申请')
+    if (status === 'REJECTED') {
+      notify('已驳回该退费申请')
+    } else if (res?.refundPending) {
+      if (res.refundError) {
+        notify(`退费已通过，但发起退款失败：${res.refundError}。可在退费台账点「重试退款」`)
+      } else if (res.refundStatus === 'SUCCESS') {
+        notify('退费已通过，退款成功，课时与合同已处理')
+      } else if (res.refundStatus === 'PROCESSING') {
+        notify('退费已通过，退款处理中；渠道退款成功后自动回收课时')
+      } else {
+        notify(`退费已通过，退款状态：${refundLabel(res.refundStatus || '')}`)
+      }
+    } else {
+      notify('退费已通过，课时已扣回')
+    }
     reviewOpen.value = false
+    await Promise.all([loadRefunds(), loadOrders(), loadStudents()])
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    saving.value = false
+  }
+}
+
+// 重试 / 刷新退款状态：失败重试复用同一退款单号；处理中会主动查询微信退款状态
+const retryRefund = async (record) => {
+  if (!window.confirm(`确认对「${record.studentName || ''}」的退费单重新发起 / 刷新退款状态？`)) return
+  saving.value = true
+  try {
+    const res = await api.executeRefund(record.id)
+    const st = res?.status || ''
+    if (res?.recycleError) {
+      notify(`退款已成功，但权益回收失败：${res.recycleError}（系统会自动补偿）`)
+    } else if (st === 'SUCCESS') {
+      notify('退款成功，课时与合同已处理')
+    } else if (st === 'PROCESSING') {
+      notify('退款处理中，渠道成功后自动回收课时')
+    } else if (st === 'ABNORMAL') {
+      notify(`退款异常：${res?.failReason || '请到微信商户平台核对处理'}`)
+    } else {
+      notify(`退款未成功：${res?.failReason || '可在退费台账重试或改为线下退款'}`)
+    }
     await Promise.all([loadRefunds(), loadOrders(), loadStudents()])
   } catch (e) {
     notify(e.message)
@@ -2368,7 +2496,7 @@ onMounted(async () => {
   const wantRefund = String(route.query.tab || '') === 'refund'
   // 先订单后退费：订单失败时两处计数一起归零，不出现 0 与 27 并存
   const ok = await loadOrders()
-  if (ok && canCreateOrder.value) {
+  if (ok && canViewRefunds.value) {
     await loadRefunds()
     if (wantRefund) {
       tab.value = 'refunds'

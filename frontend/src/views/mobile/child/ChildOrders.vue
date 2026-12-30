@@ -44,6 +44,12 @@
           <span v-if="Number(o.unpaid) > 0">待缴 <b class="mono" style="color: var(--cinnabar)">¥{{ o.unpaid }}</b></span>
         </div>
         <div v-if="o.orderNo" class="small muted" style="margin-top: 3px">单号 {{ o.orderNo }}</div>
+        <div v-if="o.refundStatus && o.refundStatus !== 'REJECTED'" class="small" style="margin-top: 6px">
+          <span class="tag" :class="refundTone(o.refundStatus)">{{ refundLabel(o.refundStatus) }}</span>
+          <span v-if="o.refundStatus === 'PENDING'" class="small muted" style="margin-left: 6px">等待校区审核</span>
+          <span v-else-if="['APPROVED', 'PROCESSING'].includes(o.refundStatus)" class="small muted" style="margin-left: 6px">退款处理中，到账后课时自动更新</span>
+          <span v-else-if="['FAILED', 'ABNORMAL'].includes(o.refundStatus)" class="small muted" style="margin-left: 6px">请联系校区老师处理</span>
+        </div>
         <div v-if="o.cancellable" class="order-cancel">
           <template v-if="confirmId === o.id">
             <button class="btn btn-sm btn-pine" :disabled="cancellingId === o.id" @click="cancel(o)">
@@ -54,6 +60,26 @@
           <template v-else>
             <button class="btn btn-sm" @click="confirmId = o.id">取消报名</button>
             <span class="small muted">未缴费且未上课的报名可自助取消</span>
+          </template>
+        </div>
+        <div v-else-if="o.refundable && data.refundPolicy?.parentApplyEnabled !== false" class="order-refund">
+          <template v-if="refundOrderId === o.id">
+            <textarea v-model.trim="refundReason" class="m-textarea" rows="2" maxlength="200"
+                      :placeholder="`请填写退费原因（不少于 ${data.refundPolicy?.minReasonLength || 2} 个字）`"></textarea>
+            <div class="row" style="gap: 8px">
+              <button class="btn btn-sm btn-pine" :disabled="refunding" @click="submitRefund(o)">
+                {{ refunding ? '提交中…' : '提交退费申请' }}
+              </button>
+              <button class="btn btn-sm" :disabled="refunding" @click="refundOrderId = null">取消</button>
+            </div>
+            <div class="small muted">
+              提交后由校区审核；线上支付订单审核通过后按原路退回，现金/转账等由校区线下退款。
+              <template v-if="Number(data.refundPolicy?.maxDays) > 0">支付后 {{ data.refundPolicy.maxDays }} 天内可申请。</template>
+            </div>
+          </template>
+          <template v-else>
+            <button class="btn btn-sm" @click="openRefund(o)">申请退费</button>
+            <span class="small muted">已缴费订单可申请退费，校区审核后办理</span>
           </template>
         </div>
       </div>
@@ -75,7 +101,7 @@
     </div>
 
     <div class="info-line" style="margin-top: 12px">
-      需要续费、补缴或退费，请直接联系校区老师，由老师在系统中开单处理。
+      需要续费或补缴，请直接联系校区老师；已缴费订单可在上方账单记录中申请退费，由校区审核后办理。
     </div>
 
     <Toast :text="toast" />
@@ -92,6 +118,45 @@ const toast = ref('')
 const cancellingId = ref(null)
 // 行内二次确认：先点「取消报名」再点「确认取消报名」，避免误触直接作废报名
 const confirmId = ref(null)
+const refundOrderId = ref(null)
+const refundReason = ref('')
+const refunding = ref(false)
+
+const openRefund = (order) => {
+  confirmId.value = null
+  refundOrderId.value = order.id
+  refundReason.value = ''
+}
+
+const submitRefund = async (order) => {
+  const reason = (refundReason.value || '').trim()
+  const minLen = Math.max(1, Number(data.value.refundPolicy?.minReasonLength || 2))
+  if (reason.length < minLen) {
+    notify(`请填写退费原因（不少于 ${minLen} 个字）`)
+    return
+  }
+  refunding.value = true
+  try {
+    const result = await api.applyParentRefund(order.id, { reason })
+    notify(`退费申请已提交（申请退 ￥${result?.amount ?? '--'} / ${result?.lessons ?? 0} 课时），等待校区审核`)
+    refundOrderId.value = null
+    refundReason.value = ''
+    data.value = await api.parentOrders()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    refunding.value = false
+  }
+}
+
+const refundLabel = (s) => ({
+  PENDING: '退费待审核', APPROVED: '已审批待退款', PROCESSING: '退款处理中',
+  FAILED: '退款失败', ABNORMAL: '退款异常', DONE: '已退费', REJECTED: '已驳回'
+}[s] || s)
+const refundTone = (s) => ({
+  PENDING: 'tag-amber', APPROVED: 'tag-amber', PROCESSING: 'tag-amber',
+  FAILED: 'tag-cinnabar', ABNORMAL: 'tag-cinnabar', DONE: 'tag-jade', REJECTED: 'tag-plain'
+}[s] || 'tag-plain')
 
 // 取消报名：确认后调用后端，课时与名额由后端同步回收，成功后重新拉取账单
 const cancel = async (order) => {
@@ -142,4 +207,6 @@ onMounted(async () => {
 .order-money { display: flex; gap: 14px; margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
 .order-money b { color: var(--ink); }
 .order-cancel { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.order-refund { display: flex; flex-direction: column; gap: 7px; margin-top: 9px; }
+.m-textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; font-size: 12.5px; color: var(--ink); background: var(--card); resize: vertical; }
 </style>

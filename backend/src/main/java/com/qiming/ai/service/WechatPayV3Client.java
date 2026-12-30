@@ -68,6 +68,9 @@ public class WechatPayV3Client {
     public record RefundResult(String refundIdWx, String status) {
     }
 
+    public record RefundQueryResult(String status, String refundIdWx, String successTime) {
+    }
+
     public record NotifyPayload(String plainJson, JsonNode json) {
     }
 
@@ -207,10 +210,11 @@ public class WechatPayV3Client {
                                java.math.BigDecimal refundAmount, java.math.BigDecimal totalAmount,
                                String reason, String notifyUrl) {
         if (cfg.mockEnabled()) {
-            String mockResult = mockRefundResults.getOrDefault(outRefundNo, "SUCCESS");
-            if (!"SUCCESS".equals(mockResult)) {
+            String mockResult = mockRefundResults.get(outRefundNo);
+            if ("FAIL".equals(mockResult) || "CLOSED".equals(mockResult)) {
                 throw new PayApiException("NOT_ENOUGH", "基本账户余额不足，请充值后重试");
             }
+            mockRefundResults.put(outRefundNo, "PROCESSING");
             return new RefundResult("MOCKREFUND" + outRefundNo, "PROCESSING");
         }
         Map<String, Object> body = new LinkedHashMap<>();
@@ -221,6 +225,24 @@ public class WechatPayV3Client {
         body.put("amount", Map.of("refund", toFen(refundAmount), "total", toFen(totalAmount), "currency", "CNY"));
         JsonNode resp = call(cfg, "POST", "/v3/refund/domestic/refunds", body);
         return new RefundResult(resp.path("refund_id").asText(null), resp.path("status").asText("PROCESSING"));
+    }
+
+    /**
+     * 查询单笔退款状态：SUCCESS / PROCESSING / CLOSED / ABNORMAL。
+     * 微信侧不存在该退款单时抛出 code=RESOURCE_NOT_EXISTS 的 PayApiException。
+     */
+    public RefundQueryResult queryRefund(PayConfigService.PayConfig cfg, String outRefundNo) {
+        if (cfg.mockEnabled()) {
+            String status = mockRefundResults.get(outRefundNo);
+            if (status == null) {
+                throw new PayApiException("RESOURCE_NOT_EXISTS", "退款单不存在");
+            }
+            return new RefundQueryResult("FAIL".equals(status) ? "CLOSED" : status,
+                    "MOCKREFUND" + outRefundNo, null);
+        }
+        JsonNode resp = call(cfg, "GET", "/v3/refund/domestic/refunds/" + outRefundNo, null);
+        return new RefundQueryResult(resp.path("status").asText("PROCESSING"),
+                resp.path("refund_id").asText(null), resp.path("success_time").asText(null));
     }
 
     // ==================== 账单 ====================

@@ -38,8 +38,12 @@ public class PayV3SchemaMigration implements ApplicationRunner {
         ensureIndex("uk_pay_transaction_id", "pay_order", "(transaction_id)", true);
         ensureIndex("idx_pay_order_order", "pay_order", "(org_id, order_id, status)", false);
         ensureIndex("uk_pay_out_refund_no", "pay_refund", "(out_refund_no)", true);
-        ensureIndex("uk_pay_refund_id", "pay_refund", "(refund_id)", true);
+        // 一笔退费可能跨多张原支付单退款：唯一键改为 (refund_id, pay_order_id)
+        dropIndex("uk_pay_refund_id", "pay_refund");
+        ensureIndex("uk_pay_refund_refund_order", "pay_refund", "(refund_id, pay_order_id)", true);
         ensureIndex("idx_pay_refund_status", "pay_refund", "(org_id, status)", false);
+        addColumn("pay_order", "refunded", "DECIMAL(12,2) DEFAULT 0");
+        addRefundColumn("refund_voucher_url", "VARCHAR(500)");
         ensureIndex("uk_pay_reconcile", "pay_reconcile_batch", "(org_id, bill_date, bill_type)", true);
         ensureIndex("idx_pay_diff_batch", "pay_reconcile_diff", "(batch_id, status)", false);
         // 退费单上的支付通道信息：异步退款回调完成后回写退款时间与渠道
@@ -157,11 +161,27 @@ public class PayV3SchemaMigration implements ApplicationRunner {
     }
 
     private void addRefundColumn(String column, String definition) {
+        addColumn("edu_refund", column, definition);
+    }
+
+    private void addColumn(String table, String column, String definition) {
         try {
-            jdbcTemplate.execute("ALTER TABLE edu_refund ADD COLUMN " + column + " " + definition);
-            log.info("edu_refund column added: {}", column);
+            jdbcTemplate.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+            log.info("{}.{} column added", table, column);
         } catch (Exception ignored) {
-            log.debug("edu_refund column exists: {}", column);
+            log.debug("{}.{} column exists", table, column);
+        }
+    }
+
+    private void dropIndex(String name, String table) {
+        try {
+            jdbcTemplate.execute("DROP INDEX IF EXISTS " + name);
+        } catch (Exception ignored) {
+            try {
+                jdbcTemplate.execute("ALTER TABLE " + table + " DROP INDEX " + name);
+            } catch (Exception ignoredAgain) {
+                log.debug("pay index drop skipped {}: {}", name, ignoredAgain.getMessage());
+            }
         }
     }
 }

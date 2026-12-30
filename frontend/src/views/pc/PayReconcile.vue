@@ -135,6 +135,10 @@
                           :disabled="loading" @click="supplement(row)">补单</button>
                   <button v-if="row.diffType === 'SHORT'" class="btn btn-sm"
                           :disabled="loading" @click="reverse(row)">冲正</button>
+                  <button v-if="row.diffType === 'REFUND_LONG' && row.localAmount != null" class="btn btn-sm btn-primary"
+                          :disabled="loading" @click="confirmRefund(row)">补记退款</button>
+                  <button v-if="['AMOUNT', 'REFUND_LONG', 'REFUND_SHORT', 'REFUND_AMOUNT', 'REFUND_ONE_SIDE'].includes(row.diffType)"
+                          class="btn btn-sm" :disabled="loading" @click="resolveDiff(row)">核对确认</button>
                   <button v-if="row.diffType === 'FEE'" class="btn btn-sm"
                           :disabled="loading" @click="ignore(row)">忽略</button>
                 </div>
@@ -182,7 +186,8 @@ const statusLabel = (status) => ({ OPEN: '未处理', HANDLED: '已处理', IGNO
 const billTypeLabel = (type) => ({ ALL: '微信', ALIPAY: '支付宝' }[type] || type)
 const diffTag = (type) => ({
   LONG: 'tag-cinnabar', SHORT: 'tag-cinnabar', ONE_SIDE: 'tag-amber',
-  AMOUNT: 'tag-cinnabar', FEE: 'tag-plain'
+  AMOUNT: 'tag-cinnabar', FEE: 'tag-plain',
+  REFUND_LONG: 'tag-cinnabar', REFUND_SHORT: 'tag-cinnabar', REFUND_AMOUNT: 'tag-cinnabar', REFUND_ONE_SIDE: 'tag-amber'
 }[type] || 'tag-plain')
 
 function yesterday() {
@@ -334,6 +339,38 @@ const ignore = async (row) => {
   try {
     await api.payReconcileIgnore(row.id, { reason })
     notify('已忽略')
+    await loadAll()
+    await loadDiffs()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+
+const resolveDiff = async (row) => {
+  const reason = window.prompt('人工核对确认原因（不少于 3 个字，请先核对渠道与本地流水）：', '')
+  if (reason === null) return
+  loading.value = true
+  try {
+    await api.payReconcileResolve(row.id, { reason })
+    notify('已标记为已处理')
+    await loadAll()
+    await loadDiffs()
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+
+const confirmRefund = async (row) => {
+  const reason = window.prompt('补记退款成功原因（不少于 3 个字，将把本地退款单置为成功并回收权益）：', '')
+  if (reason === null) return
+  loading.value = true
+  try {
+    await api.payReconcileConfirmRefund(row.id, { reason })
+    notify('已补记退款成功')
     await loadAll()
     await loadDiffs()
   } catch (e) {

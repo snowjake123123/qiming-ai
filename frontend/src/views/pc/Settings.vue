@@ -971,6 +971,53 @@
       </div>
     </div>
 
+    <div class="card" style="margin-top: 16px" id="set-refund-policy">
+      <div class="row">
+        <div>
+          <div class="card-title">
+            退费政策
+            <span class="scope-tag">家长端申请退费</span>
+          </div>
+          <div class="small muted" style="margin-top: 4px">
+            控制家长端是否可以自助申请退费、支付后多少天内可申请、原因最少字数；审批时由校方最终确认退款金额与扣回课时。
+          </div>
+        </div>
+        <span class="spacer"></span>
+        <span class="tag" :class="refundPolicyForm.parentApplyEnabled ? 'tag-jade' : 'tag-plain'">
+          {{ refundPolicyForm.parentApplyEnabled ? '家长可申请' : '仅校方发起' }}
+        </span>
+        <button class="btn btn-sm" :disabled="refundPolicyLoading" @click="loadRefundPolicy">刷新</button>
+      </div>
+      <div v-if="refundPolicyError" class="unit-error" style="margin-top: 10px">{{ refundPolicyError }}</div>
+      <div class="grid grid-2" style="margin-top: 14px; gap: 10px">
+        <button type="button" class="switch-row" :class="{ on: refundPolicyForm.parentApplyEnabled }"
+                :disabled="refundPolicySaving || refundPolicyLoading"
+                @click="refundPolicyForm.parentApplyEnabled = !refundPolicyForm.parentApplyEnabled">
+          <span class="switch" :class="{ on: refundPolicyForm.parentApplyEnabled }"><i></i></span>
+          <span class="switch-text">
+            <b>允许家长在线申请退费</b>
+            <em class="small muted">关闭后家长端不显示「申请退费」入口，仍可由校方发起</em>
+          </span>
+        </button>
+        <div class="field-row">
+          <div class="field">
+            <label>支付后可申请天数（0 = 不限）</label>
+            <input v-model.number="refundPolicyForm.maxDays" type="number" min="0" max="3650" class="input" />
+          </div>
+          <div class="field">
+            <label>申请原因最少字数</label>
+            <input v-model.number="refundPolicyForm.minReasonLength" type="number" min="1" max="200" class="input" />
+          </div>
+        </div>
+      </div>
+      <div class="row" style="margin-top: 12px">
+        <button class="btn btn-primary" :disabled="refundPolicySaving || refundPolicyLoading" @click="saveRefundPolicy">
+          {{ refundPolicySaving ? '保存中…' : '保存退费政策' }}
+        </button>
+        <span v-if="refundPolicyDirty" class="dirty-badge">已修改未保存</span>
+      </div>
+    </div>
+
     <div class="card" style="margin-top: 16px" id="set-contract">
       <div class="row">
         <div>
@@ -1439,6 +1486,51 @@ const form = reactive({
 })
 const stats = ref({})
 const toast = ref('')
+// 退费政策（机构级）：家长端是否可在线申请退费、支付后可申请天数、原因最少字数
+const refundPolicyLoading = ref(false)
+const refundPolicySaving = ref(false)
+const refundPolicyError = ref('')
+const refundPolicyForm = reactive({ parentApplyEnabled: true, maxDays: 0, minReasonLength: 2 })
+const refundPolicySnapshot = ref('')
+const refundPolicyDirty = computed(() => JSON.stringify({ ...refundPolicyForm }) !== refundPolicySnapshot.value)
+const loadRefundPolicy = async () => {
+  refundPolicyLoading.value = true
+  refundPolicyError.value = ''
+  try {
+    const data = await api.refundPolicy()
+    Object.assign(refundPolicyForm, {
+      parentApplyEnabled: data?.parentApplyEnabled !== false,
+      maxDays: Number(data?.maxDays || 0),
+      minReasonLength: Number(data?.minReasonLength || 2)
+    })
+    refundPolicySnapshot.value = JSON.stringify({ ...refundPolicyForm })
+  } catch (e) {
+    refundPolicyError.value = e.message || '退费政策读取失败'
+  } finally {
+    refundPolicyLoading.value = false
+  }
+}
+const saveRefundPolicy = async () => {
+  refundPolicySaving.value = true
+  try {
+    const data = await api.saveRefundPolicy({
+      parentApplyEnabled: !!refundPolicyForm.parentApplyEnabled,
+      maxDays: Math.max(0, Number(refundPolicyForm.maxDays) || 0),
+      minReasonLength: Math.max(1, Number(refundPolicyForm.minReasonLength) || 2)
+    })
+    Object.assign(refundPolicyForm, {
+      parentApplyEnabled: data?.parentApplyEnabled !== false,
+      maxDays: Number(data?.maxDays || 0),
+      minReasonLength: Number(data?.minReasonLength || 2)
+    })
+    refundPolicySnapshot.value = JSON.stringify({ ...refundPolicyForm })
+    notify('退费政策已保存')
+  } catch (e) {
+    notify(e.message || '退费政策保存失败')
+  } finally {
+    refundPolicySaving.value = false
+  }
+}
 const settingsErrors = reactive({})
 const SETTINGS_RULES = {
   claimDailyLimit: { label: '每日认领上限', min: 1, max: 200 },
@@ -1894,6 +1986,7 @@ const TAB_SECTIONS = {
   pay: [
     { id: 'v3', label: '微信支付' },
     { id: 'alipay', label: '支付宝' },
+    { id: 'refund-policy', label: '退费政策' },
     { id: 'contract', label: '合同模板' }
   ],
   access: [
@@ -1917,7 +2010,7 @@ const TAB_SECTIONS = {
 const SECTION_ELEMENT = {
   lead: 'set-lead', referral: 'set-referral', points: 'set-points',
   attendance: 'set-attendance', 'attendance-rules': 'set-attendance-rules',
-  pay: 'set-v3', v3: 'set-v3', alipay: 'set-alipay', contract: 'set-contract',
+  pay: 'set-v3', v3: 'set-v3', alipay: 'set-alipay', 'refund-policy': 'set-refund-policy', contract: 'set-contract',
   perm: 'set-perm', 'action-perm': 'set-action-perm',
   menus: 'set-perm', actions: 'set-action-perm', enforce: 'set-action-enforce',
   appearance: 'set-appearance', tv: 'set-tv', login: 'set-login',
@@ -1936,6 +2029,7 @@ const LEGACY_HASH = {
   'set-pay': ['pay', 'v3'],
   'set-v3': ['pay', 'v3'],
   'set-alipay': ['pay', 'alipay'],
+  'set-refund-policy': ['pay', 'refund-policy'],
   'set-contract': ['pay', 'contract'],
   'set-perm': ['access', 'menus'],
   'set-action-perm': ['access', 'actions'],
@@ -2869,7 +2963,7 @@ onMounted(async () => {
     reloadUnit('action-perms', { force: true })
   ])
   await loadPoints()
-  await Promise.all([loadRedemptions(), load(), loadLoginConfig(), loadLoginLogs(), loadStaffBindings()])
+  await Promise.all([loadRedemptions(), load(), loadLoginConfig(), loadLoginLogs(), loadStaffBindings(), loadRefundPolicy()])
   try {
     members.value = await api.members()
   } catch (e) { /* 成员列表加载失败时仍可保存校区 */ }

@@ -110,6 +110,26 @@ public class PayReconcileController {
     }
 
     /**
+     * 人工核对确认：金额不符 / 退款差异核对后标记已处理（必须填原因）
+     */
+    @PostMapping("/diffs/{id}/resolve")
+    public Result<Map<String, Object>> resolve(@PathVariable Long id,
+                                               @RequestBody(required = false) ReasonRequest request) {
+        requireFinance();
+        return Result.ok(payReconcileService.resolve(id, request == null ? null : request.reason()));
+    }
+
+    /**
+     * 对账补记退款成功：渠道账单已退款成功、本地退款单未成功时补记
+     */
+    @PostMapping("/diffs/{id}/confirm-refund")
+    public Result<Map<String, Object>> confirmRefund(@PathVariable Long id,
+                                                     @RequestBody(required = false) ReasonRequest request) {
+        requireFinance();
+        return Result.ok(payReconcileService.confirmRefund(id, request == null ? null : request.reason()));
+    }
+
+    /**
      * 重新对账：仅 PARSED / FAILED 批次
      */
     @PostMapping("/{batchId}/rerun")

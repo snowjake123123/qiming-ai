@@ -34,6 +34,8 @@ public class PayOrder {
     /** MP / H5 / PC */
     private String scene;
     private BigDecimal amount;
+    /** 已退款金额（仅用于展示与对账辅助，支付单状态仍保持 SUCCESS） */
+    private BigDecimal refunded;
     /** CREATED / PREPAID / SUCCESS / CLOSED / FAILED */
     private String status;
     private String prepayId;

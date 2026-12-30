@@ -128,8 +128,8 @@ public class PayOrderService {
         }
 
         PayOrder success = latestByStatus(orgId, orderId, STATUS_SUCCESS);
-        if (success != null) {
-            // 幂等：已有成功的支付单，直接回该单，不再预下单
+        if (success != null && unpaid.compareTo(BigDecimal.ZERO) <= 0) {
+            // 幂等：订单已收清（无欠费）时直接回已有成功支付单；部分收款仍需为剩余欠费新建支付单
             return view(success, false);
         }
         PayOrder pending = latestPending(orgId, orderId);
@@ -711,6 +711,7 @@ public class PayOrderService {
         view.put("channel", payOrder.getChannel());
         view.put("scene", payOrder.getScene());
         view.put("amount", EnrollmentService.nz(payOrder.getAmount()));
+        view.put("refunded", EnrollmentService.nz(payOrder.getRefunded()));
         view.put("status", payOrder.getStatus());
         view.put("prepayId", payOrder.getPrepayId());
         view.put("codeUrl", payOrder.getCodeUrl());
@@ -718,7 +719,12 @@ public class PayOrderService {
         view.put("createdAt", payOrder.getCreatedAt());
         view.put("paidAt", payOrder.getPaidAt());
         view.put("mock", mock);
-        view.put("tip", switch (payOrder.getStatus() == null ? "" : payOrder.getStatus()) {
+        boolean fullyRefunded = STATUS_SUCCESS.equals(payOrder.getStatus())
+                && EnrollmentService.nz(payOrder.getRefunded()).compareTo(EnrollmentService.nz(payOrder.getAmount())) >= 0;
+        view.put("refundStatus", fullyRefunded ? "REFUNDED"
+                : (EnrollmentService.nz(payOrder.getRefunded()).compareTo(BigDecimal.ZERO) > 0 ? "PARTIAL_REFUNDED" : "NONE"));
+        view.put("tip", fullyRefunded ? "该笔支付已全额退款"
+                : switch (payOrder.getStatus() == null ? "" : payOrder.getStatus()) {
             case STATUS_SUCCESS -> "支付已完成，课时已到账";
             case STATUS_PREPAID -> "请尽快完成支付，超时后支付单将关闭";
             case STATUS_CLOSED -> "支付已关闭，可重新发起支付";

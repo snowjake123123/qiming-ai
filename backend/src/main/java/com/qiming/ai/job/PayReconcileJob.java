@@ -30,16 +30,16 @@ public class PayReconcileJob {
     @Scheduled(cron = "0 * * * * ?")
     public void scheduled() {
         LocalDateTime now = LocalDateTime.now();
-        // 每个校区独立商户号，日结也按校区分批执行，不跨校区合并
+        // 每个校区独立商户号，日结也按校区分批执行，不跨校区合并；计划时间后 120 分钟内失败可自动重试
         for (PayConfigService.PayConfig cfg : payConfigService.reconcileCampusConfigs()) {
-            if (!cfg.reconcileEnabled() || !payConfigService.cronDue(cfg, now)) {
+            if (!cfg.reconcileEnabled() || !payConfigService.cronWindowDue(cfg, now, 120)) {
                 continue;
             }
             autoRun(cfg.orgId(), cfg.campusId(), now, "ALL");
         }
         // 支付宝校区账单（billType = ALIPAY）：与微信批次相互独立，互不覆盖
         for (com.qiming.ai.service.AlipayConfigService.AlipayConfig cfg : alipayConfigService.reconcileCampusConfigs()) {
-            if (!cfg.reconcileEnabled() || !alipayConfigService.cronDue(cfg, now)) {
+            if (!cfg.reconcileEnabled() || !alipayConfigService.cronWindowDue(cfg, now, 120)) {
                 continue;
             }
             autoRun(cfg.orgId(), cfg.campusId(), now, PayReconcileService.BILL_TYPE_ALIPAY);
@@ -49,13 +49,20 @@ public class PayReconcileJob {
     private void autoRun(Long orgId, Long campusId, LocalDateTime now, String billType) {
         LocalDate billDate = now.toLocalDate().minusDays(1);
         try {
-            Long exists = batchMapper.selectCount(new LambdaQueryWrapper<PayReconcileBatch>()
+            PayReconcileBatch existing = batchMapper.selectOne(new LambdaQueryWrapper<PayReconcileBatch>()
                     .eq(PayReconcileBatch::getOrgId, orgId)
                     .eq(PayReconcileBatch::getCampusId, campusId)
                     .eq(PayReconcileBatch::getBillDate, billDate)
-                    .eq(PayReconcileBatch::getBillType, billType));
-            if (exists != null && exists > 0) {
-                return;
+                    .eq(PayReconcileBatch::getBillType, billType)
+                    .last("limit 1"));
+            if (existing != null) {
+                if (!PayReconcileService.STATUS_FAILED.equals(existing.getStatus())) {
+                    return;
+                }
+                // 失败批次在重试窗口内每 5 分钟重试一次，避免每分钟打爆渠道账单接口
+                if (now.getMinute() % 5 != 0) {
+                    return;
+                }
             }
             payReconcileService.run(orgId, campusId, billDate, billType);
             log.info("pay reconcile auto run org={} campus={} date={} type={}", orgId, campusId, billDate, billType);

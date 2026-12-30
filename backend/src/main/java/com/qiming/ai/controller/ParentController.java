@@ -55,6 +55,10 @@ public class ParentController {
     private final com.qiming.ai.service.ShopSeatService shopSeatService;
     private final WrongbookService wrongbookService;
     private final com.qiming.ai.service.AiQuotaService quotaService;
+    private final EduRefundMapper refundMapper;
+    private final com.qiming.ai.service.RefundPolicyService refundPolicyService;
+    private final com.qiming.ai.service.MonthCloseService monthCloseService;
+    private final com.qiming.ai.service.TodoService todoService;
     private final ObjectMapper objectMapper;
 
     private static final Map<String, String> DIM_LABELS = new LinkedHashMap<>();
@@ -409,15 +413,27 @@ public class ParentController {
                 .last("limit 50"));
         BigDecimal paidTotal = BigDecimal.ZERO;
         BigDecimal unpaidTotal = BigDecimal.ZERO;
+        List<EduRefund> studentRefunds = refundMapper.selectList(new LambdaQueryWrapper<EduRefund>()
+                .eq(EduRefund::getOrgId, UserContext.orgId())
+                .eq(EduRefund::getStudentId, student.getId())
+                .orderByDesc(EduRefund::getId));
+        Map<Long, EduRefund> latestRefundByOrder = new HashMap<>();
+        for (EduRefund r : studentRefunds) {
+            latestRefundByOrder.putIfAbsent(r.getOrderId(), r);
+        }
         List<Map<String, Object>> items = new ArrayList<>();
         for (EduOrder order : orders) {
             BigDecimal net = nzMoney(order.getAmount()).subtract(nzMoney(order.getDiscount()));
             BigDecimal paid = nzMoney(order.getPaid());
+            BigDecimal refunded = nzMoney(order.getRefunded());
             boolean active = !"CANCELLED".equals(order.getStatus()) && !"REFUNDED".equals(order.getStatus());
             if (active) {
                 paidTotal = paidTotal.add(paid);
                 unpaidTotal = unpaidTotal.add(net.subtract(paid).max(BigDecimal.ZERO));
             }
+            EduRefund latestRefund = latestRefundByOrder.get(order.getId());
+            boolean refundActive = latestRefund != null && List.of("PENDING", "APPROVED", "PROCESSING", "FAILED", "ABNORMAL")
+                    .contains(latestRefund.getStatus());
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", order.getId());
             item.put("orderNo", order.getOrderNo());
@@ -426,6 +442,7 @@ public class ParentController {
             item.put("lessons", order.getLessons() == null ? 0 : order.getLessons());
             item.put("amount", net.setScale(2, RoundingMode.HALF_UP));
             item.put("paid", paid.setScale(2, RoundingMode.HALF_UP));
+            item.put("refunded", refunded.setScale(2, RoundingMode.HALF_UP));
             item.put("unpaid", net.subtract(paid).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP));
             item.put("payMethod", order.getPayMethod());
             item.put("status", order.getStatus());
@@ -433,6 +450,14 @@ public class ParentController {
             // 家长自助取消：0 实收、未终结、课时未消耗的订单可取消（后端还会校验名额与课时）
             item.put("cancellable", paid.compareTo(BigDecimal.ZERO) <= 0
                     && !"CANCELLED".equals(order.getStatus()) && !"REFUNDED".equals(order.getStatus()));
+            // 家长申请退费：有剩余实收、订单未终结、没有进行中的退费申请
+            boolean refundable = paid.subtract(refunded).compareTo(BigDecimal.ZERO) > 0
+                    && !"CANCELLED".equals(order.getStatus()) && !"REFUNDED".equals(order.getStatus())
+                    && !refundActive;
+            item.put("refundable", refundable);
+            item.put("refundActive", refundActive);
+            item.put("refundStatus", latestRefund == null ? null : latestRefund.getStatus());
+            item.put("refundReason", latestRefund == null ? null : latestRefund.getReason());
             item.put("paidAt", order.getPaidAt());
             item.put("createdAt", order.getCreatedAt());
             items.add(item);
@@ -458,6 +483,7 @@ public class ParentController {
         result.put("summary", summary);
         result.put("hours", hours);
         result.put("items", items);
+        result.put("refundPolicy", refundPolicyService.get(UserContext.orgId()));
         result.put("logs", logs.stream().map(log -> {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", log.getId());
@@ -488,6 +514,99 @@ public class ParentController {
         Map<String, Object> result = enrollmentService.cancelUnpaidOrder(order, UserContext.userId());
         // 商城班期订单：家长取消后立刻释放锁定的座位
         result.put("releasedSeats", shopSeatService.releaseByOrder(order.getId(), "家长取消未支付订单"));
+        return Result.ok(result);
+    }
+
+    /**
+     * 家长在线申请退费（退订）：按剩余课时试算金额生成 PENDING 退费单，等待校区审批；
+     * 受机构退费政策（是否开放、支付后可申请天数、原因最少字数）约束，同一订单不能重复申请。
+     */
+    @PostMapping("/orders/{id}/refund")
+    public Result<Map<String, Object>> applyRefund(@PathVariable Long id,
+                                                   @RequestBody(required = false) Map<String, Object> body) {
+        Student student = boundStudent();
+        EduOrder order = orderMapper.selectById(id);
+        if (order == null || !Objects.equals(order.getOrgId(), UserContext.orgId())) {
+            throw new BizException(404, "订单不存在");
+        }
+        if (!Objects.equals(order.getStudentId(), student.getId())) {
+            throw new BizException(403, "只能为自己孩子的订单申请退费");
+        }
+        if ("CANCELLED".equals(order.getStatus()) || "REFUNDED".equals(order.getStatus())) {
+            throw new BizException(400, "该订单已取消或已退费，不能重复申请");
+        }
+        BigDecimal paid = nzMoney(order.getPaid());
+        BigDecimal refunded = nzMoney(order.getRefunded());
+        if (paid.subtract(refunded).compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException(400, "该订单没有可退金额，请联系校区老师");
+        }
+        long activeCount = refundMapper.selectCount(new LambdaQueryWrapper<EduRefund>()
+                .eq(EduRefund::getOrgId, UserContext.orgId())
+                .eq(EduRefund::getOrderId, order.getId())
+                .in(EduRefund::getStatus, List.of("PENDING", "APPROVED", "PROCESSING", "FAILED", "ABNORMAL")));
+        if (activeCount > 0) {
+            throw new BizException(400, "该订单已有进行中的退费申请，请联系校区老师处理");
+        }
+        Map<String, Object> policy = refundPolicyService.get(UserContext.orgId());
+        if (Boolean.FALSE.equals(policy.get("parentApplyEnabled"))) {
+            throw new BizException(403, "当前校区未开放家长在线申请退费，请联系校区老师");
+        }
+        int maxDays = policy.get("maxDays") instanceof Number n ? n.intValue() : 0;
+        if (maxDays > 0) {
+            LocalDateTime base = order.getPaidAt() != null ? order.getPaidAt() : order.getCreatedAt();
+            if (base != null && base.plusDays(maxDays).isBefore(LocalDateTime.now())) {
+                throw new BizException(400, "已超过可申请退费期限（支付后 " + maxDays + " 天内可申请），请联系校区老师");
+            }
+        }
+        String reason = body == null || body.get("reason") == null ? "" : String.valueOf(body.get("reason")).trim();
+        int minLen = policy.get("minReasonLength") instanceof Number n ? Math.max(1, n.intValue()) : 2;
+        if (reason.length() < minLen) {
+            throw new BizException(400, "请填写退费原因（不少于 " + minLen + " 个字）");
+        }
+        if (reason.length() > 200) {
+            reason = reason.substring(0, 200);
+        }
+        Map<String, Object> quote = enrollmentService.refundQuote(order);
+        BigDecimal amount = quote.get("suggestedAmount") instanceof BigDecimal b ? b
+                : new BigDecimal(String.valueOf(quote.get("suggestedAmount") == null ? "0" : quote.get("suggestedAmount")));
+        int lessons = quote.get("remainingLessons") instanceof Number n ? n.intValue() : 0;
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BizException(400, "当前订单没有可退金额，请联系校区老师");
+        }
+        BigDecimal maxRefundable = paid.subtract(refunded);
+        if (amount.compareTo(maxRefundable) > 0) {
+            amount = maxRefundable;
+        }
+        EduRefund refund = new EduRefund();
+        refund.setOrgId(UserContext.orgId());
+        refund.setOrderId(order.getId());
+        refund.setOrderNo(order.getOrderNo());
+        refund.setStudentId(order.getStudentId());
+        refund.setStudentName(student.getName());
+        refund.setAmount(amount);
+        refund.setAppliedAmount(amount);
+        refund.setLessons(lessons);
+        refund.setReason(reason);
+        refund.setStatus("PENDING");
+        refund.setApplicantId(UserContext.userId());
+        refund.setCreatedAt(LocalDateTime.now());
+        com.qiming.ai.service.MonthCloseService.RefundAttribution attribution =
+                monthCloseService.resolveRefundAttribution(order);
+        refund.setSourceMonth(attribution.sourceMonth());
+        refund.setEntryMonth(attribution.entryMonth());
+        refund.setIsAdjustment(attribution.adjustment() ? 1 : 0);
+        refundMapper.insert(refund);
+        todoService.createIfAbsent(refund.getOrgId(), order.getCampusId(), "REFUND_APPLY",
+                "家长申请退费：" + (order.getOrderNo() == null ? order.getId() : order.getOrderNo()),
+                "学员 " + student.getName() + " 申请退费 ￥" + amount.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                        + " / " + lessons + " 课时，原因：" + reason + "。请到收费与课时 → 退费台账审批。",
+                "REFUND", refund.getId(), null, LocalDateTime.now().plusDays(2));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", refund.getId());
+        result.put("status", refund.getStatus());
+        result.put("amount", amount.setScale(2, RoundingMode.HALF_UP));
+        result.put("lessons", lessons);
+        result.put("message", "退费申请已提交，等待校区审核");
         return Result.ok(result);
     }
 

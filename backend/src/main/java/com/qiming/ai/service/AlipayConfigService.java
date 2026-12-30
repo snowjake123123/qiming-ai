@@ -228,6 +228,22 @@ public class AlipayConfigService {
         return fieldMatches(parts[1], now.getMinute()) && fieldMatches(parts[2], now.getHour());
     }
 
+    /** 日结重试窗口：计划时间起 windowMinutes 分钟内都允许自动重试 */
+    public boolean cronWindowDue(AlipayConfig cfg, java.time.LocalDateTime now, int windowMinutes) {
+        String[] parts = (cfg.reconcileCron() == null ? DEFAULT_RECONCILE_CRON : cfg.reconcileCron()).trim().split("\\s+");
+        if (parts.length < 6) {
+            parts = DEFAULT_RECONCILE_CRON.split("\\s+");
+        }
+        try {
+            int minute = Integer.parseInt(parts[1].trim());
+            int hour = Integer.parseInt(parts[2].trim());
+            java.time.LocalDateTime scheduled = now.toLocalDate().atTime(hour, minute);
+            return !now.isBefore(scheduled) && !now.isAfter(scheduled.plusMinutes(windowMinutes));
+        } catch (Exception e) {
+            return cronDue(cfg, now);
+        }
+    }
+
     private boolean fieldMatches(String field, int value) {
         if ("*".equals(field) || "?".equals(field)) {
             return true;

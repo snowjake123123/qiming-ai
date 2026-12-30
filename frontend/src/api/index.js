@@ -415,6 +415,7 @@ export const api = {
   parentAlbums: () => http.get('/parent/albums'),
   parentOrders: () => http.get('/parent/orders'),
   cancelParentOrder: (id) => http.post(`/parent/orders/${id}/cancel`),
+  applyParentRefund: (id, payload) => http.post(`/parent/orders/${id}/refund`, payload),
 
   // ---------- 微信支付 APIv3 / 退款 / 日结对账（校区级多商户） ----------
   payConfig: (params) => http.get('/pay/config', { params }),
@@ -431,12 +432,15 @@ export const api = {
   payStatus: (outTradeNo) => http.get(`/pay/orders/${outTradeNo}`),
   closePayOrder: (outTradeNo) => http.post(`/pay/orders/${outTradeNo}/close`),
   payOrdersOfOrder: (orderId) => http.get('/pay/orders', { params: { orderId } }),
-  executeRefund: (refundId) => http.post(`/refund/${refundId}/execute`),
+  executeRefund: (refundId) => http.post(`/refunds/${refundId}/execute`),
   // 本地 mock：标记微信侧已付款 / 模拟回调 / 补偿 / 注入账单行，仅 mock 开关打开时可用
   mockPay: (payload) => http.post('/pay/mock/pay', payload),
   mockPayNotify: (payload) => http.post('/pay/mock/notify', payload),
   mockRefundNotify: (payload) => http.post('/pay/mock/refund-notify', payload),
   mockCompensate: () => http.post('/pay/mock/compensate'),
+
+  refundPolicy: () => http.get('/settings/refund-policy'),
+  saveRefundPolicy: (payload) => http.put('/settings/refund-policy', payload),
 
   msgConfig: () => http.get('/msg/config'),
   saveMsgConfig: (payload) => http.put('/msg/config', payload),
@@ -457,6 +461,8 @@ export const api = {
   payReconcileSupplement: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/supplement`, payload),
   payReconcileReverse: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/reverse`, payload),
   payReconcileIgnore: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/ignore`, payload),
+  payReconcileResolve: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/resolve`, payload),
+  payReconcileConfirmRefund: (id, payload) => http.post(`/pay/reconcile/diffs/${id}/confirm-refund`, payload),
   payReconcileRerun: (id) => http.post(`/pay/reconcile/${id}/rerun`),
   payReconcileClose: (id) => http.post(`/pay/reconcile/${id}/close`),
   payReconcileExport: (batchId, campusId) => http.get('/pay/reconcile/diffs/export',

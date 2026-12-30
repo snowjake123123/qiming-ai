@@ -35,6 +35,8 @@ public class EduRefund {
     private String refundMethod;
     /** 退款流水号 / 凭证号 */
     private String refundNo;
+    /** 线下退款凭证附件地址（图片 / PDF） */
+    private String refundVoucherUrl;
     private Long applicantId;
     private Long reviewerId;
     private String reviewRemark;
